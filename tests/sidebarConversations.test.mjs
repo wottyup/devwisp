@@ -51,3 +51,29 @@ test('task and ordinary chat dates sort together while pinned chats keep their o
   assert.deepEqual(groups[0].threads.map((entry) => entry.id), ['pinned'])
   assert.deepEqual(groups[1].threads.map((entry) => entry.id), ['collaboration:task-1', 'recent'])
 })
+
+test('all isolated workers from current and retained development rounds stay under the group', () => {
+  const workers = Object.fromEntries(Array.from({ length: 15 }, (_, index) => ['job-' + index, {
+    engine: index % 2 ? 'codex' : 'deepseek-harness', threadId: 'worker-' + index,
+  }]))
+  const group = { ...task, workerMembers: workers }
+  const ordinary = { id: 'ordinary', name: 'My conversation' }
+  const native = [ordinary, ...Object.values(workers).map((member) => ({ id: member.threadId, engine: member.engine }))]
+  const entries = mergeSidebarConversations(native, [group])
+  assert.deepEqual(entries.map((entry) => entry.id).sort(), ['collaboration:task-1', 'ordinary'])
+  assert.equal(entries.find((entry) => entry.collaboration).collaboration.workerMembers, workers)
+  assert.equal(native.length, 16, 'filtering navigation must not remove the underlying conversations')
+})
+
+test('pending worker creation and a dissolved group preserve unrelated native navigation', () => {
+  const group = { ...task, workerMembers: { pending: { engine: 'codex', threadId: null } } }
+  const native = [{ id: 'unowned' }, { id: 'claude:coder' }]
+  assert.deepEqual(mergeSidebarConversations(native, [group]).map((entry) => entry.id).sort(), ['collaboration:task-1', 'unowned'])
+  assert.deepEqual(mergeSidebarConversations(native, []).map((entry) => entry.id), ['unowned', 'claude:coder'])
+})
+
+test('Antigravity sidebar filter recognizes prefixed IDs and keeps team filters unchanged', () => {
+  const native = { id: 'antigravity:session', name: 'Antigravity test' }
+  assert.deepEqual(filterSidebarThreads([native, { id: 'codex' }], 'antigravity'), [native])
+  assert.deepEqual(filterSidebarThreads([native], 'codex'), [])
+})

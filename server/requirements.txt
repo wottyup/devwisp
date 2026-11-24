@@ -7,3 +7,4 @@ pywinpty>=2.0.13; sys_platform == 'win32'
 pyte>=0.8.2,<0.9; sys_platform == 'win32'
 psutil>=6.0,<8; sys_platform == 'win32'
 deepseek-harness-sdk==0.2.2rc2
+PyYAML>=6.0,<7.0

@@ -14,6 +14,19 @@ from .native_engine_config import NativeEngineConfigError
 from .native_engine_protocol import api_endpoint
 
 
+REGION_ACCESS_MESSAGE = "模型服务按网络出口地区拒绝访问，请检查 Dev Wisp 后台服务的代理或网络出口。"
+
+
+def region_access_blocked(message: str) -> bool:
+    lower = message.lower()
+    return any(marker in lower for marker in (
+        "block access from your country",
+        "not supported in your country",
+        "country, region, or territory not supported",
+        "unsupported_country_region_territory",
+    ))
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Credentials must never be forwarded to a redirected host.
@@ -95,7 +108,14 @@ def _check_model(profile: dict, model: str) -> dict:
             message = "接口未返回符合所选协议的模型回复，请检查模型、协议及地址。"
     except HTTPError as error:
         code = error.code
-        error.close()
+        region_blocked = False
+        try:
+            if code == 403:
+                region_blocked = region_access_blocked(error.read(16_384).decode('utf-8', errors='replace'))
+        except (OSError, HTTPTransportError):
+            pass
+        finally:
+            error.close()
         details = {
             400: "请求被拒绝，请检查协议、模型名称及模型参数支持情况。",
             401: "认证失败，请检查密钥和密钥传递方式。",
@@ -104,6 +124,8 @@ def _check_model(profile: dict, model: str) -> dict:
             405: "接口不接受模型请求，请检查 API 地址。",
             429: "请求限流或额度不足，请稍后重试。",
         }
+        if region_blocked:
+            details[403] = REGION_ACCESS_MESSAGE
         message = f"HTTP {code}：" + ("接口要求重定向，请填写最终 API 地址。" if 300 <= code < 400 else details.get(code, "上游服务异常，请检查服务状态。"))
     except (TimeoutError,):
         message = "连接或模型回复超过 20 秒，请检查网络或稍后重试。"

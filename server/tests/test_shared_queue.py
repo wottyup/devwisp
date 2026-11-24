@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,8 @@ from fastapi import HTTPException
 
 from devwisp.app import PinRequest, PinsInitializeRequest, QueueMessageIdRequest, QueuedMessageRequest, create_app
 from devwisp.codex_app_server import CodexAppServer, CodexExternalTurnError, CodexRuntimeError
+from devwisp.claude_code import ClaudeCodeServer
+from devwisp.deepseek_harness import DeepSeekHarnessServer
 from devwisp.shared_state import QueueConflictError, SharedQueueService, SharedStateStore
 
 
@@ -110,6 +114,60 @@ class SharedQueueServiceTests(unittest.IsolatedAsyncioTestCase):
         self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": "inProgress"}]}
         self.send = AsyncMock(side_effect=["turn-one", "turn-two"])
         self.service = SharedQueueService(self.store, self.codex, self.send)
+
+    async def test_stalled_queue_does_not_delay_another_conversation(self) -> None:
+        self.store.enqueue('a-stalled', message('stalled-first', 'wait'))
+        self.store.enqueue('z-ready', message('ready-first', 'send'))
+        events = asyncio.Queue()
+        self.codex.subscribe = AsyncMock(return_value=events)
+        self.codex.unsubscribe = Mock()
+        delivered = asyncio.Event()
+
+        async def read(thread_id, **_options):
+            if thread_id == 'a-stalled':
+                await asyncio.Event().wait()
+            return {'status': {'type': 'idle'}, 'turns': [{'id': 'previous', 'status': 'completed'}]}
+
+        async def send(thread_id, _payload, _steer):
+            self.assertEqual(thread_id, 'z-ready')
+            delivered.set()
+            return 'ready-turn'
+
+        self.codex.read_thread.side_effect = read
+        self.service.send = AsyncMock(side_effect=send)
+        self.service.start()
+        try:
+            await asyncio.wait_for(delivered.wait(), timeout=1)
+            self.assertEqual(self.store.queue('z-ready'), [])
+            self.assertEqual(len(self.store.queue('a-stalled')), 1)
+        finally:
+            await self.service.close()
+
+    async def test_repeated_wakes_keep_one_pending_advance_per_conversation(self) -> None:
+        self.store.enqueue('stalled', message('stalled-first', 'wait'))
+        self.codex.subscribe = AsyncMock(return_value=asyncio.Queue())
+        self.codex.unsubscribe = Mock()
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def read(_thread_id, **_options):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        self.codex.read_thread.side_effect = read
+        self.service.start()
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            for _ in range(3):
+                self.service._wake.set()
+                await asyncio.sleep(0.01)
+            self.assertEqual(self.codex.read_thread.await_count, 1)
+            self.service.send.assert_not_awaited()
+        finally:
+            await self.service.close()
+        self.assertTrue(cancelled.is_set())
 
     async def test_phone_can_sleep_while_service_advances_fifo_after_completion(self) -> None:
         self.store.enqueue("thread", message("queued-first", "first"))
@@ -306,6 +364,119 @@ class SharedQueueServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.service.advance("thread")
         self.assertEqual(self.send.await_count, 1)
         self.assertIsNotNone(self.store.queue("thread")[0]["sendAttempt"])
+
+    async def test_restart_interruption_continues_without_a_manual_pause(self) -> None:
+        self.store.enqueue("thread", message("queued-first", "wait"))
+        self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": "interrupted"}]}
+        self.codex.start_turn.return_value = {"turn": {"id": "continued-turn"}}
+        self.assertEqual(self.service.continuation_turn_id("thread", self.codex.read_thread.return_value), "original")
+        self.assertEqual(await self.service.continue_paused("thread", interrupted_turn_id="original"), "continued-turn")
+        self.codex.start_turn.assert_awaited_once_with("thread", "", allow_empty=True)
+        self.assertIsNone(self.service.continuation_turn_id("thread", self.codex.read_thread.return_value))
+        await self.service.advance("thread")
+        self.send.assert_not_awaited()
+        self.assertEqual(self.store.barrier("thread"), "continued-turn")
+        self.assertEqual(self.store.queue("thread")[0]["id"], "queued-first")
+
+    async def test_recovery_requires_the_latest_explicitly_interrupted_turn(self) -> None:
+        for status in ("completed", "failed", "inProgress", "running", "started", "unknown"):
+            with self.subTest(status=status):
+                self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": status}]}
+                with self.assertRaises(QueueConflictError):
+                    await self.service.continue_paused("thread", interrupted_turn_id="original")
+        for turns in ([], [{"id": "newer", "status": "interrupted"}],
+                      [{"id": "original", "status": "interrupted"}, {"id": "newer", "status": "completed"}]):
+            with self.subTest(turns=turns):
+                self.codex.read_thread.return_value = {"turns": turns}
+                with self.assertRaises(QueueConflictError):
+                    await self.service.continue_paused("thread", interrupted_turn_id="original")
+        self.codex.start_turn.assert_not_awaited()
+
+    async def test_live_turn_after_restart_prevents_recovery_from_old_history(self) -> None:
+        stopped = {"turns": [{"id": "original", "status": "interrupted"}]}
+        self.codex.read_thread.side_effect = [stopped, {"status": {"type": "active"}}]
+        with self.assertRaises(QueueConflictError):
+            await self.service.continue_paused("thread", interrupted_turn_id="original")
+        self.codex.start_turn.assert_not_awaited()
+        self.codex.read_thread.side_effect = None
+        self.codex._active_turn_id.return_value = "live-turn"
+        with self.assertRaises(QueueConflictError):
+            await self.service.continue_paused("thread", interrupted_turn_id="original")
+        self.codex.start_turn.assert_not_awaited()
+
+    async def test_reloaded_manual_pause_can_continue_with_a_stale_running_disk_tail(self) -> None:
+        self.store.set_paused("thread", True)
+        history = {"status": {"type": "inProgress"}, "turns": [{"id": "original", "status": "inProgress"}]}
+        self.codex.read_thread.side_effect = [history, {"status": {"type": "idle"}}]
+        self.codex.start_turn.return_value = {"turn": {"id": "new-turn"}}
+        self.assertEqual(await self.service.continue_paused("thread", interrupted_turn_id="original"), "new-turn")
+        self.codex.start_turn.assert_awaited_once()
+
+    async def test_recovery_failure_can_retry_and_concurrent_success_is_not_duplicated(self) -> None:
+        self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": "interrupted"}]}
+        self.codex.start_turn.side_effect = [CodexRuntimeError("engine unavailable"), {"turn": {"id": "continued-turn"}}]
+        with self.assertRaises(CodexRuntimeError):
+            await self.service.continue_paused("thread", interrupted_turn_id="original")
+        self.assertEqual(self.service.continuation_turn_id("thread", self.codex.read_thread.return_value), "original")
+        results = await asyncio.gather(
+            self.service.continue_paused("thread", interrupted_turn_id="original"),
+            self.service.continue_paused("thread", interrupted_turn_id="original"), return_exceptions=True,
+        )
+        self.assertEqual(results[0], "continued-turn")
+        self.assertIsInstance(results[1], QueueConflictError)
+        self.assertEqual(self.codex.start_turn.await_count, 2)
+        # A new service instance must remember the successful continuation.
+        restarted = SharedQueueService(self.store, self.codex, self.send)
+        with self.assertRaises(QueueConflictError):
+            await restarted.continue_paused("thread", interrupted_turn_id="original")
+
+    async def test_cancel_recovery_stays_cancelled_but_a_new_interruption_can_continue(self) -> None:
+        stopped = {"turns": [{"id": "original", "status": "stopped"}]}
+        self.codex.read_thread.return_value = stopped
+        await self.service.stop_thread("thread")
+        restarted = SharedQueueService(self.store, self.codex, self.send)
+        self.assertIsNone(restarted.continuation_turn_id("thread", stopped))
+        with self.assertRaises(QueueConflictError):
+            await restarted.continue_paused("thread", interrupted_turn_id="original")
+        self.assertEqual(restarted.continuation_turn_id("thread", {"turns": [{"id": "new", "status": "stopped"}]}), "new")
+
+    async def test_local_engine_restart_recovery_uses_the_existing_continuation_payload(self) -> None:
+        for prefix, option in (("claude", "claude"), ("deepseek", "deepseek")):
+            with self.subTest(engine=prefix):
+                thread_id = f"{prefix}:12345678-1234-4234-8234-123456789abc"
+                engine = AsyncMock()
+                engine.active_turn_id.return_value = None
+                engine.read_thread.return_value = {"turns": [{"id": "stopped-turn", "status": "stopped"}]}
+                send = AsyncMock(return_value="new-turn")
+                service = SharedQueueService(self.store, self.codex, send, **{option: engine})
+                payload = message(f"resume-{prefix}", "请继续刚才中断的任务。")
+                self.assertEqual(await service.continue_paused(thread_id, payload, interrupted_turn_id="stopped-turn"), "new-turn")
+                send.assert_awaited_once_with(thread_id, payload, False)
+        self.codex.start_turn.assert_not_awaited()
+
+    async def test_real_local_databases_recover_a_killed_turn_as_continuable(self) -> None:
+        root = Path(self.directory.name)
+        for kind in ("claude", "deepseek"):
+            with self.subTest(engine=kind):
+                path = root / f"{kind}.sqlite3"
+                def make_server():
+                    return (ClaudeCodeServer(sys.executable, root, path, AsyncMock()) if kind == "claude"
+                            else DeepSeekHarnessServer(root, path, AsyncMock()))
+                engine = make_server()
+                thread = await engine.create_thread()
+                engine._connection.execute(
+                    "UPDATE claude_threads SET running_turn_id = ?, messages_json = ? WHERE thread_id = ?",
+                    ("killed-turn", json.dumps([{"id": "user", "role": "user", "text": "unfinished work", "turnId": "killed-turn"}]), thread["id"]),
+                )
+                engine._connection.commit()
+                await engine.close()
+                restarted = make_server()
+                try:
+                    history = await restarted.read_thread(thread["id"])
+                    self.assertEqual(history["turns"][-1]["status"], "stopped")
+                    self.assertEqual(self.service.continuation_turn_id(thread["id"], history), "killed-turn")
+                finally:
+                    await restarted.close()
 
     async def test_idle_submit_never_steers_a_running_turn(self) -> None:
         self.store.enqueue("thread", message("queued-first", "first"))
@@ -659,6 +830,26 @@ class SharedQueueEndpointTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await stop("thread"), {"stopped": True})
         self.assertFalse(self.app.state.shared_state.is_paused("thread"))
+
+    async def test_continue_endpoint_recovers_and_exposes_history_recovery_state(self) -> None:
+        read = self.endpoint("/api/v1/codex/threads/{thread_id}")
+        resume = self.endpoint("/api/v1/codex/threads/{thread_id}/continue")
+        codex = self.app.state.codex
+        codex.read_thread.return_value = {"id": "thread", "turns": [{"id": "original", "status": "interrupted", "items": []}]}
+        codex._active_turn_id = AsyncMock(return_value=None)
+        codex.resume_thread = AsyncMock(return_value={"id": "thread"})
+        codex.start_turn = AsyncMock(return_value={"turn": {"id": "new-turn"}})
+        self.assertEqual((await read("thread"))["continuationTurnId"], "original")
+        result = await resume("thread", {"interrupted_turn_id": "original"})
+        self.assertEqual(result["turn_id"], "new-turn")
+        self.assertIsNone((await read("thread"))["continuationTurnId"])
+        with self.assertRaises(HTTPException) as conflict:
+            await resume("thread", {"interrupted_turn_id": "original"})
+        self.assertEqual(conflict.exception.status_code, 409)
+        for invalid in (42, "", [], "x" * 513):
+            with self.assertRaises(HTTPException) as validation:
+                await resume("thread", {"interrupted_turn_id": invalid})
+            self.assertEqual(validation.exception.status_code, 422)
 
     async def test_interrupt_external_turn_keeps_queue_unpaused(self) -> None:
         interrupt = self.endpoint("/api/v1/codex/threads/{thread_id}/interrupt")

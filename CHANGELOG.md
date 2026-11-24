@@ -1,5 +1,163 @@
 # Changelog
 
+## [0.159.1-dev.1] - Keep remembered group approvals silent by restoring the shared request dialog, while preserving manual handling for new requests and failed automatic decisions
+
+## [0.159.0-dev.1] - View Antigravity account plan, remaining and used model-group quota, reset times and refresh status directly in settings
+
+## [0.158.1-dev.1] - Keep authorized group tasks moving by reconciling completion status and automatically repairing a bounded integration failure while preserving original work and file scope
+
+## [0.158.0-dev.1] - Add a responsive workspace file grid and a resizable desktop file-browser window with remembered position, size and layout, preserving file actions, search and editor drafts when docking
+
+## [0.157.0-dev.1] - Bind an existing group chat to a directory from the file-tree menu, preserve its history and members, and use the new workspace in subsequent model turns
+
+## [0.156.0-dev.1] - Add Antigravity as a fourth web chat mode with native sessions, streaming, account models, web approvals and an in-app login terminal
+
+## [0.154.1-dev.1] - Recover group development when project-relative task paths omit a uniquely identifiable project prefix, and distinguish unstarted or unfinished development from acceptance and final summaries
+
+## [0.154.0-dev.1] - Execute explicit group operations with one owner, preserve engine permissions, recover interrupted steps and track independent service restarts
+
+## [0.152.14-dev.1] - Align group member activity, reply details and round status with the centered chat and composer column
+
+## [0.152.13-dev.1] - Show today’s token usage across all chats below the composer, with local-midnight rollover and model details
+
+## [0.152.12-dev.1] - Float composer file details over chats without shifting the page, with compact app-style file rows and direct previews in the correct workspace
+
+## Android [0.133.5-dev.1] - Float active file changes above the composer without moving the chat viewport
+
+## [0.152.11-dev.1] - Make expanded composer file details readable as rows with paths, aligned line counts and separately folded build outputs
+
+## [0.152.10-dev.1] - Make composer file details expandable on desktop in both individual and group chats
+
+## [0.152.9-dev.1] - Keep group composer file counts up to date during successful edits and identify pending line statistics until native diffs arrive
+
+## [0.152.8-dev.1] - Show live group member operations, edited file counts and recent activity outside folded logs, with clear notices when operation updates pause
+
+## [0.152.7-dev.1] - Recover group stop confirmation and resume after a member stops or a newer reply starts in the same conversation
+
+## [0.152.6-dev.1] - Keep the shared composer height stable when switching between concurrent group and single chats with file changes
+
+## [0.152.5-dev.1] - Restore model icons in group member tabs while preserving the compact layout on desktop and mobile
+
+## [0.152.4-dev.1] - Ask for a group name before creating a team chat, with cancellation and retry support on desktop and mobile
+
+## [0.152.3-dev.1] - Make terminal and file floating windows easier to distinguish with clearer title bars, borders, shadows and active-window emphasis in dark, light and warm themes
+
+## [0.152.2-dev.1] - Advance chat settings automatically from model to reasoning to permissions after each selection, including DeepSeek Agent selection
+
+## [0.152.1-dev.1] - Restore visible text selection and insertion cursors in the syntax-highlighted file editor across themes
+
+## [0.152.0-dev.1] - Configure multiple models with display names and a default in each DeepSeek API profile, test them together, and switch models in normal and group chats
+
+## [0.151.0-dev.1] - Remove web voice input and speech recognition settings, and restore this installation to HTTP access
+
+## [0.150.4-dev.1] - Show speech recognition directly in the chat input while speaking, preserving draft edits and correcting text in place when recording ends
+
+## [0.150.3-dev.1] - Identify model service region restrictions correctly and document per-service proxy setup to restore chat access
+
+## [0.150.2-dev.1] - Restore web access after enabling local HTTPS, including startup readiness checks and authenticated API/WebSocket proxy connections
+
+## [0.150.0-dev.1] - 服务端新增离线语音转写接口（P0）：Paraformer 中文识别 + CT-Transformer 自动标点，/api/v1/voice/transcribe，模型本地运行、断网可用；网页聊天输入框新增麦克风按钮（localhost 或 HTTPS 下可用）；服务端新增自签 HTTPS 模式（--tls / DEVWISP_TLS=1），局域网 IP 访问也可用麦克风
+
+## [0.149.9-dev.1] - 待验证：修复群聊内容与输入框的居中对齐，并在顶部成员标签显示对应模型图标
+
+## [0.149.8-dev.1] - Ctrl/Command-click sidebar chats to select multiple conversations, then use Delete or the bulk delete button to confirm deletion
+
+## [0.149.7-dev.1] - End completed group work with a clear result, remove stale development and continuation choices, and distinguish finished discussions from unfinished tasks
+
+## [0.149.6-dev.1] - Double-click supported scripts in the workspace file tree to run them in the terminal
+
+## [0.149.5-dev.1] - Restore member thinking and action status, operation records, changed-file cards and live composer file summaries in group chats
+
+## [0.149.4-dev.1] - Keep independent group assignments moving past blocked work, carry accepted artifacts into fresh recovery snapshots and report the actual remaining blockers
+
+## [0.149.3-dev.1] - Measure streamed thinking as well as replies, distinguish hidden reasoning and tool stages, and keep live speed isolated across model segments and group members
+
+## [0.149.2-dev.1] - Keep group development sessions under their group and fold old member histories without removing conversations or work
+
+## [0.149.1-dev.1] - Keep composer speed tied to current streamed output across engines and group chats, recovering after pauses without waiting for final usage
+
+## [0.149.0-dev.1] - Show live and final average output-token speed beside composer usage across engines and group conversations
+
+## [0.148.1-dev.1] - Restore reliable group stopping, clear confirmed stopped replies and preserve unfinished work for safe continuation
+
+## [0.148.0-dev.1] - Bring shared message actions, reply translation, answer choices, member file details, exports, quoting and pinning to group chats while preserving independent drafts and responsive history navigation
+
+## [0.147.29-dev.1] - Distinguish finished group rounds from blocked work, show assignment progress and make continuation controls reflect the remaining work
+
+## [0.147.28-dev.1] - Keep group reply results and important warnings visible while collapsing lengthy process notes and detailed reports
+
+## [0.147.27-dev.1] - Restore Escape to pause replies in the active group while preserving drafts and prioritizing menus, dialogs and input composition
+
+## [0.147.26-dev.1] - Keep mobile group chats scrollable during pauses, collapse long diagnostics and keep task recovery reachable above the composer
+
+## [0.147.25-dev.1] - Resume group development after Android verification without treating local build caches as out-of-scope source changes
+
+## [0.147.24-dev.1] - Recover group development after source changes, preserve finished member work and resume dependent tasks safely
+
+## [0.147.23-dev.1] - Recover queued message saves after edit leases expire and restore normal input when releasing an edit fails
+
+## [0.147.22-dev.1] - Keep group reply stopping in the composer and show Continue only after member replies have stopped
+
+## [0.147.21-dev.1] - Restore group conversation Token totals and model details across member and development sessions
+
+## [0.147.20-dev.1] - Keep queued message edits stable during refreshes and recover dismissible connection notices without losing drafts
+
+## [0.147.19-dev.1] - Distinguish group conversations in the sidebar with a leading group icon
+
+## [0.147.18-dev.1] - Keep group errors inside their conversation panes, restore sending from paused chats and prevent one stalled queue from blocking other conversations
+
+## [0.147.17-dev.1] - Make group model settings directly accessible and keep reasoning levels compatible when switching models
+
+## [0.147.16-dev.1] - Let group chats automatically move from discussion to a validated development plan without requiring an extra start click or internal marker
+
+## [0.147.15-dev.1] - Align group chats with custom theme backgrounds and text colors across individual and concurrent views
+
+## [0.147.14-dev.1] - Keep group and individual chat composer heights consistent when switching concurrent panes
+
+## [0.147.13-dev.1] - Recover preserved group development work without reverting newer fixes and retain queued messages when immediate delivery fails
+
+## [0.147.12-dev.1] - Restore the Continue button for interrupted conversations after restart or reload while preserving drafts and preventing duplicate continuation
+
+## [0.147.11-dev.1] - Keep repeated group approval waits out of chat history while preserving current request status and real messages
+
+## [0.147.9-dev.1] - Keep remembered automatic approvals out of dialogs while preserving manual handling when approval fails
+
+## [0.147.8-dev.1] - Restore group development when discussion replies omit protocol markers and make starting development directly accessible
+
+## [0.147.7-dev.1] - Let paused group discussions enter development using the latest confirmed assignments while preserving unfinished work
+
+## [0.147.6-dev.1] - Allow stopped, cancelled and failed individual chats to join groups once their replies have ended
+
+## [0.147.5-dev.1] - Restore all-member replies to ordinary messages in paused groups while preserving unfinished development tasks and directed recipients
+
+## [0.147.4-dev.1] - Restore sending follow-up messages to paused group development workers and make backend updates activate promptly after chats finish
+
+## [0.147.3-dev.1] - Compact group chat headers into two rows, keeping actions reachable and member lists horizontally scrollable on narrow screens
+
+## [0.147.2-dev.1] - Restore group reply stopping, immediate queued input and paused-round sending while preserving messages and attachments
+
+## [0.147.1-dev.1] - Unify approvals and questions in one global dialog across individual, group and concurrent chats, with source links and retained answers when deferred
+
+## [0.147.0-dev.1] - Remember approval choices by operation type across all chats in the browser, with persistent preferences and revocation in settings
+
+## [0.146.7-dev.1] - Show member approvals and questions in the correct group, retain simultaneous requests and keep unrelated individual chats free of group approval dialogs
+
+## [0.146.6-dev.1] - Restore first replies from newly created group members and allow confirmed unsent attempts to resume while preserving existing work
+
+## [0.146.5-dev.1] - Keep group development preparation within the planned projects, show preparation progress and allow oversized or paused preparations to stop safely
+
+## [0.146.4-dev.1] - Restore the close button for concurrent individual chats on mobile so accidental extra windows can be closed
+
+## [0.146.3-dev.1] - Restore paused group development around unrelated source links and let members leave paused or running rounds while preserving conversation history and unfinished work
+
+## [0.146.2-dev.1] - Keep one shared input area below concurrent individual and team chats, preserving conversation drafts, attachments and queue edits when switching windows
+
+## [0.146.1-dev.1] - Preserve AI question cards and answer drafts when switching concurrent conversation panes, with keyboard focus selecting the correct answer destination
+
+## [0.146.0-dev.1] - Open individual and team chats together in concurrent windows with shared navigation and preserved drafts and attachments
+
+## [0.145.0-dev.1] - Open team chats in concurrent windows from the sidebar, with independent composers, shared workspace tools and restored layouts
+
 ## [0.144.0-dev.1] - Merge upstream image answers, Windows terminal handoff and Harness management with parallel collaboration and queue stability fixes
 
 ## [0.143.0-dev.1] - Discuss in parallel in team chats, then assign isolated development tasks with dependency scheduling, checked integration and a shared summary
@@ -20,13 +178,13 @@
 
 ## [0.138.4-dev.1] - Reduce file-tree scrolling paint costs with measured offscreen groups while preserving file navigation and scroll positions
 
-## [0.138.3-dev.1] - Simplify team setup to two assistant selectors and one request, with automatic titles and optional settings folded away
+## [0.138.3-dev.1] - Simplify team setup to two assistant selectors and one request, with automatic titles and optional settings folded away; 修正桌面模型发布配置层并支持登记交还会话到桌面工作区
 
-## [0.138.2-dev.1] - Improve sidebar scrolling and pause reply animations outside the visible conversation list
+## [0.138.2-dev.1] - Improve sidebar scrolling and pause reply animations outside the visible conversation list; 修复管理员控制器启动后多余引导窗口仍保留
 
-## [0.138.1-dev.1] - Improve long conversation scrolling and highlight historical code only as it approaches the viewport
+## [0.138.1-dev.1] - Improve long conversation scrolling and highlight historical code only as it approaches the viewport; 修复 Windows 重启控制器无法执行 pnpm 以及退出未关窗
 
-## [0.138.0-dev.1] - Let team tasks continue existing single chats with their native context and protect busy or queued conversations from conflicting handoffs
+## [0.138.0-dev.1] - Let team tasks continue existing single chats with their native context and protect busy or queued conversations from conflicting handoffs; 支持发布当前模型到桌面 Harness 并提示原生会话落盘状态
 
 ## [0.137.5-dev.1] - Replace native usage filters with themed menus and keyboard selection
 
@@ -34,21 +192,23 @@
 
 ## [0.137.3-dev.1] - Fix local terminal cold startup under uvloop and retain useful startup error diagnostics
 
-## [0.137.1-dev.1] - Show live per-model token breakdowns on hover or tap beneath chat composers
+## [0.137.2-dev.1] - 修复 Ctrl+C 中断启动脚本导致重启菜单不显示
 
-## [0.137.0-dev.1] - Add a web team workspace with independent cross-engine implementer/reviewer conversations, bounded handoffs and durable task recovery
+## [0.137.1-dev.1] - Show live per-model token breakdowns on hover or tap beneath chat composers; 修复 Windows 停止服务后窗口关闭并支持同窗口重新启动
+
+## [0.137.0-dev.1] - Add a web team workspace with independent cross-engine implementer/reviewer conversations, bounded handoffs and durable task recovery; 支持 Harness 原生会话发现与网页交还接管
 
 ## [0.136.4-dev.1] - Show token usage trends as responsive line charts with hover, touch and keyboard data labels
 
 ## Android [0.133.4-dev.1] - Download updates through the app's own network with resumable progress, retry and verified installation
 
-## [0.136.3-dev.1] - Show live token totals across all conversations and engines beside current chat usage beneath the composer
+## [0.136.3-dev.1] - Show live token totals across all conversations and engines beside current chat usage beneath the composer; 修复管理员启动后原 bat 窗口一直保留
 
-## [0.136.2-dev.1] - Push committed token usage to chat footers and statistics in real time, preserving newer counts across delayed responses and reconnects
+## [0.136.2-dev.1] - Push committed token usage to chat footers and statistics in real time, preserving newer counts across delayed responses and reconnects; Windows 启动入口支持通过 UAC 使用管理员 PowerShell
 
-## [0.136.1-dev.1] - Show current chat token usage beneath the web composer with automatic updates
+## [0.136.1-dev.1] - Show current chat token usage beneath the web composer with automatic updates; 区分 Harness 本机运行与 API 错误并明确配置使用范围
 
-## [0.136.0-dev.1] - Add persistent, channel-independent chat token statistics across all three engines alongside existing platform usage dashboards
+## [0.136.0-dev.1] - Add persistent, channel-independent chat token statistics across all three engines alongside existing platform usage dashboards; 支持 Harness 自动管理安装、运行检查与外部程序配置
 
 ## Android [0.133.3-dev.1] - Align live reply timers with turn starts and server time across devices
 

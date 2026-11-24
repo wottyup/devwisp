@@ -1,0 +1,12 @@
+.group-reply-focus { min-width: 0; color: inherit; }
+.group-reply-focus__preview { margin: 8px 0 0; font-size: var(--chat-font-size); line-height: 1.65; overflow-wrap: anywhere; }
+.group-reply-details { min-width: 0; margin-top: 8px; color: inherit; }
+.group-reply-details > summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 40px; max-width: 100%; padding: 4px 0; list-style: none; cursor: pointer; color: inherit; font-size: 12px; opacity: .8; }
+.group-reply-details > summary::-webkit-details-marker { display: none; }
+.group-reply-details > summary > svg { flex: 0 0 auto; }
+.group-reply-details[open] > summary > svg { transform: rotate(180deg); }
+.group-reply-details > summary:hover { opacity: 1; }
+.group-reply-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.group-reply-details[open] { padding-top: 4px; border-top: 1px solid var(--line); }
+.group-reply-details > .claude-reply { min-width: 0; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .group-reply-details > summary { min-height: 44px; } }

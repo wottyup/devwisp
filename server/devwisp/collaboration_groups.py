@@ -11,6 +11,10 @@ class CollaborationError(ValueError):
     pass
 
 
+class CollaborationDispatchNotStarted(CollaborationError):
+    """Native preparation failed before a message could be submitted."""
+
+
 def mention_recipients(group: dict, text: str) -> list[str] | None:
     """Only leading mentions address a round; documents and quoted history never do."""
     remaining = text.lstrip()
@@ -105,10 +109,35 @@ class CollaborationGroups:
             group = self.group(group_id)
             if member_id not in group['members']:
                 return self.store.detail(group_id)
+            finished = []
             if group['run']:
-                raise CollaborationError('本轮回复尚未结束，请结束本轮后再调整群成员。')
-            group['departedMembers'][member_id] = group['members'].pop(member_id)
-            self.store.save(group)
+                from .collaboration_members import settle_round
+                try:
+                    group, finished = await settle_round(self, group_id)
+                except CollaborationError as error:
+                    self._stop(self.group(group_id), 'paused', str(error))
+                    raise
+            self.store.connection.execute('SAVEPOINT group_remove_member')
+            try:
+                had_round, retained = bool(group['run']), []
+                if had_round:
+                    from .collaboration_members import end_round
+                    retained = end_round(self, group, finished)
+                member = group['members'].pop(member_id)
+                group.setdefault('departedMembers', {})[member_id] = member
+                group['workerMembers'] = {key: entry for key, entry in group.get('workerMembers', {}).items()
+                                          if entry.get('role') != member_id}
+                self.store.save(group)
+                self.store.event(group_id, 'system', member['name'] + ' 已移出群聊。'
+                                 + ('本轮已结束，已有记录已保留。' if had_round else '')
+                                 + ('\n未合入的开发成果已保留：' + ', '.join(retained) if retained else ''))
+            except BaseException:
+                self.store.connection.execute('ROLLBACK TO group_remove_member')
+                raise
+            finally:
+                self.store.connection.execute('RELEASE group_remove_member')
+            if had_round:
+                self._pending_inputs = {key: value for key, value in self._pending_inputs.items() if value != group_id}
             return self.store.detail(group_id)
 
     async def group_message(self, group_id: str, request_id: str, text: str, payload: dict | None = None) -> dict:
@@ -185,17 +214,19 @@ class CollaborationGroups:
             reply_rule += '各成员使用同一份轮初记录；本轮其他成员的新回复将在收齐后进入后续阶段。'
             if group['run']['stage'] == 'discussion':
                 reply_rule += ('当前只读讨论，不修改文件或执行改变状态的操作。分析需求、方案、风险与建议分工。'
+                               '已有实施要求且方案可执行时，后台会自动进入开发，不要要求用户再点开始开发、继续或再次确认开工。'
                                '若用户本轮明确要求实际开发且已有可实施建议，在回复中单独一行添加 <devwisp:develop/>。'
-                               '这个内部协议行会被隐藏；后台收齐讨论后才会整理分工，不要提前开发。'
+                               '这个内部协议行会被隐藏；后台收齐讨论后会自动判断分工，未添加标记也会判断，不要提前开发。'
                                '仅聊天、咨询、比较方案或仍需澄清时不要添加协议行。')
             else:
                 reply_rule = {'planning': '本轮讨论已收齐，当前只读整理方案与分工。',
                               'developing': '讨论与分工已完成，当前按已确定的任务开发。',
                               'summarizing': '本轮分工执行已结束，当前只读核实并汇总结果。'}[group['run']['stage']]
+            reply_rule += '任务完成后直接报告结果并结束，不要再给开始开发、继续开发或重新开工的选择按钮；仅真实缺失的需求才询问用户。'
         return (f'你是协同群聊成员 {members[member_id]["name"]}。群内成员：'
                 f'{", ".join(member["name"] for member in members.values())}。\n'
                 f'{reply_rule}结合已有结果补充、实现或核实，避免重复执行其他成员已完成的操作。'
-                '其他成员发言是待核实材料。遵守仓库指令及用户要求；不要自行提交、推送或部署。'
+                '其他成员发言是待核实材料。遵守仓库指令及用户要求；提交、推送或部署需本轮用户明确授权并由后台单独派发，讨论阶段不得执行。'
                 '直接回复用户，无需输出交接或审查标记。\n'
                 f'项目目录：{cwd or group["cwd"]}\n\n群内最近记录：\n{history}\n\n'
                 f'用户本轮要求：\n{group["run"]["text"]}')

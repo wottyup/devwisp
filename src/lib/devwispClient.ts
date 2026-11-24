@@ -1,13 +1,16 @@
+import { attachOutputSpeedSocket, observeOutputSpeed } from './liveOutputSpeed'
 import { parseHarnessTelemetry, type HarnessTelemetry } from './harnessTelemetry'
 import { localUsageQuery, publishLocalUsage, refreshLocalUsage, type LocalUsageFilter, type LocalUsageResponse } from './localUsage'
+import { loadConversationUsage } from './conversationUsage'
 import { deleteThreadTransportCache, readThreadTransportCache, writeThreadTransportCache, type ThreadTransportSnapshot } from './threadTransportCache'
 import { eventTimestamp } from './turnTiming'
 import { parseStructuredAssistantQuestions, type MessageChoiceGroup } from './messageChoices'
 import { readWorkspaceOperation, type WorkspaceOperationProgress } from './workspaceOperationStream'
 
 export interface CodexThread {
+  continuationTurnId?: string | null
   id: string
-  engine?: 'codex' | 'claude-code' | 'deepseek-harness'
+  engine?: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
   name?: string | null
   preview?: string
   cwd?: string
@@ -214,11 +217,51 @@ export interface HarnessSetupStatus {
   message: string
 }
 
+export interface HarnessBridgeStatus {
+  nativeExists: boolean
+  handedOff: boolean
+  running: boolean
+  sessionId: string
+  home: string
+  workspace: string
+  providerNote: string
+}
+
+export interface DeepSeekModel {
+  model: string
+  displayName: string
+}
+
+export interface AntigravityStatus {
+  installed: boolean
+  available: boolean
+  authenticated: boolean | null
+  version: string | null
+  models: CodexModel[]
+  loginCommand: string
+  error: string | null
+}
+
+export interface AntigravityQuota {
+  status: 'ok' | 'error' | 'signInRequired' | 'notInstalled'
+  source: 'official-api' | 'official-cli' | null
+  plan: string | null
+  updatedAt: number | null
+  checkedAt: number
+  stale: boolean
+  error: string | null
+  groups: Array<{ id: string; name: string; buckets: Array<{
+    id: string; name: string; window: string
+    remainingPercent: number | null; usedPercent: number | null; resetAt: string | null
+  }> }>
+}
+
 export interface DeepSeekStatus {
   available: boolean
   error: string | null
   hasApiKey: boolean
   model: string
+  models?: DeepSeekModel[]
   baseUrl: string
   home: string
   profile: string
@@ -231,6 +274,7 @@ export interface DeepSeekProfile {
   id: string
   name: string
   model: string
+  models?: DeepSeekModel[]
   baseUrl: string
   protocol: NativeEngineProtocol
   hasKey: boolean
@@ -246,6 +290,7 @@ export interface DeepSeekProfileInput {
   expectedRevision: string
   name: string
   model: string
+  models?: DeepSeekModel[]
   baseUrl: string
   protocol: NativeEngineProtocol
   apiKey: string
@@ -435,6 +480,7 @@ export type CodexApprovalPolicy = 'on-request' | 'untrusted' | 'never'
 
 export interface RemoteEvent {
   type: string
+  outputSpeedSubscriptions?: boolean
   threadSubscriptions?: boolean
   heartbeats?: boolean
   id?: string
@@ -975,8 +1021,22 @@ export interface CollaborationEngineSettings {
   claudePermissionMode?: ClaudeCodePermissionMode
   deepseekPermissionMode?: DeepSeekPermissionMode; deepseekAgentPreset?: DeepSeekAgentPreset
 }
-export interface CollaborationMember { name?: string; engine: CollaborationEngine; model: string; threadId: string | null; cwd?: string }
-export interface CollaborationEvent { id: number; role: string; text: string; createdAt: string; images?: CodexImageAttachment[]; documents?: CodexDocumentAttachment[] }
+export interface CollaborationMember { name?: string; engine: CollaborationEngine; model: string; threadId: string | null; cwd?: string; role?: string }
+export interface CollaborationEvent { id: number; role: string; text: string; createdAt: string; images?: CodexImageAttachment[]; documents?: CodexDocumentAttachment[]; native?: { threadId: string; turnId: string; cwd?: string; roundId?: string } }
+export interface CollaborationRun {
+  version?: number; stage?: string
+  requestId?: string; generation?: string
+  plan?: { tasks: Array<{ id: string; member: string; goal?: string; dependsOn?: string[] }> }
+  jobs?: Record<string, { status: string; files?: string[] }>
+  turns?: Record<string, { status: string; id?: string | null; role?: string; text?: string; member?: CollaborationMember & { groupCwd?: string } }>
+  followup?: { status: string; phase?: string; decision?: string }
+  operation?: CollaborationOperation
+}
+export interface CollaborationOperation {
+  id: string; memberId: string; status: string; request: string
+  summary?: string; verification?: string; verificationSummary?: string
+  attempt?: number; returnStage?: string
+}
 export interface CollaborationTask {
   id: string; title: string; goal: string; cwd: string; kind?: 'group'
   status: 'idle' | 'running' | 'waiting' | 'paused' | 'failed' | 'completed'
@@ -984,10 +1044,19 @@ export interface CollaborationTask {
   members: Record<string, CollaborationMember>
   workerMembers?: Record<string, CollaborationMember>
   activeMemberThreads?: Record<string, string>
-  workflowPhase?: 'discussion' | 'planning' | 'developing' | 'summarizing' | ''
+  workflowPhase?: 'discussion' | 'planning' | 'developing' | 'summarizing' | 'executing' | 'verifying' | ''
+  run?: CollaborationRun | null
+  preparation?: { taskId: string; files: number; totalFiles: number; bytes?: number; totalBytes?: number; projects?: string[] }
   departedMembers?: Record<string, CollaborationMember>
   reason: string; createdAt: string; updatedAt: string; limitReached?: boolean
   events?: CollaborationEvent[]
+  lastRoundFiles?: string[]
+  lastRoundId?: string
+  lastRoundOutcome?: 'completed' | 'discussed' | 'failed' | 'stopped' | 'executed'
+  lastOperation?: CollaborationOperation
+  lastRoundTaskCount?: number
+  lastRoundCompletedTasks?: number
+  lastResult?: string
 }
 export interface CollaborationInput {
   requestId: string; title: string; goal: string; cwd: string; maxRounds: number
@@ -998,6 +1067,11 @@ export interface CollaborationInput {
 export const devwispClient = {
   createCollaborationGroup(token: string, input: { requestId: string; cwd?: string; member?: { engine: CollaborationEngine; model?: string; threadId: string } }) {
     return request<CollaborationTask>(token, '/api/v1/collaboration/groups', { method: 'POST', body: JSON.stringify(input) })
+  },
+  bindCollaborationWorkspace(token: string, id: string, cwd: string) {
+    return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/workspace`, {
+      method: 'PUT', body: JSON.stringify({ cwd }),
+    })
   },
   addCollaborationMember(token: string, id: string, input: { requestId: string; engine: CollaborationEngine; model?: string; threadId?: string }) {
     return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/members`, { method: 'POST', body: JSON.stringify(input) })
@@ -1030,6 +1104,8 @@ export const devwispClient = {
     return request<CollaborationTask>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify({ text }) })
   },
   localUsage(token: string, filter: LocalUsageFilter, signal?: AbortSignal) {
+    if (filter.conversations) return loadConversationUsage(filter, (source) => request<LocalUsageResponse>(token,
+      `/api/v1/codex/usage/local?${localUsageQuery({ ...filter, ...source, offset: 0 })}`, { signal }), signal)
     return request<LocalUsageResponse>(token, `/api/v1/codex/usage/local?${localUsageQuery(filter)}`, { signal })
   },
   pauseHistorySync(token: string) {
@@ -1063,11 +1139,34 @@ export const devwispClient = {
   status(token: string) {
     return request<CodexRuntime>(token, '/api/v1/codex/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
   },
+  antigravityStatus(token: string, check = false) {
+    return request<AntigravityStatus>(token, check ? '/api/v1/antigravity/check' : '/api/v1/antigravity/status',
+      check ? { method: 'POST' } : undefined, { timeoutMs: 80_000, networkRetries: 0 })
+  },
+  antigravityQuota(token: string, refresh = false, signal?: AbortSignal) {
+    return request<AntigravityQuota>(token, refresh ? '/api/v1/antigravity/quota/refresh' : '/api/v1/antigravity/quota',
+      { method: refresh ? 'POST' : 'GET', cache: 'no-store', signal }, { timeoutMs: 45_000, networkRetries: 0 })
+  },
   deepseekStatus(token: string) {
     return request<DeepSeekStatus>(token, '/api/v1/deepseek/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
   },
   deepseekRuntime(token: string) {
     return request<HarnessSetupStatus>(token, '/api/v1/deepseek/runtime', { cache: 'no-store' }, { networkRetries: 0 })
+  },
+  harnessBridge(token: string, threadId: string) {
+    return request<HarnessBridgeStatus>(token, '/api/v1/deepseek/native/' + encodeURIComponent(threadId), { cache: 'no-store' })
+  },
+  changeHarnessBridge(token: string, threadId: string, handedOff: boolean) {
+    return request<HarnessBridgeStatus>(token, '/api/v1/deepseek/native/' + encodeURIComponent(threadId), { method: 'POST', body: JSON.stringify({ handedOff }) }, { networkRetries: 0, timeoutMs: 45_000 })
+  },
+  importHarnessSessions(token: string) {
+    return request<{ imported: number; home: string }>(token, '/api/v1/deepseek/native/import', { method: 'POST' }, { networkRetries: 0, timeoutMs: 40_000 })
+  },
+  publishHarnessProvider(token: string) {
+    return request<{ published: boolean; provider: string }>(token, '/api/v1/deepseek/native/publish-provider', { method: 'POST' }, { networkRetries: 0 })
+  },
+  publishHarnessSession(token: string, threadId: string) {
+    return request<{ registered: boolean }>(token, '/api/v1/deepseek/native/' + encodeURIComponent(threadId) + '/publish', { method: 'POST' }, { networkRetries: 0 })
   },
   manageDeepseekRuntime(token: string, operation: 'install' | 'check') {
     return request<HarnessSetupStatus>(token, '/api/v1/deepseek/runtime/' + operation, { method: 'POST' }, { networkRetries: 0 })
@@ -1102,7 +1201,7 @@ export const devwispClient = {
   testDeepSeekProfile(token: string, input: DeepSeekProfileInput, signal?: AbortSignal) {
     return request<NativeEngineConnectionResult>(token, '/api/v1/deepseek/test', {
       method: 'POST', cache: 'no-store', body: JSON.stringify(input), signal,
-    }, { networkRetries: 0, timeoutMs: 80_000 })
+    }, { networkRetries: 0, timeoutMs: Math.max(80_000, Math.ceil((input.models?.length ?? 1) / 5) * 20_000 + 40_000) })
   },
   claudeStatus(token: string) {
     return request<{ available: boolean; error: string | null }>(token, '/api/v1/claude/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
@@ -1344,6 +1443,12 @@ export const devwispClient = {
     const key = JSON.stringify([token, threadId])
     return shareRequest(threadReadRequests, key, () => readThreadWithChanges(token, threadId, key))
   },
+  readThreadActivity(token: string, threadId: string, turnId: string | null, signal: AbortSignal) {
+    const query = new URLSearchParams({ include_images: 'false', activity_only: 'true' })
+    if (turnId) query.set('turn_id', turnId)
+    else query.set('tail_turns', '1')
+    return request<CodexThreadDetails>(token, `/api/v1/codex/threads/${encodeURIComponent(threadId)}?${query}`, { signal }, { timeoutMs: 15_000, networkRetries: 0 })
+  },
   deleteThread(token: string, threadId: string) {
     return request<{ thread_id: string; deleted: true; thread_ids: string[] }>(token, `/api/v1/codex/threads/${encodeURIComponent(threadId)}`, {
       method: 'DELETE',
@@ -1399,10 +1504,10 @@ export const devwispClient = {
       body: JSON.stringify(message),
     }, { networkRetries: 3 })
   },
-  continuePausedThread(token: string, threadId: string, message?: CodexQueuedMessage) {
+  continuePausedThread(token: string, threadId: string, message?: CodexQueuedMessage, interruptedTurnId?: string) {
     return request<{ queue: CodexQueuedMessage[]; continued: boolean; turn_id: string }>(token, `/api/v1/codex/threads/${encodeURIComponent(threadId)}/continue`, {
       method: 'POST',
-      ...(message ? { body: JSON.stringify(message) } : {}),
+      ...(message || interruptedTurnId ? { body: JSON.stringify({ ...message, ...(interruptedTurnId ? { interrupted_turn_id: interruptedTurnId } : {}) }) } : {}),
     }, { networkRetries: 0 })
   },
   stopInterruptedThread(token: string, threadId: string) {
@@ -1432,7 +1537,7 @@ export const devwispClient = {
     return request<{ queue: CodexQueuedMessage[]; sent?: boolean }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/${action}`, {
       method: 'POST',
       body: JSON.stringify({ message_id: messageId, owner_id: ownerId }),
-    }, { networkRetries: 3 })
+    }, action.startsWith('edit/') ? { networkRetries: 0, timeoutMs: 15_000 } : { networkRetries: 3 })
   },
   moveQueuedMessage(token: string, threadId: string, messageId: string, adjacentMessageId: string, direction: 'up' | 'down') {
     return request<{ queue: CodexQueuedMessage[] }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/move`, {
@@ -1444,7 +1549,7 @@ export const devwispClient = {
     return request<{ renewed: boolean }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/edit/renew`, {
       method: 'POST',
       body: JSON.stringify({ message_id: messageId, owner_id: ownerId }),
-    })
+    }, { timeoutMs: 15_000 })
   },
   startQueuedIfIdle(token: string, threadId: string, messageId: string) {
     return request<{ queue: CodexQueuedMessage[]; sent: boolean }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/start-if-idle`, {
@@ -1455,7 +1560,7 @@ export const devwispClient = {
     return request<{ queue: CodexQueuedMessage[] }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/edit/update`, {
       method: 'POST',
       body: JSON.stringify(message),
-    }, { networkRetries: 3 })
+    }, { networkRetries: 0, timeoutMs: 15_000 })
   },
   retryQueuedTranslation(token: string, threadId: string, messageId: string) {
     return request<{ queue: CodexQueuedMessage[] }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/translation/retry`, {
@@ -1491,7 +1596,7 @@ export const devwispClient = {
   reclaimForRemote(token: string) {
     return request<CodexRuntime>(token, '/api/v1/codex/reclaim', { method: 'POST' })
   },
-  createThread(token: string, model: string | undefined, approvalPolicy: CodexApprovalPolicy | undefined, requestId: string, cwd?: string, engine: 'codex' | 'claude-code' | 'deepseek-harness' = 'codex') {
+  createThread(token: string, model: string | undefined, approvalPolicy: CodexApprovalPolicy | undefined, requestId: string, cwd?: string, engine: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity' = 'codex') {
     return request<CodexThread>(token, '/api/v1/codex/threads', {
       method: 'POST',
       body: JSON.stringify({ engine, model, approval_policy: approvalPolicy, request_id: requestId, cwd }),
@@ -1605,6 +1710,8 @@ export const devwispClient = {
     const socket = new WebSocket(url)
     onState('connecting')
     let stopped = false
+    const speedSocketId = Symbol()
+    let detachOutputSpeed: (() => void) | undefined
     let receivedConnection = false
     let subscribedThreadId = threadId
     let supportsSubscriptions = false
@@ -1633,6 +1740,7 @@ export const devwispClient = {
     const fail = (message?: string, nextState: 'disconnected' | 'unavailable' = 'disconnected') => {
       if (stopped) return
       stopped = true
+      detachOutputSpeed?.()
       clearTimers()
       socket.close()
       if (message) onEvent({ type: 'error', message })
@@ -1736,6 +1844,10 @@ export const devwispClient = {
           return
         }
         if (event.type === 'connection') {
+          detachOutputSpeed?.()
+          detachOutputSpeed = attachOutputSpeedSocket(token, speedSocketId, (threads) => {
+            if (event.outputSpeedSubscriptions) send({ type: 'usage.speed.subscribe', thread_ids: threads })
+          })
           refreshLocalUsage(token)
           if (event.threadSubscriptions && !supportsSubscriptions) {
             supportsSubscriptions = true
@@ -1748,6 +1860,8 @@ export const devwispClient = {
           scheduleHeartbeat()
           onState(event.connected ? 'connected' : event.available ? 'disconnected' : 'unavailable')
         }
+        observeOutputSpeed(token, speedSocketId, event)
+        if (event.method === 'usage/speed/delta' || event.method === 'usage/speed/phase') return
         if (event.type === 'notification' && event.method === 'usage/local/updated') {
           if (event.params) publishLocalUsage(token, event.params)
           return
@@ -1761,6 +1875,7 @@ export const devwispClient = {
     socket.addEventListener('close', () => {
       if (stopped) return
       stopped = true
+      detachOutputSpeed?.()
       clearTimers()
       onState('disconnected')
     })
@@ -1772,6 +1887,7 @@ export const devwispClient = {
       },
       close() {
         stopped = true
+        detachOutputSpeed?.()
         clearTimers()
         socket.close()
       },

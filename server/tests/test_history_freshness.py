@@ -104,6 +104,19 @@ class HistoryFreshnessTests(unittest.TestCase):
         self.assertEqual(['user-3'], [item['id'] for item in items])
         self.assertEqual('corrected', items[0]['content'][0]['text'])
 
+    def test_activity_reads_markers_from_projection_and_tail_without_reasoning_bodies(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute('INSERT INTO thread_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                         ('chat', 'turn-3', 'thinking', 5, 1792099200000, 'invalid-large-body', 'Reasoning', 5))
+        self.event('item_completed', item={'id': 'planning', 'type': 'Plan', 'text': 'private plan'})
+        activity = self.store.read_thread('chat', tail_turns=1, compact=True, include_activity=True)
+        items = activity['turns'][0]['items']
+        self.assertEqual(['user-3', 'thinking', 'planning'], [item['id'] for item in items])
+        self.assertEqual('reasoning', items[1]['type'])
+        self.assertNotIn('text', items[2])
+        normal = self.store.read_thread('chat', tail_turns=1, compact=True)
+        self.assertEqual(['user-3'], [item['id'] for item in normal['turns'][0]['items']])
+
     def test_delta_contains_completion_and_user_added_after_projection(self) -> None:
         sync = BrowserHistorySync()
         initial = sync.response(self.store.read_thread('chat', compact=True), None)

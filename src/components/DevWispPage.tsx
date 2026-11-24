@@ -1,19 +1,30 @@
+import { AntigravitySettings } from './AntigravitySettings'
 import { UsersRound } from 'lucide-react'
 import type { CollaborationTask } from '../lib/devwispClient'
+import { visibleCollaborationEvents } from '../lib/collaborationEvents'
 import { collaborationId } from '../lib/collaborationId'
 import { isCollaborationPrompt } from '../lib/collaborationPrompt'
 import { composerMentionQuery, insertComposerMention } from '../lib/composerMentions'
 import { CollaborationPage, type CollaborationHandle } from './CollaborationPage'
+import { GroupChatMessage, GroupMemberDetails, groupEventMessage } from './GroupChatMessage'
+import { GroupActivityPanel } from './GroupActivity'
+import { GroupReplyContent } from './GroupReplyContent'
 import { CollaborationComposer } from './CollaborationComposer'
+import { GlobalRequests } from './GlobalRequests'
+import { ApprovalTypeSettingsCard } from './ApprovalTypeSettingsCard'
 import { CollaborationModelIcons } from './CollaborationModelIcons'
+import { CollaborationActivityLine, CollaborationFileChangeCard, CollaborationOperationLog, CollaborationTurnElapsed, formatTurnDuration, numberDiffLines, summarizeFileChanges, type FileChangeSummary } from './CollaborationStatusBar'
 import { mergeSidebarConversations, type SidebarConversation } from '../lib/sidebarConversations.mjs'
 import { QuestionFields } from './QuestionFields'
 import { ComposerTokenUsage } from './ComposerTokenUsage'
+import { ComposerFileList } from './ComposerFileList'
+import { deepSeekModels } from '../lib/deepseekModels'
+import type { UsageConversation } from '../lib/localUsage'
 import { QuestionAnswerImages, useQuestionAnswerImages } from './QuestionAnswerImages'
 import { HarnessTurnDetails } from './HarnessTurnDetails'
-import { HarnessQuestionCard } from './HarnessQuestionCard'
+import { HarnessBridge } from './HarnessBridge'
 import { getUiLanguage, setUiLanguage, ui, uiFormat, uiMessage, useUiLanguage, type UiLanguage } from '../lib/uiLanguage'
-import { Fragment, forwardRef, lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ChangeEvent, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type ReactNode, type TouchEvent as ReactTouchEvent, type WheelEvent as ReactWheelEvent } from 'react'
+import { Fragment, forwardRef, lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ChangeEvent, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type ReactNode, type TouchEvent as ReactTouchEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { createContext, useContext } from 'react'
 import { ClaudeReplyText } from './ClaudeReplyText'
@@ -24,7 +35,6 @@ import {
   ArrowUp,
   Bell,
   BellOff,
-  BookOpen,
   CalendarClock,
   ChartNoAxesColumnIncreasing,
   Check,
@@ -35,7 +45,6 @@ import {
   ClipboardPaste,
   Copy,
   Download,
-  Eye,
   FilePlus2,
   FileText,
   Folder,
@@ -45,7 +54,9 @@ import {
   Info,
   Keyboard,
   Languages,
+  LayoutGrid,
   Link2,
+  List,
   LoaderCircle,
   LogOut,
   Lock,
@@ -54,6 +65,7 @@ import {
   MessageSquarePlus,
   MessagesSquare,
   Palette,
+  PanelRight,
   Pause,
   Pencil,
   Pin,
@@ -73,6 +85,7 @@ import {
   Terminal as TerminalIcon,
   Trash2,
   Upload,
+  PanelsTopLeft,
   X,
 } from 'lucide-react'
 import { threadIsRunning, useDevWisp, type CodexActivity, type CodexActivityTimelineEntry, type CodexFileChange, type CodexOperation, type DevWispController, type CodexThreadCompletion, type QueuedMessageSendMode, type QueuedTurnMessage, type SelectThreadOptions } from '../hooks/useDevWisp'
@@ -86,10 +99,12 @@ import { MessageTable } from './MessageTable'
 import { parseMarkdownTableBlock } from '../lib/markdownTableParser.mjs'
 import { splitMessageInlineLinks } from '../lib/messageInlineLinks'
 import { assistantChoiceStartIndex, formatAssistantChoiceReply, parseAssistantChoiceContent, type MessageChoiceGroup } from '../lib/messageChoices'
-import { groupSidebarThreads } from '../lib/sidebarThreadGroups.mjs'
+import { isLegacyGroupMemberThread, groupSidebarThreads } from '../lib/sidebarThreadGroups.mjs'
 import { filterSidebarThreads } from '../lib/sidebarThreadFilter.mjs'
 import { defaultSidebarChatShortcuts, formatSidebarChatShortcut, isReservedSidebarChatShortcut, isSidebarChatShortcutModifierKey, matchesSidebarChatShortcut, readSidebarChatShortcuts, sameSidebarChatShortcut, saveSidebarChatShortcuts, sidebarChatShortcutFromEvent, type SidebarChatShortcutAction, type SidebarChatShortcuts } from '../lib/sidebarChatShortcuts'
 import { composerKeyAction } from '../lib/composerShortcuts'
+import { compactLandscapeComposerHeight, createComposerHeightStore, defaultComposerHeight, maxComposerHeight, minComposerHeight, type ComposerHeightStore } from '../lib/composerHeight'
+import { recoverInterruptedContinuation, type InterruptedContinuation } from '../lib/interruptedContinuation'
 import { ComposerDraftRecoveries, mergeComposerDocuments, prependComposerDraft, type ComposerDraftRecovery } from '../lib/composerDraftRecovery'
 import { composerMenuPosition } from '../lib/composerMenuPosition'
 import { forgetComposerImageDraftTarget, moveComposerImageDraft, pendingComposerImageDraftTarget, readComposerImageDraft, rememberComposerImageDraftTarget, saveComposerImageDraft, subscribeToComposerImageDraft } from '../lib/composerImageDrafts'
@@ -97,7 +112,7 @@ import { attachmentAcceptForLayout, documentExtensionOf, isSupportedDocumentFile
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
 import { beginMobileGlobalBackGesture, beginMobilePanelGesture, mobileSidebarBackdropOpacity, mobileSidebarDragOffset, mobileWorkspaceDragOffset, resolveMobilePanelGesture, shouldOpenMobileSidebarAfterDrag, shouldOpenMobileWorkspaceAfterDrag, type MobilePanelGestureStart } from '../lib/mobilePanelGestures'
 import { earlierTurnMessageWindow, recentTurnMessageWindow, visibleTurnMessageStart } from '../lib/messageWindow'
-import { maxConcurrentPaneCount, readPersistedPaneLayout, savePersistedPaneLayout } from '../lib/paneLayout'
+import { maxConcurrentPaneCount, readPersistedPaneLayout, restoreWorkspacePanes, savePersistedPaneLayout, workspacePaneKey, type WorkspacePane } from '../lib/paneLayout'
 import { isCompactThemeBackgroundImage, letterSpacingStyle, normalizeBackgroundPosition, normalizeBackgroundZoom, normalizeFontSizeAdjustment, normalizeHexColor, normalizeLetterSpacingPercent, normalizeModuleTransparency, normalizeTransparency, themeRootStyle, type AppTheme, type ThemePreferences } from '../lib/themePreferences'
 import { readActiveSettingsSection, saveActiveSettingsSection, type SettingsSectionId } from '../lib/settingsSectionState'
 import { canRequestSystemNotifications, requestSystemNotificationPermission, sendSystemNotification, type AndroidNotificationBridge } from '../lib/systemNotifications'
@@ -108,14 +123,13 @@ import { WorkspaceFileEditor, type WorkspaceFileEditorSearchHandle } from './Wor
 import { WorkspaceSearch, type WorkspaceSearchMode } from './WorkspaceSearch'
 import type { WorkspaceSearchMatch } from '../lib/devwispClient'
 import { ChatOverlayPanel } from './ChatOverlayPanel'
+import { GroupNameDialog } from './GroupNameDialog'
 import { SshMcpSettingsCard } from './SshMcpSettingsCard'
 import { CPAUsageSettingsCard } from './CPAUsageSettingsCard'
 import { UsageStatsPanel } from './UsageStatsPanel'
 import { TerminalRecoveryBoundary } from './TerminalRecoveryBoundary'
 import { ImagePreviewButton } from './ImagePreviewButton'
 import { PastedTablePreview } from './PastedTablePreview'
-import { ServerRequestCard } from './ServerRequestCard'
-import { ClaudePermissionCard } from './ClaudePermissionCard'
 import { WorkspaceFileTypeIcon } from './WorkspaceFileTypeIcon'
 import { readCPAUsageSettings, saveCPAUsageSettings, type CPAUsageSettings } from '../lib/cpaUsageStats'
 import { containsChinese, containsEnglish, readTranslationPreferences, readTranslationPreferencesIfAvailable, saveTranslationPreferences, selectedTranslationProfileId, translationPreferencesStorageKey, type TranslationPreferences } from '../lib/translationPreferences'
@@ -259,12 +273,11 @@ function openSettingsSelectMenu() {
   return document.querySelector<HTMLElement>('.theme-settings-panel .translation-select__menu:popover-open')
 }
 
-type ChatEngine = 'codex' | 'claude-code' | 'deepseek-harness'
+type ChatEngine = 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
 type ChoiceReplyDelivery = 'sent' | 'queued' | 'unverified'
-type ComposerHeightMemory = Partial<Record<ChatEngine, { height: number; manuallyResized: boolean }>>
 
 function engineLabel(engine: ChatEngine) {
-  return engine === 'deepseek-harness' ? 'DeepSeek Harness' : engine === 'claude-code' ? 'Claude Code' : 'Codex'
+  return engine === 'antigravity' ? 'Antigravity' : engine === 'deepseek-harness' ? 'DeepSeek Harness' : engine === 'claude-code' ? 'Claude Code' : 'Codex'
 }
 
 function EngineBrandIcon({ engine, size = 16 }: { engine: ChatEngine; size?: number }) {
@@ -409,15 +422,6 @@ function formatMessageTimestamp(value: string | undefined) {
   return Number.isNaN(date.getTime()) ? null : dateFormatters[getUiLanguage()].messageTimestamp.format(date)
 }
 
-function formatTurnDuration(durationMs: number) {
-  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000)
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-  if (hours > 0) return uiFormat('{0}小时{1}分{2}秒', hours, minutes, seconds)
-  if (minutes > 0) return uiFormat('{0}分{1}秒', minutes, seconds)
-  return uiFormat('{0}秒', seconds)
-}
 const workspaceTreeMaxEntries = 400
 const workspaceExplorerWidthStorageKey = 'devwisp.workspace-explorer-width'
 const workspaceExplorerCollapsedStorageKey = 'devwisp.workspace-explorer-collapsed'
@@ -435,10 +439,6 @@ const workspaceExplorerMaxWidth = 2_400
 const workspaceChatMinWidth = 240
 const retroSidePanelMinWidth = 144
 const retroSidePanelDefaultWidth = 174.4
-const minComposerHeight = 45
-const maxComposerHeight = 260
-const defaultComposerHeight = 72
-const compactLandscapeComposerHeight = 50
 const composerPreferencesStorageKey = 'devwisp.composer-preferences'
 const threadComposerPreferencesStorageKey = 'devwisp.thread-composer-preferences'
 const legacyComposerDraftStorageKey = 'devwisp.composer-draft'
@@ -1265,6 +1265,7 @@ export interface ComposerSendInput {
   translationStatus?: 'pending' | 'failed'
   translationError?: string
   continuePaused?: boolean
+  interruptedTurnId?: string
   sendDirectly?: boolean
   images: CodexImageAttachment[]
   documents?: CodexDocumentAttachment[]
@@ -1277,6 +1278,7 @@ export interface ComposerSendInput {
   claudeEffort?: string
   claudePermissionMode?: ClaudeCodePermissionMode
   scheduledAt?: string
+  onDeliveryStatus?: (status: 'sent' | 'queued' | 'unverified') => void
 }
 
 type QueuedMessageEditPreferences = Pick<ComposerSendInput, 'model' | 'effort' | 'claudeModel' | 'claudeEffort'>
@@ -1295,7 +1297,12 @@ export interface ComposerHandle {
 }
 
 export interface MessageComposerProps {
+  usageConversations?: UsageConversation[]
+  activePane?: boolean
+  memberSettings?: { value: string; options: ComposerMenuOption[]; onChange: (value: string) => void }
   mentionSuggestions?: string[]
+  groupConversation?: boolean
+  showModelPreferences?: boolean
   token: string
   threadId?: string
   translation: TranslationPreferences
@@ -1304,13 +1311,14 @@ export interface MessageComposerProps {
   portalThemeStyle: CSSProperties
   draftScope: string
   onDraftChange: (draft: string) => void
-  composerHeightMemory: RefObject<ComposerHeightMemory | null>
+  composerHeightStore: ComposerHeightStore
   connection: RemoteConnection
   isRunning: boolean
   isReplying: boolean
   canInterrupt: boolean
   fileChangeSummary: FileChangeSummary | null
   fileChangeSummaryKey: string | null
+  onOpenChangedFile?: (path: string, diff?: string, cwd?: string) => void
   reserveFileChangeSummarySpace: boolean
   stableQueueHeight: boolean
   composerEngine: ChatEngine
@@ -1357,13 +1365,19 @@ export interface MessageComposerProps {
   onContinue: () => void
   canContinue: boolean
   continuationPending: boolean
+  continuationLabel?: string
+  continuationHint?: string
   onRefresh: () => void
   onCreateThread: () => void
   createThreadDisabled: boolean
   createThreadTitle: string
 }
 
+const queuedEditReleaseWarning = '已返回输入框，但队列解除暂停尚未确认；联网后请点“解除编辑”。'
+const savedQueuedEditReleaseWarning = '修改已保存，但队列解除暂停尚未确认；请点“解除编辑”重试。'
+
 const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(function MessageComposer({
+  usageConversations,
   token,
   threadId,
   translation,
@@ -1372,13 +1386,14 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   portalThemeStyle,
   draftScope,
   onDraftChange,
-  composerHeightMemory,
+  composerHeightStore,
   connection,
   isRunning,
   isReplying,
   canInterrupt,
   fileChangeSummary,
   fileChangeSummaryKey,
+  onOpenChangedFile,
   reserveFileChangeSummarySpace,
   stableQueueHeight,
   composerEngine,
@@ -1425,16 +1440,22 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   onContinue,
   canContinue,
   continuationPending,
+  continuationLabel,
+  continuationHint,
   onRefresh,
   onCreateThread,
   createThreadDisabled,
   createThreadTitle,
   mentionSuggestions,
+  groupConversation = false,
+  showModelPreferences = true,
+  activePane = true,
+  memberSettings,
 }, ref) {
   useUiLanguage()
   const activeTranslation = readTranslationPreferencesIfAvailable() ?? translation
   const translationProfileId = selectedTranslationProfileId(activeTranslation)
-  const savedComposerHeight = composerHeightMemory.current?.[composerEngine]
+  const sharedComposerHeight = useSyncExternalStore(composerHeightStore.subscribe, composerHeightStore.getSnapshot)
   const [draft, setDraft] = useState(() => readComposerDraft(draftScope))
   const [mentionCaret, setMentionCaret] = useState<number | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -1457,18 +1478,50 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
     isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)
   ))
   const [expandedFileChangesKey, setExpandedFileChangesKey] = useState<string | null>(null)
-  const [composerHeight, setComposerHeight] = useState(() => {
-    if (savedComposerHeight?.manuallyResized) return savedComposerHeight.height
+  const fileChangeFilesId = useId()
+  const fileChangeAnchor = useRef<HTMLButtonElement>(null)
+  const fileChangePanel = useRef<HTMLDivElement>(null)
+  const fileChangeSummaryExpanded = Boolean(
+    activePane && fileChangeSummary?.files.length && expandedFileChangesKey === (fileChangeSummaryKey ?? fileChangeFilesId),
+  )
+  const fileChangePosition = useComposerFloatingPosition(fileChangeSummaryExpanded, fileChangeAnchor, fileChangePanel)
+  useLayoutEffect(() => setExpandedFileChangesKey(null), [activePane, draftScope, fileChangeSummaryKey])
+  useEffect(() => {
+    if (!fileChangeSummary?.files.length) setExpandedFileChangesKey(null)
+  }, [fileChangeSummary?.files.length])
+  useEffect(() => {
+    if (!fileChangeSummaryExpanded) return
+    const outside = (event: globalThis.PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && !fileChangeAnchor.current?.contains(target) && !fileChangePanel.current?.contains(target)) setExpandedFileChangesKey(null)
+    }
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      setExpandedFileChangesKey(null)
+      fileChangeAnchor.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [fileChangeSummaryExpanded])
+  const [automaticComposerHeight, setAutomaticComposerHeight] = useState(() => {
     if (typeof window === 'undefined') return defaultComposerHeight
     return isCompactLandscape() ? compactLandscapeComposerHeight : defaultComposerHeight
   })
+  const composerHeight = sharedComposerHeight ?? automaticComposerHeight
   const [queuedMessagesExpanded, setQueuedMessagesExpanded] = useState(false)
   const [sendingQueuedId, setSendingQueuedId] = useState<string | null>(null)
   const [movingQueuedId, setMovingQueuedId] = useState<string | null>(null)
   const movingQueuedRef = useRef(false)
   const [editingQueuedMessageId, setEditingQueuedMessageId] = useState<string | null>(null)
+  const [endingQueuedMessageId, setEndingQueuedMessageId] = useState<string | null>(null)
   const [editingQueuedPreferences, setEditingQueuedPreferences] = useState<QueuedMessageEditPreferences | null>(null)
-  const [openMenu, setOpenMenu] = useState<'model' | 'effort' | 'approval' | 'agent' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'model' | 'effort' | 'approval' | 'agent' | 'members' | null>(null)
   const [mobileSettingsExpanded, setMobileSettingsExpanded] = useState(false)
   const mobileSettingsExpandedRef = useRef(false)
   const mobileSettingsRoot = useRef<HTMLDivElement>(null)
@@ -1493,13 +1546,14 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   const attachedDocumentsRef = useRef(attachedDocuments)
   attachedDocumentsRef.current = attachedDocuments
   const editingQueuedMessageIdRef = useRef<string | null>(null)
-  const openMenuRef = useRef<'model' | 'effort' | 'approval' | 'agent' | null>(null)
-  const composerEngineRef = useRef(composerEngine)
+  const endingQueuedMessageIdRef = useRef<string | null>(null)
+  const endQueuedEditRef = useRef(onEndQueuedEdit)
+  endQueuedEditRef.current = onEndQueuedEdit
+  const openMenuRef = useRef<'model' | 'effort' | 'approval' | 'agent' | 'members' | null>(null)
   const draftSaveTimer = useRef<number | undefined>(undefined)
   const tableDraftSaveTimer = useRef<number | undefined>(undefined)
   const focusRestoreAttempted = useRef(false)
   const resizeState = useRef<{ startY: number; startHeight: number } | null>(null)
-  const composerHeightWasResized = useRef(savedComposerHeight?.manuallyResized ?? false)
   const inputIsComposing = useRef(false)
   const keyboardFallbackTimer = useRef<number | undefined>(undefined)
   const requestComposerKeyboard = useCallback(() => {
@@ -1528,29 +1582,11 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   } | null>(null)
 
   useLayoutEffect(() => {
-    if (composerEngineRef.current !== composerEngine) return
-    composerHeightMemory.current = {
-      ...(composerHeightMemory.current ?? {}),
-      [composerEngine]: { height: composerHeight, manuallyResized: composerHeightWasResized.current },
-    }
-  }, [composerEngine, composerHeight, composerHeightMemory])
-
-  useLayoutEffect(() => {
-    if (composerEngineRef.current === composerEngine) return
-    composerEngineRef.current = composerEngine
-    const savedHeight = composerHeightMemory.current?.[composerEngine]
-    composerHeightWasResized.current = savedHeight?.manuallyResized ?? false
-    setComposerHeight(savedHeight?.manuallyResized ? savedHeight.height
-      : compactLandscape ? compactLandscapeComposerHeight : defaultComposerHeight)
-  }, [composerEngine, composerHeightMemory, compactLandscape])
-
-  useEffect(() => {
     const mediaQuery = window.matchMedia('(pointer: coarse)')
     const syncComposerHeight = () => {
       const landscape = isCompactLandscape()
       setCompactLandscape(landscape)
-      if (composerHeightWasResized.current) return
-      setComposerHeight(landscape ? compactLandscapeComposerHeight : defaultComposerHeight)
+      setAutomaticComposerHeight(landscape ? compactLandscapeComposerHeight : defaultComposerHeight)
     }
     syncComposerHeight()
     if (typeof mediaQuery.addEventListener === 'function') mediaQuery.addEventListener('change', syncComposerHeight)
@@ -1561,7 +1597,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       if (typeof mediaQuery.removeEventListener === 'function') mediaQuery.removeEventListener('change', syncComposerHeight)
       else mediaQuery.removeListener(syncComposerHeight)
     }
-  }, [composerEngine])
+  }, [])
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(mobileLayoutMediaQuery)
@@ -1586,23 +1622,25 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   }, [queuedMessages.length])
 
   useLayoutEffect(() => {
-    if (!compactLandscape || composerHeightWasResized.current) return
+    if (!activePane || !compactLandscape || sharedComposerHeight !== null) return
     const textarea = composer.current
     if (!textarea) return
     const measureComposerHeight = () => {
+      if (!textarea.clientWidth) return
       const previousHeight = textarea.style.height
       textarea.style.height = '0px'
-      const contentHeight = textarea.scrollHeight
+      // A longer group placeholder must not grow an otherwise empty editor.
+      const contentHeight = draft ? textarea.scrollHeight : compactLandscapeComposerHeight
       textarea.style.height = previousHeight
       const nextHeight = Math.min(maxComposerHeight, Math.max(minComposerHeight, contentHeight))
-      setComposerHeight((current) => current === nextHeight ? current : nextHeight)
+      setAutomaticComposerHeight((current) => current === nextHeight ? current : nextHeight)
     }
     measureComposerHeight()
     window.addEventListener('resize', measureComposerHeight)
     return () => window.removeEventListener('resize', measureComposerHeight)
-  }, [compactLandscape, draft, attachedDocuments.length, attachedImages.length])
+  }, [activePane, compactLandscape, sharedComposerHeight, draft, attachedDocuments.length, attachedImages.length])
 
-  const changeOpenMenu = useCallback((next: 'model' | 'effort' | 'approval' | 'agent' | null) => {
+  const changeOpenMenu = useCallback((next: 'model' | 'effort' | 'approval' | 'agent' | 'members' | null) => {
     openMenuRef.current = next
     setOpenMenu(next)
   }, [])
@@ -1833,8 +1871,10 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
 
   useEffect(() => () => {
     const messageId = editingQueuedMessageIdRef.current
-    if (messageId) onEndQueuedEdit(messageId)
-  }, [onEndQueuedEdit])
+    // Parent renders may replace this callback while the editor stays open.
+    // Only an actual unmount should release its edit lease.
+    if (messageId) void Promise.resolve().then(() => endQueuedEditRef.current(messageId)).catch(() => {})
+  }, [])
 
   useImperativeHandle(ref, () => ({
     focusInput() {
@@ -1931,7 +1971,8 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       if (draftScope === targetScope) updateDraft(unassignedDraft)
     },
     closeOpenMenu() {
-      if (!openMenuRef.current && !mobileSettingsExpandedRef.current && !schedulePanelOpen) return false
+      if (!openMenuRef.current && !mobileSettingsExpandedRef.current && !schedulePanelOpen && !fileChangeSummaryExpanded) return false
+      setExpandedFileChangesKey(null)
       setSchedulePanelOpen(false)
       closeMobileSettings()
       return true
@@ -1941,7 +1982,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       if (!sendingRef.current) void finishQueuedEdit()
       return true
     },
-  }), [closeMobileSettings, draftScope, onEndQueuedEdit, schedulePanelOpen, updateAttachedImages, updateDraft])
+  }), [closeMobileSettings, draftScope, fileChangeSummaryExpanded, onEndQueuedEdit, schedulePanelOpen, updateAttachedImages, updateDraft])
 
   useEffect(() => {
     if (draftSaveTimer.current !== undefined) window.clearTimeout(draftSaveTimer.current)
@@ -2020,7 +2061,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       const resize = resizeState.current
       if (!resize) return
       const nextHeight = resize.startHeight + resize.startY - event.clientY
-      setComposerHeight(Math.min(maxComposerHeight, Math.max(minComposerHeight, nextHeight)))
+      composerHeightStore.resize(nextHeight)
     }
     const endResize = () => {
       resizeState.current = null
@@ -2036,7 +2077,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       window.removeEventListener('pointercancel', endResize)
       endResize()
     }
-  }, [])
+  }, [composerHeightStore])
 
   const canCompose = !managedTask && !sending && !writerConflict && connection === 'connected'
   const canConfigure = canCompose
@@ -2048,6 +2089,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   const canAttachFiles = (editingQueuedMessageId ? !sending : canCompose) && !readingDocuments && !readingImages
   const stopWithSendButton = !managedTask && isRunning && canInterrupt && !writerConflict && !editingQueuedMessageId
   const continueWithSendButton = !managedTask && continuationPending && !isRunning && !writerConflict && !editingQueuedMessageId
+    && !draft.trim() && attachedDocuments.length === 0 && attachedImages.length === 0
   const temporaryPreferencesToggle = (
     <button className="composer-menu__option composer-menu__temporary" type="button" role="switch"
       aria-checked={temporaryPreferences} disabled={!canConfigure}
@@ -2066,6 +2108,9 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   const composerReasoningOptions = showCodexPreferences
     ? editingQueuedMessageId ? reasoningOptionsByModel[composerSelectedModel]?.options ?? reasoningOptions : reasoningOptions
     : claudeEffortOptions
+  const nextPermissionMenu = canConfigure && !editingQueuedMessageId && (showCodexPreferences
+    ? !approvalPolicyUpdating && authorizationOptions.length > 0
+    : claudePermissionModeOptions.length > 0) ? 'approval' : null
   const changeComposerModel = useCallback((model: string) => {
     if (!editingQueuedMessageIdRef.current) {
       onModelChange(model)
@@ -2090,8 +2135,8 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
     const nextReasoningOptions = showCodexPreferences
       ? reasoningOptionsByModel[model]?.options ?? reasoningOptions
       : claudeEffortOptions
-    changeOpenMenu(nextReasoningOptions.length > 0 ? 'effort' : null)
-  }, [changeComposerModel, changeOpenMenu, claudeEffortOptions, reasoningOptions, reasoningOptionsByModel, showCodexPreferences])
+    changeOpenMenu(nextReasoningOptions.length > 0 ? 'effort' : nextPermissionMenu)
+  }, [changeComposerModel, changeOpenMenu, claudeEffortOptions, nextPermissionMenu, reasoningOptions, reasoningOptionsByModel, showCodexPreferences])
   const changeComposerEffort = useCallback((effort: string) => {
     if (!editingQueuedMessageIdRef.current) {
       onEffortChange(effort)
@@ -2101,14 +2146,19 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       ? { ...current, effort }
       : { ...current, claudeEffort: effort })
   }, [onEffortChange, showCodexPreferences])
-  const fileChangeSummaryExpanded = Boolean(
-    mobileLayout && fileChangeSummary && fileChangeSummaryKey && expandedFileChangesKey === fileChangeSummaryKey,
-  )
+  const selectComposerEffort = useCallback((effort: string) => {
+    changeComposerEffort(effort)
+    changeOpenMenu(nextPermissionMenu)
+  }, [changeComposerEffort, changeOpenMenu, nextPermissionMenu])
+  const selectComposerAgent = useCallback((preset: DeepSeekAgentPreset) => {
+    onDeepseekAgentPresetChange(preset)
+    changeOpenMenu(modelOptions.length > 0 ? 'model' : composerReasoningOptions.length > 0 ? 'effort' : nextPermissionMenu)
+  }, [changeOpenMenu, composerReasoningOptions.length, modelOptions.length, nextPermissionMenu, onDeepseekAgentPresetChange])
   const fileChangeSummaryTotals = fileChangeSummary ? (
     <>
       <FileText size={12} aria-hidden="true" />
-      <span>{fileChangeSummary.files.length} {ui("个文件已更改")}</span>
-      {fileChangeSummary.additions > 0 || fileChangeSummary.deletions > 0 ? (
+      <span>{fileChangeSummary.files.length} {ui(fileChangeSummary.pendingLineStats ? '个文件已编辑' : '个文件已更改')}</span>
+      {fileChangeSummary.pendingLineStats ? <span title={uiFormat('{0} 个文件增删行数待统计', fileChangeSummary.pendingLineStats)}>{ui('行数待统计')}</span> : fileChangeSummary.additions > 0 || fileChangeSummary.deletions > 0 ? (
         <span className="composer-file-change-summary__stats"><i>+{fileChangeSummary.additions}</i><em>-{fileChangeSummary.deletions}</em></span>
       ) : null}
     </>
@@ -2446,45 +2496,71 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
   }
 
   async function beginQueuedEdit(message: QueuedTurnMessage) {
-    if (editingQueuedMessageId || sending || sendingQueuedId) return
+    if (editingQueuedMessageIdRef.current || endingQueuedMessageIdRef.current || sendingRef.current || sendingQueuedId) return
     if (!imagesReady) {
       setAttachmentError('图片草稿恢复完成后再编辑排队消息。')
       return
     }
-    if (!await onBeginQueuedEdit(message.id)) {
-      setAttachmentError('这条排队消息正在处理中，请稍后再试。')
-      return
+    sendingRef.current = true
+    setSending(true)
+    try {
+      if (!await onBeginQueuedEdit(message.id)) {
+        setAttachmentError('这条排队消息正在处理中，请稍后再试。')
+        return
+      }
+      editingDraftSnapshot.current = {
+        draft: draftRef.current,
+        images: attachedImagesRef.current,
+        documents: attachedDocuments,
+        attachmentError,
+      }
+      setEditingQueuedPreferences(showCodexPreferences
+        ? { model: message.model ?? selectedModel, effort: message.effort ?? selectedEffort }
+        : { claudeModel: message.claudeModel ?? 'default', claudeEffort: message.claudeEffort ?? 'default' })
+      editingQueuedMessageIdRef.current = message.id
+      setEditingQueuedMessageId(message.id)
+      updateDraft(message.originalText ?? message.text)
+      updateAttachedImages(message.images, false)
+      attachedDocumentsRef.current = message.documents ?? []
+      setAttachedDocuments(message.documents ?? [])
+      setAttachmentError(null)
+      window.requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }))
+    } catch (reason) {
+      setAttachmentError(reason instanceof Error ? reason.message : '这条排队消息正在处理中，请稍后再试。')
+    } finally {
+      sendingRef.current = false
+      setSending(false)
     }
-    editingDraftSnapshot.current = {
-      draft: draftRef.current,
-      images: attachedImagesRef.current,
-      documents: attachedDocuments,
-      attachmentError,
-    }
-    setEditingQueuedPreferences(showCodexPreferences
-      ? { model: message.model ?? selectedModel, effort: message.effort ?? selectedEffort }
-      : { claudeModel: message.claudeModel ?? 'default', claudeEffort: message.claudeEffort ?? 'default' })
-    editingQueuedMessageIdRef.current = message.id
-    setEditingQueuedMessageId(message.id)
-    updateDraft(message.originalText ?? message.text)
-    updateAttachedImages(message.images, false)
-    attachedDocumentsRef.current = message.documents ?? []
-    setAttachedDocuments(message.documents ?? [])
-    setAttachmentError(null)
-    window.requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }))
   }
 
-  async function finishQueuedEdit() {
-    const messageId = editingQueuedMessageIdRef.current
-    if (messageId && await onEndQueuedEdit(messageId) === false) {
-      setAttachmentError('无法结束排队消息编辑，请检查连接后重试。')
+  async function releaseQueuedEdit(messageId: string, saved = false) {
+    if (endingQueuedMessageIdRef.current) return false
+    endingQueuedMessageIdRef.current = messageId
+    setEndingQueuedMessageId(messageId)
+    try {
+      if (await endQueuedEditRef.current(messageId) === false) throw new Error('Edit release unconfirmed')
+      if (composerMounted.current) setAttachmentError((current) =>
+        current === queuedEditReleaseWarning || current === savedQueuedEditReleaseWarning ? null : current)
+      return true
+    } catch {
+      if (composerMounted.current) setAttachmentError(saved ? savedQueuedEditReleaseWarning : queuedEditReleaseWarning)
       return false
+    } finally {
+      endingQueuedMessageIdRef.current = null
+      if (composerMounted.current) setEndingQueuedMessageId(null)
     }
+  }
+
+  function finishQueuedEdit(saved = false) {
+    const messageId = editingQueuedMessageIdRef.current
+    if (!messageId) return
     editingQueuedMessageIdRef.current = null
     setEditingQueuedMessageId(null)
     setEditingQueuedPreferences(null)
     restoreDraftAfterQueuedEdit()
-    return true
+    // Returning to the draft must not depend on a network acknowledgement.
+    // The queue keeps its pause until release is confirmed or explicitly retried.
+    void releaseQueuedEdit(messageId, saved)
   }
 
   async function confirmQueuedEdit() {
@@ -2522,10 +2598,10 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
           ? editingQueuedPreferences?.claudeEffort
           : undefined,
       })) {
-        setAttachmentError('排队消息更新失败，请检查连接后重试。')
+        setAttachmentError('修改未确认保存，内容仍在输入框中。请重试确认，或取消编辑返回原草稿。')
         return
       }
-      await finishQueuedEdit()
+      finishQueuedEdit(true)
     } catch (reason) {
       setAttachmentError(reason instanceof Error ? reason.message : '翻译失败，排队消息没有更新。')
     } finally {
@@ -2687,11 +2763,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
 
   function startComposerResize(event: ReactPointerEvent<HTMLButtonElement>) {
     event.preventDefault()
-    composerHeightWasResized.current = true
-    composerHeightMemory.current = {
-      ...(composerHeightMemory.current ?? {}),
-      [composerEngine]: { height: composerHeight, manuallyResized: true },
-    }
+    composerHeightStore.resize(composerHeight)
     resizeState.current = { startY: event.clientY, startHeight: composerHeight }
     document.body.style.cursor = 'ns-resize'
     document.body.style.userSelect = 'none'
@@ -2741,48 +2813,65 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
       hint={ui(!deepseekAgentPresetsAvailable ? '后端更新后可选择 Agent 模式' : deepseekAgentPresetLocked ? '此对话的 Agent 模式已锁定，请新建对话后切换。' : '首次发送后锁定 Agent 模式')}
       disabled={!canConfigure || !deepseekAgentPresetsAvailable || deepseekAgentPresetLocked || Boolean(editingQueuedMessageId)}
       open={openMenu === 'agent'} onOpenChange={(open) => changeOpenMenu(open ? 'agent' : null)}
-      onChange={(value) => onDeepseekAgentPresetChange(value as DeepSeekAgentPreset)} compact compactTypography
+      onChange={(value) => selectComposerAgent(value as DeepSeekAgentPreset)} compact compactTypography
       mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined}
       portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} /> : null}
     <ComposerMenu label={ui("模型")} value={composerSelectedModel} options={modelOptions} emptyLabel={ui("读取模型…")} disabled={!canConfigure || modelOptions.length === 0} open={openMenu === 'model'} onOpenChange={(open) => changeOpenMenu(open ? 'model' : null)} onChange={selectComposerModel} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
-    <ComposerMenu label={ui("思考")} value={composerSelectedEffort} options={composerReasoningOptions} emptyLabel="default" disabled={!canConfigure || composerReasoningOptions.length === 0} open={openMenu === 'effort'} onOpenChange={(open) => changeOpenMenu(open ? 'effort' : null)} onChange={changeComposerEffort} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
+    <ComposerMenu label={ui("思考")} value={composerSelectedEffort} options={composerReasoningOptions} emptyLabel="default" disabled={!canConfigure || composerReasoningOptions.length === 0} open={openMenu === 'effort'} onOpenChange={(open) => changeOpenMenu(open ? 'effort' : null)} onChange={selectComposerEffort} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
     <ComposerMenu label={approvalPolicyUpdating ? ui('授权更新中') : ui('授权')} value={composerEngine === 'deepseek-harness' ? selectedDeepseekPermissionMode : selectedApprovalPolicy} options={authorizationOptions} emptyLabel={ui("请求批准")} disabled={!canCompose || Boolean(editingQueuedMessageId) || approvalPolicyUpdating} open={openMenu === 'approval'} onOpenChange={(open) => changeOpenMenu(open ? 'approval' : null)} onChange={(value) => composerEngine === 'deepseek-harness' ? onDeepseekPermissionModeChange(value as DeepSeekPermissionMode) : onApprovalPolicyChange(value as CodexApprovalPolicy)} mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
   </> : <>
     <ComposerMenu label={ui("Claude 模型")} value={composerSelectedModel} options={claudeModelOptions} emptyLabel={ui("本机默认模型")} disabled={!canConfigure} open={openMenu === 'model'} onOpenChange={(open) => changeOpenMenu(open ? 'model' : null)} onChange={selectComposerModel} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
-    <ComposerMenu label={ui("思考等级")} value={composerSelectedEffort} options={composerReasoningOptions} emptyLabel="default" disabled={!canConfigure || composerReasoningOptions.length === 0} open={openMenu === 'effort'} onOpenChange={(open) => changeOpenMenu(open ? 'effort' : null)} onChange={changeComposerEffort} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
+    <ComposerMenu label={ui("思考等级")} value={composerSelectedEffort} options={composerReasoningOptions} emptyLabel="default" disabled={!canConfigure || composerReasoningOptions.length === 0} open={openMenu === 'effort'} onOpenChange={(open) => changeOpenMenu(open ? 'effort' : null)} onChange={selectComposerEffort} footer={editingQueuedMessageId ? undefined : temporaryPreferencesToggle} temporary={temporaryPreferences && !editingQueuedMessageId} compact mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
     <ComposerMenu label={ui("权限模式")} value={selectedClaudePermissionMode} options={claudePermissionModeOptions} emptyLabel={ui("本机默认权限")} disabled={!canConfigure || Boolean(editingQueuedMessageId)} open={openMenu === 'approval'} onOpenChange={(open) => changeOpenMenu(open ? 'approval' : null)} onChange={(mode) => onClaudePermissionModeChange(mode as ClaudeCodePermissionMode)} mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined} portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} />
+  </>
+
+  const settingsMenus = <>
+    {memberSettings ? <ComposerMenu label={ui('成员设置')} value={memberSettings.value}
+      options={memberSettings.options} emptyLabel={ui('全部成员')} disabled={!canConfigure || Boolean(editingQueuedMessageId)}
+      open={openMenu === 'members'} onOpenChange={(open) => changeOpenMenu(open ? 'members' : null)}
+      onChange={memberSettings.onChange} compact
+      mobileSettingsOwner={mobileLayout && mobileSettingsExpanded ? mobileSettingsOwner : undefined}
+      portalTheme={portalTheme} portalThemeStyle={portalThemeStyle} /> : null}
+    {showModelPreferences ? preferenceMenus : null}
   </>
 
   return (
     <div className="composer-dock">
       {fileChangeSummary && fileChangeSummary.files.length > 0 ? (
-        <div className={`composer-file-change-summary${fileChangeSummaryExpanded ? ' composer-file-change-summary--expanded' : ''}`} aria-live="polite" aria-label={uiFormat("{0} 个文件已更改，新增 {1} 行，删除 {2} 行", fileChangeSummary.files.length, fileChangeSummary.additions, fileChangeSummary.deletions)}>
-          {mobileLayout ? (
-            <button
-              className="composer-file-change-summary__toggle"
-              type="button"
-              aria-expanded={fileChangeSummaryExpanded}
-              aria-controls="composer-file-change-files"
-              aria-label={uiFormat("{0} 个文件已更改，{1}文件明细", fileChangeSummary.files.length, fileChangeSummaryExpanded ? ui('收起') : ui('展开'))}
-              title={fileChangeSummaryExpanded ? ui('收起文件明细') : ui('查看文件明细')}
-              onClick={() => setExpandedFileChangesKey(fileChangeSummaryExpanded ? null : fileChangeSummaryKey)}
-            >
-              {fileChangeSummaryTotals}
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-          ) : fileChangeSummaryTotals}
-          <span id="composer-file-change-files" className="composer-file-change-summary__files" aria-label={ui("各文件增删行数")}>
-            {fileChangeSummary.files.map((file) => {
-              const fileName = file.path.split(/[\\/]/).at(-1) || file.path
-              const hasStats = file.additions > 0 || file.deletions > 0
-              return (
-                <span className="composer-file-change-summary__file" key={file.path} title={file.path}>
-                  <span>{fileName}</span>
-                  {hasStats ? <span className="composer-file-change-summary__file-stats"><i>+{file.additions}</i><em>-{file.deletions}</em></span> : null}
-                </span>
-              )
-            })}
-          </span>
+        <div className={`composer-file-change-summary${fileChangeSummaryExpanded ? ' composer-file-change-summary--expanded' : ''}`} aria-live="polite" aria-label={fileChangeSummary.pendingLineStats ? uiFormat('{0} 个文件已编辑，{1} 个文件增删行数待统计', fileChangeSummary.files.length, fileChangeSummary.pendingLineStats) : uiFormat("{0} 个文件已更改，新增 {1} 行，删除 {2} 行", fileChangeSummary.files.length, fileChangeSummary.additions, fileChangeSummary.deletions)}>
+          <button
+            ref={fileChangeAnchor}
+            className="composer-file-change-summary__toggle"
+            type="button"
+            aria-expanded={fileChangeSummaryExpanded}
+            aria-haspopup="dialog"
+            aria-controls={fileChangeFilesId}
+            aria-label={uiFormat("{0} 个文件已更改，{1}文件明细", fileChangeSummary.files.length, fileChangeSummaryExpanded ? ui('收起') : ui('展开'))}
+            title={fileChangeSummaryExpanded ? ui('收起文件明细') : ui('查看文件明细')}
+            onClick={(event) => {
+              changeOpenMenu(null)
+              setSchedulePanelOpen(false)
+              closeMobileSettings()
+              setExpandedFileChangesKey(fileChangeSummaryExpanded ? null : fileChangeSummaryKey ?? fileChangeFilesId)
+              if (!fileChangeSummaryExpanded && event.detail === 0) requestAnimationFrame(() => fileChangePanel.current?.focus({ preventScroll: true }))
+            }}
+          >
+            {fileChangeSummaryTotals}
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          {fileChangeSummaryExpanded ? createPortal(
+            <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents', '--chat-font-size': fileChangeAnchor.current ? getComputedStyle(fileChangeAnchor.current).fontSize : undefined } as CSSProperties}>
+              <div id={fileChangeFilesId} ref={fileChangePanel} className="composer-menu__popover composer-menu__popover--floating composer-file-change-popover" role="dialog" aria-modal="false" aria-labelledby={`${fileChangeFilesId}-title`} tabIndex={-1} style={fileChangePosition ?? { visibility: 'hidden' }}>
+                <header className="composer-file-change-popover__heading">
+                  <strong id={`${fileChangeFilesId}-title`}>{uiFormat('本次已编辑 {0} 个文件', fileChangeSummary.files.length)}</strong>
+                  <button type="button" aria-label={ui('收起文件明细')} onClick={() => { setExpandedFileChangesKey(null); fileChangeAnchor.current?.focus({ preventScroll: true }) }}><X size={15} aria-hidden="true" /></button>
+                </header>
+                <div className="composer-file-change-summary__files" aria-label={ui('各文件增删行数')}>
+                  <ComposerFileList key={fileChangeSummaryKey ?? fileChangeFilesId} files={fileChangeSummary.files} onOpenFile={onOpenChangedFile ? (file) => { setExpandedFileChangesKey(null); onOpenChangedFile(file.path, file.diff, file.cwd) } : undefined} />
+                </div>
+              </div>
+            </div>, document.body,
+          ) : null}
         </div>
       ) : null}
       {reserveFileChangeSummarySpace && !mobileLayout && (!fileChangeSummary || fileChangeSummary.files.length === 0) ? (
@@ -2869,7 +2958,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
             onClick={() => setQueuedMessagesExpanded((expanded) => !expanded)}
           >
             <span>{submittingQueuedMessageId ? ui('待处理') : ui('已排队')} {queuedMessages.length} {ui("条")}</span>
-            {queuedMessagesExpanded ? <small>{editingQueuedMessageId || queuedMessages[0]?.editing ? ui('编辑期间暂停 · 结束后继续队列') : sendingQueuedId ? ui('正在发送排队消息') : queuedMessages[0]?.sendAttempt ? ui('有消息送达待核对') : submittingQueuedMessageId ? ui('正在确认送达') : uiMessage(queuedMessages[0]?.blockedReason ?? (isRunning ? composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('回复结束后依次发送；点“插队”沿用当前轮次设置立即发送') : ui('普通消息回复后发送；点“插队”提交到当前 Claude 会话，回复结束后处理') : ui('等待电脑端自动发送')))}</small> : null}
+            {queuedMessagesExpanded ? <small>{editingQueuedMessageId || queuedMessages[0]?.editing ? ui('编辑期间暂停 · 结束后继续队列') : sendingQueuedId ? ui('正在发送排队消息') : queuedMessages[0]?.sendAttempt ? ui('有消息送达待核对') : submittingQueuedMessageId ? ui('正在确认送达') : uiMessage(queuedMessages[0]?.blockedReason ?? (groupConversation && continuationPending ? ui('群聊已暂停；点击发送可追加要求并继续本轮') : isRunning ? groupConversation ? ui('本轮结束后依次发送；点“插队”追加给正在回复的成员') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('回复结束后依次发送；点“插队”沿用当前轮次设置立即发送') : ui('普通消息回复后发送；点“插队”提交到当前 Claude 会话，回复结束后处理') : ui('等待电脑端自动发送')))}</small> : null}
             <ChevronDown size={14} aria-hidden="true" />
           </button>
           <div id="composer-queue-list" className="composer-queue__list" hidden={!queuedMessagesExpanded}>
@@ -2880,7 +2969,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
               const deliveryUnverified = Boolean(message.sendAttempt)
               const translationPending = message.translationStatus === 'pending'
               const translationFailed = message.translationStatus === 'failed'
-              const queueLocked = Boolean(editingQueuedMessageId) || Boolean(sendingQueuedId) || Boolean(movingQueuedId)
+              const queueLocked = Boolean(editingQueuedMessageId) || Boolean(endingQueuedMessageId) || Boolean(sendingQueuedId) || Boolean(movingQueuedId) || sending
               const previousMessage = queuedMessages[index - 1]
               const nextMessage = queuedMessages[index + 1]
               const canReorder = (item: QueuedTurnMessage | undefined) => item?.deliveryState === 'pending' && !item.editing && !item.sendAttempt
@@ -2896,6 +2985,8 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
                 : translationFailed ? `翻译失败：${message.translationError ?? '请重试翻译。'}`
                   : isSubmitting ? '消息正在提交，请稍候'
                 : deliveryUnverified ? '请先核对这条消息是否已发送'
+                  : groupConversation && continuationPending ? '将要求追加到当前群任务并继续本轮'
+                  : groupConversation && sendMode === 'steer' ? '立即追加给正在回复的群成员；开头 @ 可指定成员'
                   : sendMode === 'steer' && composerEngine === 'deepseek-harness' ? '追加到当前 DeepSeek 任务，下一步处理'
                   : sendMode === 'steer' && !showCodexPreferences ? '提交到当前 Claude 会话，当前回复结束后处理'
                     : sendMode === 'steer' ? '立即插入当前 Codex 回复，沿用当前轮次的模型和思考等级'
@@ -2909,7 +3000,8 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
               const scheduledLabel = scheduledTimeLabel(message.scheduledAt)
               const queueStatus = isSubmitting ? '正在确认送达'
                 : isEditing ? '正在输入框中编辑'
-                  : message.editing ? '另一设备正在编辑 · 暂停发送'
+                  : endingQueuedMessageId === message.id ? '正在解除编辑暂停'
+                  : message.editing ? '编辑占用中 · 暂停发送'
                     : sendingNow ? '正在确认送达'
                       : deliveryUnverified ? '可能已发送 · 请核对聊天记录'
                         : translationPending ? '后台翻译中 · 完成后自动发送'
@@ -2924,10 +3016,10 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
                     <button className="composer-queue__move" type="button" disabled={!canMoveUp} onClick={() => previousMessage && void moveQueuedMessage(message.id, previousMessage.id, 'up')} aria-label={uiFormat("上移第 {0} 条排队消息", index + 1)} title={ui("上移一位")}><ArrowUp size={14} /></button>
                     <button className="composer-queue__move" type="button" disabled={!canMoveDown} onClick={() => nextMessage && void moveQueuedMessage(message.id, nextMessage.id, 'down')} aria-label={uiFormat("下移第 {0} 条排队消息", index + 1)} title={ui("下移一位")}><ArrowDown size={14} /></button>
                   </span>
-                  <button className="composer-queue__edit" type="button" disabled={queueLocked || isSubmitting || deliveryUnverified} onClick={() => message.editing ? void onEndQueuedEdit(message.id) : void beginQueuedEdit(message)} title={isSubmitting ? ui('消息正在提交，请稍候') : deliveryUnverified ? ui('请先核对这条消息是否已发送') : message.editing ? ui('解除其它设备的编辑暂停') : ui('在输入框中编辑排队消息')}>
+                  <button className="composer-queue__edit" type="button" disabled={queueLocked || isSubmitting || deliveryUnverified} onClick={() => message.editing ? void releaseQueuedEdit(message.id) : void beginQueuedEdit(message)} title={isSubmitting ? ui('消息正在提交，请稍候') : deliveryUnverified ? ui('请先核对这条消息是否已发送') : message.editing ? ui('解除其它设备的编辑暂停') : ui('在输入框中编辑排队消息')}>
                     <Pencil size={14} /><span>{isEditing ? ui('编辑中') : message.editing ? ui('解除编辑') : ui('编辑')}</span>
                   </button>
-                  <button className="composer-queue__send" type="button" disabled={queueLocked || sendingNow || isSubmitting || deliveryUnverified || message.editing || translationPending} onClick={() => translationFailed ? void onRetryQueuedTranslation(message.id) : void sendQueuedNow(message.id, sendMode)} title={uiMessage(sendTitle)}>
+                  <button className="composer-queue__send" type="button" disabled={queueLocked || sendingNow || isSubmitting || deliveryUnverified || message.editing || translationPending || composerEngine === 'antigravity' && isRunning} onClick={() => translationFailed ? void onRetryQueuedTranslation(message.id) : void sendQueuedNow(message.id, sendMode)} title={uiMessage(sendTitle)}>
                     {sendingNow ? <LoaderCircle className="spin" size={14} /> : translationFailed ? <RotateCcw size={14} /> : translationPending ? <LoaderCircle className="spin" size={14} /> : <ArrowUp size={14} />}<span>{translationPending ? ui('翻译中') : translationFailed ? ui('重试翻译') : sendMode === 'steer' ? ui('插队') : ui('发送')}</span>
                   </button>
                   <button className="composer-queue__remove" type="button" disabled={queueLocked || sendingNow || isSubmitting || message.editing} onClick={() => void onRemoveQueued(message.id)} aria-label={ui("删除排队消息")} title={isSubmitting ? ui('消息正在提交，请稍候') : ui('删除这条排队消息')}><X size={13} /><span>{ui("删除")}</span></button>
@@ -2981,7 +3073,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
             }
           }}
           placeholder={managedTask ? ui('请在协同中发送消息') : editingQueuedMessageId ? ui('编辑排队消息…') : mentionSuggestions ? ui('发送到群聊，开头 @ 可指定回复成员…') : uiFormat("给{0}发送消息…", ` ${engineLabel(composerEngine)}`)}
-          aria-label={editingQueuedMessageId ? ui('编辑排队消息') : uiFormat("发送消息给{0}", ` ${engineLabel(composerEngine)}`)}
+          aria-label={editingQueuedMessageId ? ui('编辑排队消息') : mentionSuggestions ? ui('发送到群聊，开头 @ 可指定回复成员…') : uiFormat("发送消息给{0}", ` ${engineLabel(composerEngine)}`)}
           aria-keyshortcuts={[
             stableQueueHeight ? 'Control+ArrowLeft Control+ArrowRight' : '',
             editingQueuedMessageId ? '' : 'Control+Enter',
@@ -2997,20 +3089,20 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
         <div className="composer-footer-start">
           <button className="composer-new-thread-button" type="button" onClick={onCreateThread} disabled={createThreadDisabled} aria-label={createThreadTitle} title={createThreadTitle}><MessageSquarePlus size={17} aria-hidden="true" /></button>
           <div className={`composer-preferences${mobileLayout ? ' composer-preferences--mobile' : ''}`} ref={mobileSettingsRoot}>
-            {mobileLayout ? <>
+            {!showModelPreferences && !memberSettings ? null : mobileLayout ? <>
               <button ref={mobileSettingsToggle} className="composer-new-thread-button composer-settings-toggle" type="button" onClick={toggleMobileSettings} aria-label={mobileSettingsExpanded ? ui('关闭对话设置') : ui('打开对话设置')} aria-expanded={mobileSettingsExpanded}>
                 {mobileSettingsExpanded ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
               </button>
               {mobileSettingsExpanded ? createPortal(
                 <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents' }}>
                   <div ref={mobileSettingsPanel} className="composer-menu__popover composer-menu__popover--floating composer-preferences__mobile-panel" role="group" aria-label={ui("对话设置")} data-mobile-settings-owner={mobileSettingsOwner} style={mobileSettingsPosition ?? { visibility: 'hidden' }}>
-                    <div className="composer-preferences__controls">{preferenceMenus}</div>
+                    <div className="composer-preferences__controls">{settingsMenus}</div>
                   </div>
                 </div>,
                 document.body,
               ) : null}
-            </> : <div className="composer-preferences__controls">{preferenceMenus}</div>}
-            <span className="composer-hint">{imagesReady ? <ShieldCheck size={14} /> : <LoaderCircle className="spin" size={14} />}{!imagesReady ? ui('正在恢复待发送图片…') : editingQueuedMessageId ? ui('Enter 确定 · Shift+Enter 换行') : continuationPending ? ui('继续会另起一轮；再次 Esc 取消续接') : ui('Enter 发送 · Shift+Enter 换行')}</span>
+            </> : <div className="composer-preferences__controls">{settingsMenus}</div>}
+            <span className="composer-hint">{imagesReady ? <ShieldCheck size={14} /> : <LoaderCircle className="spin" size={14} />}{!imagesReady ? ui('正在恢复待发送图片…') : editingQueuedMessageId ? ui('Enter 确定 · Shift+Enter 换行') : continuationPending ? (continuationHint ?? ui('继续会另起一轮；再次 Esc 取消续接')) : ui('Enter 发送 · Shift+Enter 换行')}</span>
           </div>
         </div>
         <div className="composer-actions">
@@ -3028,8 +3120,8 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
               type={stopWithSendButton || continueWithSendButton ? 'button' : 'submit'}
               onClick={stopWithSendButton ? onInterrupt : continueWithSendButton ? onContinue : undefined}
               disabled={stopWithSendButton ? isInterrupting : continueWithSendButton ? !canContinue : !canSend}
-              aria-label={stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? ui('继续刚才中断的任务') : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? ui('将消息加入发送队列') : ui('发送消息')}
-              title={stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? ui('继续刚才中断的任务（新一轮）') : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('加入发送队列；Ctrl+Enter 插队') : ui('加入发送队列；Ctrl+Enter 提交到当前 Claude 会话') : ui('发送消息；Ctrl+Enter 立即发送')}
+              aria-label={stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : groupConversation ? ui('停止群聊回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? (continuationLabel ?? ui('继续刚才中断的任务')) : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? ui('将消息加入发送队列') : ui('发送消息')}
+              title={stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : groupConversation ? ui('停止群聊回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? (continuationLabel ?? (groupConversation ? ui('继续当前群任务') : ui('继续刚才中断的任务（新一轮）'))) : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? groupConversation ? ui('加入发送队列；Ctrl+Enter 追加给正在回复的群成员') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('加入发送队列；Ctrl+Enter 插队') : ui('加入发送队列；Ctrl+Enter 提交到当前 Claude 会话') : ui('发送消息；Ctrl+Enter 立即发送')}
             >
               {sending || (!imagesReady && !stopWithSendButton) || (stopWithSendButton && isInterrupting)
                 ? <LoaderCircle className="spin" size={16} />
@@ -3053,7 +3145,7 @@ const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerProps>(fu
         document.body,
       ) : null}
       </form>
-      <ComposerTokenUsage token={token} threadId={threadId} engine={composerEngine} isRunning={isReplying} />
+      <ComposerTokenUsage token={token} threadId={threadId} engine={composerEngine} isRunning={isReplying} conversations={usageConversations} />
     </div>
   )
 }))
@@ -3066,7 +3158,9 @@ interface WorkspaceExplorerProps {
   engine: ChatEngine
   cwd?: string
   threadId?: string
+  conversationKey?: string
   canBindThreadWorkspace: boolean
+  bindDirectoryDisabledReason?: string
   onBindDirectory: (cwd: string) => Promise<boolean>
   previewRequest: WorkspacePreviewRequest | null
   previewContainerRef: RefObject<HTMLDivElement | null>
@@ -3081,6 +3175,10 @@ interface WorkspaceExplorerProps {
   onOpenMobile: () => void
   onCloseMobile: () => void
   panelRef: RefObject<HTMLElement | null>
+  presentation: 'sidebar' | 'floating'
+  onPresentationChange: (value: 'sidebar' | 'floating') => void
+  collapsed: boolean
+  onCloseDesktop: () => void
 }
 
 interface WorkspaceExplorerViewState {
@@ -3093,6 +3191,7 @@ interface WorkspaceExplorerViewState {
 interface WorkspacePreviewRequest {
   id: number
   cwd?: string
+  contextCwd?: string
   path: string
   diff?: string
   kind?: 'text' | 'image'
@@ -3216,6 +3315,30 @@ function desktopWorkspacePreviewAvailable() {
     && !isMobileLayout()
 }
 
+function readWorkspacePreference(key: string, fallback: string) {
+  try { return window.localStorage.getItem(`devwisp.workspace-explorer-${key}.v1`) ?? fallback }
+  catch { return fallback }
+}
+
+function saveWorkspacePreference(key: string, value: string) {
+  try { window.localStorage.setItem(`devwisp.workspace-explorer-${key}.v1`, value) }
+  catch { /* Keep the current view usable if browser storage is unavailable. */ }
+}
+
+function useDesktopWorkspaceWindow() {
+  const available = () => desktopWorkspacePreviewAvailable() && window.matchMedia('(pointer: fine)').matches
+  const [desktop, setDesktop] = useState(available)
+  useEffect(() => {
+    const update = () => setDesktop(available())
+    const query = window.matchMedia('(pointer: fine)')
+    window.addEventListener('resize', update)
+    window.addEventListener(mobileLayoutChangedEvent, update)
+    query.addEventListener('change', update)
+    return () => { window.removeEventListener('resize', update); window.removeEventListener(mobileLayoutChangedEvent, update); query.removeEventListener('change', update) }
+  }, [])
+  return desktop
+}
+
 function concurrentPaneLimit() {
   if (typeof window === 'undefined') return maxConcurrentPaneCount
   const mobileLayout = isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)
@@ -3226,8 +3349,13 @@ function shouldAutoFocusComposer() {
   return !isMobileLayout() && !window.DevWispAndroid?.changeEndpoint
 }
 
-const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '当前窗口', theme, themePreferences, engine, cwd, threadId, canBindThreadWorkspace, onBindDirectory, previewRequest, previewContainerRef, onPreviewStateChange, draft, onInsertPath, onAddToTerminal, onRunInTerminal, onAddDocument, mobileOpen, mobileDragging, onOpenMobile, onCloseMobile, panelRef }: WorkspaceExplorerProps) {
+const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '当前窗口', theme, themePreferences, engine, cwd, threadId, conversationKey = threadId ?? 'new', canBindThreadWorkspace, bindDirectoryDisabledReason, onBindDirectory, previewRequest, previewContainerRef, onPreviewStateChange, draft, onInsertPath, onAddToTerminal, onRunInTerminal, onAddDocument, mobileOpen, mobileDragging, onOpenMobile, onCloseMobile, panelRef, presentation, onPresentationChange, collapsed, onCloseDesktop }: WorkspaceExplorerProps) {
   useUiLanguage()
+  const desktop = useDesktopWorkspaceWindow()
+  const floating = desktop && presentation === 'floating'
+  const [view, setView] = useState<'list' | 'grid'>(() => readWorkspacePreference('view', 'list') === 'grid' ? 'grid' : 'list')
+  const [gridDirectory, setGridDirectory] = useState('')
+  useEffect(() => saveWorkspacePreference('view', view), [view])
   const [manualRoot, setManualRoot] = useState<string | null>(readWorkspaceExplorerRoot)
   const [rootInput, setRootInput] = useState(() => readWorkspaceExplorerRoot() ?? cwd ?? '')
   const [directories, setDirectories] = useState<Record<string, CodexWorkspaceTree>>({})
@@ -3283,10 +3411,13 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   const viewStateCache = useRef(new Map<string, WorkspaceExplorerViewState>())
   const pendingScrollRestore = useRef<number | null>(null)
   const browsingRoot = manualRoot || cwd
+  const currentDirectory = view === 'grid' ? gridDirectory : ''
   const portalThemeStyle = theme === 'custom'
     ? themeRootStyle(themePreferences)
     : letterSpacingStyle(themePreferences)
-  const scopeKey = `${threadId ?? 'new'}:${cwd ?? ''}:${browsingRoot ?? ''}`
+  const activeConversationKey = useRef(conversationKey)
+  activeConversationKey.current = conversationKey
+  const scopeKey = `${conversationKey}:${cwd ?? ''}:${browsingRoot ?? ''}`
   const activeScopeKey = useRef(scopeKey)
   activeScopeKey.current = scopeKey
   const previewDirty = previewEditContent !== null && previewFile !== null && previewEditContent !== previewFile.content
@@ -3314,7 +3445,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   const treeDraftLayout = theme === 'retro' && isMobileLayout() ? draft : ''
   useLayoutEffect(() => {
     measureTreeGroups()
-  }, [directories, expanded, loadingPaths, themePreferences, mobileOpen, workspaceSearchMode, treeDraftLayout, measureTreeGroups])
+  }, [directories, expanded, loadingPaths, themePreferences, mobileOpen, workspaceSearchMode, treeDraftLayout, view, floating, measureTreeGroups])
 
   useEffect(() => {
     const tree = treeElement.current
@@ -3519,12 +3650,14 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   }
 
   function goToParentDirectory() {
+    if (view === 'grid' && gridDirectory) { navigateGrid(workspaceRelativeParentPath(gridDirectory)); return }
     if (!browsingRoot) return
     const parent = workspaceParentPath(browsingRoot)
     if (parent !== browsingRoot) bindRoot(parent)
   }
 
   function followChatDirectory(nextCwd = cwd ?? '') {
+    setGridDirectory('')
     setManualRoot(null)
     setRootInput(nextCwd)
     try {
@@ -3554,6 +3687,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
       setExpanded(restoredView?.expanded ?? {})
       setLoadingPaths({})
       setSelectedPaths(restoredView?.selectedPaths ?? [])
+      setGridDirectory('')
       setContextMenu(null)
       setWorkspaceClipboard(null)
       setMutationDialog(null)
@@ -3597,7 +3731,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
 
   useEffect(() => {
     if (!previewRequest || previewRequest.id === handledPreviewRequest.current) return
-    if ((previewRequest.cwd ?? '') !== (cwd ?? '')) return
+    if ((previewRequest.contextCwd ?? previewRequest.cwd ?? '') !== (cwd ?? '')) return
     handledPreviewRequest.current = previewRequest.id
     void loadPreview(previewRequest.path, previewRequest.cwd, previewRequest.diff, previewRequest.kind, previewRequest.viewedByCodexThreadId)
   }, [cwd, loadPreview, previewRequest])
@@ -3713,10 +3847,11 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
       : 220
     const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8))
     const y = Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8))
-    const name = browsingRoot.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || browsingRoot
+    const directory = workspaceAbsolutePath(browsingRoot, currentDirectory)
+    const name = directory.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || directory
     setSelectedPaths([])
     setSelectionContextMenu(null)
-    setContextMenu({ entry: { name, path: '', kind: 'directory' }, paths: [], x, y, root: true })
+    setContextMenu({ entry: { name, path: currentDirectory, kind: 'directory' }, paths: [], x, y, root: true })
   }
 
   function handleRootContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
@@ -3874,7 +4009,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
       ? contextMenu.entry.path
       : selectedPath && selectedEntry?.kind === 'directory'
         ? selectedPath
-        : selectedPath ? workspaceRelativeParentPath(selectedPath) : ''
+        : selectedPath ? workspaceRelativeParentPath(selectedPath) : currentDirectory
     setContextMenu(null)
     void uploadLocalFiles(files, { root: browsingRoot, path: destination, scopeKey })
   }
@@ -3890,7 +4025,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   function refreshVisibleDirectories() {
     const { directories: loaded, expanded: open } = currentViewState.current
     const paths = Object.keys(open).filter((path) => open[path] && loaded[path])
-    void refreshWorkspaceDirectories(['', ...paths])
+    void refreshWorkspaceDirectories(['', currentDirectory, ...paths])
   }
 
   async function submitWorkspaceMutation(event: FormEvent<HTMLFormElement>) {
@@ -3980,16 +4115,17 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   }
 
   async function bindDirectoryToCurrentThread() {
-    if (!contextMenu || contextMenu.entry.kind !== 'directory') return
+    if (!contextMenu || contextMenu.entry.kind !== 'directory' || bindDirectoryDisabledReason) return
     const nextCwd = workspaceAbsolutePath(browsingRoot, contextMenu.entry.path)
+    const targetConversation = conversationKey
     setContextMenu(null)
     try {
-      if (await onBindDirectory(nextCwd)) {
+      if (await onBindDirectory(nextCwd) && activeConversationKey.current === targetConversation) {
         followChatDirectory(nextCwd)
         setError(null)
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '无法绑定当前聊天到该目录')
+      if (activeConversationKey.current === targetConversation) setError(reason instanceof Error ? reason.message : '无法绑定当前聊天到该目录')
     }
   }
 
@@ -4046,9 +4182,23 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
         : [...current, entry.path])
       return
     }
+    if (event.detail > 1 && entry.kind === 'file' && isRunnableScriptPath(entry.path)) return
     setSelectedPaths([entry.path])
-    if (entry.kind === 'directory') toggleDirectory(entry.path)
+    if (entry.kind === 'directory') {
+      if (view === 'grid') navigateGrid(entry.path)
+      else toggleDirectory(entry.path)
+    }
     else void loadPreview(entry.path, browsingRoot, undefined, workspaceFileType(entry.path).tone === 'image' ? 'image' : 'text', undefined, true)
+  }
+
+  function handleEntryDoubleClick(event: ReactMouseEvent<HTMLButtonElement>, entry: CodexWorkspaceEntry) {
+    if (entry.kind !== 'file' || !isRunnableScriptPath(entry.path)
+      || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    setContextMenu(null)
+    setSelectionContextMenu(null)
+    setSelectedPaths([entry.path])
+    onRunInTerminal(entryAbsolutePath(entry))
   }
 
   async function copyPreview() {
@@ -4060,6 +4210,14 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
     return workspaceAbsolutePath(browsingRoot, entry.path)
   }
 
+  function navigateGrid(path: string) {
+    setGridDirectory(path)
+    setSelectedPaths([])
+    setContextMenu(null)
+    if (treeElement.current) treeElement.current.scrollTop = 0
+    if (!directories[directoryKey(path)]) void loadDirectory(path)
+  }
+
   function sizeLabel(size: number | null | undefined) {
     if (size === undefined || size === null) return ''
     if (size < 1_024) return `${size} B`
@@ -4067,40 +4225,44 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
     return `${(size / (1_024 * 1_024)).toFixed(1)} MB`
   }
 
+  function renderEntryRow(entry: CodexWorkspaceEntry, depth: number, grid = false) {
+    const isDirectory = entry.kind === 'directory'
+    const isOpen = Boolean(expanded[entry.path])
+    const absolutePath = entryAbsolutePath(entry)
+    const alreadyAdded = draftContainsWorkspacePath(draft, absolutePath)
+    return <div className="workspace-explorer__entry-row" key={entry.path}>
+          <button
+            className={`workspace-explorer__entry workspace-explorer__entry--${entry.kind}${isOpen ? ' workspace-explorer__entry--open' : ''}${selectedPaths.includes(entry.path) ? ' workspace-explorer__entry--selected' : ''}${workspaceClipboard?.mode === 'move' && workspaceClipboard.paths.some((path) => workspacePathIsWithin(entry.path, path)) ? ' workspace-explorer__entry--cut' : ''}`}
+            type="button"
+            style={grid ? undefined : { paddingLeft: `${10 + depth * 14}px` }}
+            aria-label={entry.name}
+            title={!isDirectory && isRunnableScriptPath(entry.path) ? `${entry.path}\n${ui('双击在终端运行')}` : entry.path}
+            onClick={(event) => handleEntryClick(event, entry)}
+            onDoubleClick={(event) => handleEntryDoubleClick(event, entry)}
+            onContextMenuCapture={(event) => openEntryContextMenu(event, entry)}
+          >
+            {!grid && (isDirectory ? <ChevronRight className={`workspace-explorer__chevron${isOpen ? ' workspace-explorer__chevron--open' : ''}`} size={13} /> : <span className="workspace-explorer__chevron-spacer" />)}
+            {isDirectory ? (isOpen && !grid ? <FolderOpen size={15} /> : <Folder size={grid ? 36 : 15} />) : <WorkspaceFileTypeIcon path={entry.path} size={grid ? 32 : 16} />}
+            <span className="workspace-explorer__entry-name">{entry.name}</span>
+            {!isDirectory ? <small>{sizeLabel(entry.size)}</small> : null}
+          </button>
+          {!alreadyAdded ? <button className="workspace-explorer__add" type="button" onClick={(event) => { event.stopPropagation(); onInsertPath(absolutePath, !mobileOpen) }} aria-label={uiFormat("加入输入框 {0}", entry.name)} title={ui("加入输入框")}><Plus size={14} /></button> : null}
+        </div>
+  }
   function renderDirectory(path: string, depth: number): ReactNode[] {
     const tree = directories[directoryKey(path)]
     if (!tree) return []
-    const rows = tree.entries.flatMap((entry) => {
+    const rows = tree.entries.map((entry) => {
       const isDirectory = entry.kind === 'directory'
       const isOpen = Boolean(expanded[entry.path])
-      const absolutePath = entryAbsolutePath(entry)
-      const alreadyAdded = draftContainsWorkspacePath(draft, absolutePath)
-      const row = (
-          <Fragment key={entry.path}>
-          <div className="workspace-explorer__entry-row">
-            <button
-              className={`workspace-explorer__entry workspace-explorer__entry--${entry.kind}${isOpen ? ' workspace-explorer__entry--open' : ''}${selectedPaths.includes(entry.path) ? ' workspace-explorer__entry--selected' : ''}${workspaceClipboard?.mode === 'move' && workspaceClipboard.paths.some((path) => workspacePathIsWithin(entry.path, path)) ? ' workspace-explorer__entry--cut' : ''}`}
-              type="button"
-              style={{ paddingLeft: `${10 + depth * 14}px` }}
-              title={entry.path}
-              onClick={(event) => handleEntryClick(event, entry)}
-              onContextMenuCapture={(event) => openEntryContextMenu(event, entry)}
-            >
-              {isDirectory ? <ChevronRight className={`workspace-explorer__chevron${isOpen ? ' workspace-explorer__chevron--open' : ''}`} size={13} /> : <span className="workspace-explorer__chevron-spacer" />}
-              {isDirectory ? (isOpen ? <FolderOpen size={15} /> : <Folder size={15} />) : <WorkspaceFileTypeIcon path={entry.path} size={16} />}
-              <span className="workspace-explorer__entry-name">{entry.name}</span>
-              {!isDirectory ? <small>{sizeLabel(entry.size)}</small> : null}
-            </button>
-            {!alreadyAdded ? <button className="workspace-explorer__add" type="button" onClick={(event) => { event.stopPropagation(); onInsertPath(absolutePath, !mobileOpen) }} aria-label={uiFormat("加入输入框 {0}", entry.name)} title={ui("加入输入框")}><Plus size={14} /></button> : null}
-          </div>
+      return <Fragment key={entry.path}>
+          {renderEntryRow(entry, depth)}
           {isDirectory && isOpen ? (
             loadingPaths[directoryKey(entry.path)]
               ? <div className="workspace-explorer__loading" style={{ paddingLeft: `${37 + depth * 14}px` }}><LoaderCircle className="spin" size={12} />{ui("读取中…")}</div>
               : renderDirectory(entry.path, depth + 1)
           ) : null}
         </Fragment>
-      )
-      return [row]
     })
     if (tree.nextOffset !== null) {
       rows.push(
@@ -4127,6 +4289,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
   }
 
   const rootLoading = loadingPaths['.']
+  const gridTree = directories[directoryKey(gridDirectory)]
   const previewLines = useMemo(() => {
     if (!previewFile) return []
     const lines = previewFile.content.split(/\r\n|\n|\r/)
@@ -4211,6 +4374,15 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
     : 0
   return (
     <>
+      <ChatOverlayPanel layoutKey="workspace-explorer" docked={!floating} hidden={desktop && collapsed}
+        ariaLabel={ui('文件浏览器')} backdropLabel={ui('关闭文件窗口')}
+        className="workspace-browser-panel" header={<strong>{ui('文件浏览器')}</strong>}
+        onClose={onCloseDesktop}
+        onEscape={() => {
+          if (contextMenu || selectionContextMenu) { setContextMenu(null); setSelectionContextMenu(null); return }
+          if (workspaceSearchMode) { setWorkspaceSearchMode(null); return }
+          onCloseDesktop()
+        }}>
       <aside id="workspace-explorer-panel" ref={panelRef} className={`workspace-explorer${mobileOpen || mobileDragging ? ' workspace-explorer--mobile-open' : ''}${mobileDragging ? ' workspace-explorer--dragging' : ''}${uploadProgress ? ' workspace-explorer--uploading' : ''}`} aria-label={ui("工作区文件资源管理器")} onKeyDown={(event) => {
         if (!event.nativeEvent.isComposing && !event.altKey && event.shiftKey && (event.ctrlKey || event.metaKey) && !workspaceReplacing) {
           const key = event.key.toLowerCase()
@@ -4219,12 +4391,18 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
       }} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !mobileDragging) event.currentTarget.style.removeProperty('--workspace-drag-offset') }}>
         <input ref={uploadInput} className="workspace-explorer__upload-input" type="file" multiple onChange={handleWorkspaceUploadSelection} aria-label={ui("选择要上传到工作区的本机文件")} />
         <header className="workspace-explorer__header">
-          <div className="workspace-explorer__header-title"><span className="workspace-explorer__eyebrow">{ui(eyebrow)}</span><strong>{ui("文件")}</strong></div>
+          <div className="workspace-explorer__header-title"><span className="workspace-explorer__eyebrow">{ui(eyebrow)}</span><strong>{ui("文件")}</strong>
+            <div className="workspace-explorer__views" role="group" aria-label={ui('文件显示方式')}>
+              <button className="icon-button" type="button" onClick={() => setView('list')} aria-label={ui('列表布局')} title={ui('列表布局')} aria-pressed={view === 'list'}><List size={15} /></button>
+              <button className="icon-button" type="button" onClick={() => setView('grid')} aria-label={ui('网格布局')} title={ui('网格布局')} aria-pressed={view === 'grid'}><LayoutGrid size={15} /></button>
+              {desktop && <button className="icon-button" type="button" disabled={workspaceReplacing} onClick={() => onPresentationChange(floating ? 'sidebar' : 'floating')} aria-label={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} title={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} aria-pressed={floating}>{floating ? <PanelRight size={15} /> : <PanelsTopLeft size={15} />}</button>}
+            </div>
+          </div>
           <div className="workspace-explorer__header-actions">
             <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'find' ? null : 'find')} aria-label={ui('在目录中查找')} title={ui('在目录中查找（Ctrl/⌘+Shift+F）')} aria-pressed={workspaceSearchMode === 'find'}><Search size={15} /></button>
             <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'replace' ? null : 'replace')} aria-label={ui('在目录中替换')} title={ui('在目录中替换（Ctrl/⌘+Shift+H）')} aria-pressed={workspaceSearchMode === 'replace'}><ReplaceAll size={15} /></button>
             <button className="icon-button" type="button" onClick={openRootMenuFromButton} disabled={workspaceReplacing || !browsingRoot} aria-label={ui("新建或管理文件")} title={ui("新建或管理文件")}><FilePlus2 size={15} /></button>
-            <button className="icon-button" type="button" onClick={() => chooseWorkspaceUpload('')} disabled={workspaceReplacing || !browsingRoot || Boolean(uploadProgress)} aria-label={ui("上传本机文件到当前根目录")} title={ui("上传本机文件到当前根目录")}><Upload size={15} /></button>
+            <button className="icon-button" type="button" onClick={() => chooseWorkspaceUpload(currentDirectory)} disabled={workspaceReplacing || !browsingRoot || Boolean(uploadProgress)} aria-label={ui("上传本机文件到当前目录")} title={ui("上传本机文件到当前目录")}><Upload size={15} /></button>
             <button className="icon-button" type="button" onClick={refreshVisibleDirectories} disabled={workspaceReplacing || !browsingRoot || rootLoading} aria-label={ui("刷新文件目录")} title={ui("刷新当前目录和已展开文件夹")}><RefreshCw className={rootLoading ? 'spin' : undefined} size={14} /></button>
             <button className="icon-button workspace-explorer__close" type="button" onClick={onCloseMobile} aria-label={ui("关闭文件窗口")} title={ui("关闭文件窗口")}><X size={16} /></button>
           </div>
@@ -4243,8 +4421,9 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
             <button className="workspace-explorer__root-open" type="submit" disabled={workspaceReplacing} title={ui("绑定并打开目录")}><FolderOpen size={13} /><span>{ui("打开")}</span></button>
           </form>
           <div className="workspace-explorer__root-actions">
-            <button type="button" onClick={goToParentDirectory} disabled={workspaceReplacing || !browsingRoot || workspaceParentPath(browsingRoot) === browsingRoot} title={ui("浏览上级目录")}><ArrowUp size={12} />{ui("上级")}</button>
-            <button type="button" onClick={() => followChatDirectory()} disabled={workspaceReplacing || !manualRoot} title={ui("恢复跟随当前聊天的工作目录")}><RotateCcw size={12} />{ui("跟随聊天")}</button>
+            <button type="button" onClick={goToParentDirectory} disabled={workspaceReplacing || !browsingRoot || !currentDirectory && workspaceParentPath(browsingRoot) === browsingRoot} title={ui("浏览上级目录")}><ArrowUp size={12} />{ui("上级")}</button>
+            {view === 'grid' && <span className="workspace-explorer__grid-location" title={workspaceAbsolutePath(browsingRoot, gridDirectory)}>{gridDirectory || ui('根目录')}</span>}
+            <button type="button" onClick={() => followChatDirectory()} disabled={workspaceReplacing || !manualRoot && !currentDirectory} title={ui("恢复跟随当前聊天的工作目录")}><RotateCcw size={12} />{ui("跟随聊天")}</button>
           </div>
         </div>
         <div className="workspace-explorer__body">
@@ -4289,10 +4468,15 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
             }}
           >
             {!browsingRoot ? <p className="workspace-explorer__empty">{ui("还没有聊天工作目录，可以输入服务端路径打开文件夹。")}</p> : null}
-            {rootLoading && !directories['.'] ? <div className="workspace-explorer__loading"><LoaderCircle className="spin" size={13} />{ui("读取文件目录…")}</div> : null}
+            {view === 'list' && rootLoading && !directories['.'] ? <div className="workspace-explorer__loading"><LoaderCircle className="spin" size={13} />{ui("读取文件目录…")}</div> : null}
             {error ? <p className="workspace-explorer__error" role="alert">{uiMessage(error)}</p> : null}
-            {browsingRoot && directories['.'] ? renderDirectory('', 0) : null}
-            {browsingRoot && directories['.']?.truncated ? <p className="workspace-explorer__hint">{ui("此目录条目较多，可在列表底部继续加载。")}</p> : null}
+            {view === 'grid' ? <>
+              {loadingPaths[directoryKey(gridDirectory)] && !gridTree && <div className="workspace-explorer__loading"><LoaderCircle className="spin" size={13} />{ui('读取文件目录…')}</div>}
+              {gridTree && <div className="workspace-explorer__grid" aria-label={ui('文件网格')}>{gridTree.entries.map((entry) => renderEntryRow(entry, 0, true))}</div>}
+              {gridTree?.entries.length === 0 && <p className="workspace-explorer__empty">{ui('此文件夹为空')}</p>}
+              {gridTree && gridTree.nextOffset !== null && <button className="workspace-explorer__load-more" type="button" disabled={Boolean(loadingPaths[directoryKey(gridDirectory)])} onClick={() => void loadDirectory(gridDirectory, gridTree.nextOffset ?? 0)}>{ui('加载更多')}</button>}
+            </> : browsingRoot && directories['.'] ? renderDirectory('', 0) : null}
+            {browsingRoot && (view === 'grid' ? gridTree : directories['.'])?.truncated ? <p className="workspace-explorer__hint">{ui("此目录条目较多，可在列表底部继续加载。")}</p> : null}
           </div>
         </div>
         <footer className={`workspace-explorer__footer${uploadProgress ? ' workspace-explorer__footer--uploading' : ''}`} aria-live={uploadProgress ? 'off' : 'polite'} title={uploadProgress?.name ?? (uploadNotice ? uiMessage(uploadNotice) : ui('右键文件夹可上传本机文件；选中文件夹后可按 Ctrl/⌘+V 粘贴浏览器能读取的本机文件'))}>{uploadProgress ? <>
@@ -4301,6 +4485,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
           <div className="workspace-explorer__upload-track" role="progressbar" aria-label={uiFormat("{0} 上传进度", uploadProgress.name)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadPercent} aria-valuetext={uploadProgress.confirming ? ui('已发送，等待服务器确认') : uiFormat("已发送 {0} / {1}", sizeLabel(uploadProgress.loaded), sizeLabel(uploadProgress.size))}><span style={{ width: `${uploadPercent}%` }} /></div>
         </> : <span>{uploadNotice ? uiMessage(uploadNotice) : (workspaceClipboard ? uiFormat("{0} {1} 项 · 在文件夹右键粘贴", workspaceClipboard.mode === 'copy' ? ui('已复制') : ui('已剪切'), workspaceClipboard.paths.length) : ui('右键文件夹可上传本机文件 · Ctrl/⌘+V 可粘贴'))}</span>}</footer>
       </aside>
+      </ChatOverlayPanel>
       {previewPath && previewPortalTarget ? createPortal(
         <ChatOverlayPanel
           layoutKey="file-preview"
@@ -4418,7 +4603,7 @@ const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '�
           <div className="workspace-file-context-menu__name" title={contextMenu.entry.path}>{contextMenu.entry.name}{contextMenu.paths.length > 1 ? uiFormat(" · 已选 {0} 项", contextMenu.paths.length) : ''}</div>
           {contextMenuHasQuickActions ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--primary">
             <span className="workspace-file-context-menu__group-label">{ui("快捷操作")}</span>
-            {contextMenuCanBind ? <ShortcutContextMenuButton shortcut={1} disabled={!canBindThreadWorkspace} onClick={() => void bindDirectoryToCurrentThread()}><FolderOpen size={14} />{ui("绑定当前聊天到此目录")}</ShortcutContextMenuButton> : null}
+            {contextMenuCanBind ? <ShortcutContextMenuButton shortcut={1} disabled={Boolean(bindDirectoryDisabledReason)} title={bindDirectoryDisabledReason ? ui(bindDirectoryDisabledReason) : undefined} onClick={() => void bindDirectoryToCurrentThread()}><FolderOpen size={14} />{ui("绑定当前聊天到此目录")}</ShortcutContextMenuButton> : null}
             {contextMenuCanOpenTerminal ? <ShortcutContextMenuButton shortcut={2} onClick={() => { const path = workspaceAbsolutePath(browsingRoot, contextMenu.entry.path); setContextMenu(null); onAddToTerminal(path) }}><TerminalIcon size={14} />{ui("添加到终端")}</ShortcutContextMenuButton> : null}
             {contextMenuCanRunInTerminal ? <ShortcutContextMenuButton shortcut={2} onClick={() => { const path = workspaceAbsolutePath(browsingRoot, contextMenu.entry.path); setContextMenu(null); onRunInTerminal(path) }}><Play size={14} />{ui("终端运行")}</ShortcutContextMenuButton> : null}
             {contextMenuMissingDraftPaths.length > 0 ? <ShortcutContextMenuButton shortcut={3} onClick={() => { setContextMenu(null); onInsertPath(contextMenuMissingDraftPaths.join('\n'), !mobileOpen) }}><EngineBrandIcon engine={engine} size={14} />{ui("加入输入框")}</ShortcutContextMenuButton> : null}
@@ -4536,7 +4721,7 @@ interface RemoteChatPaneProps {
   onCreateThread: () => void
   claudeCodeAvailable: boolean | null
   claudeModelOptions: ComposerMenuOption[]
-  onSwitchEngine: (engine: 'codex' | 'claude-code' | 'deepseek-harness') => Promise<unknown>
+  onSwitchEngine: (engine: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity') => Promise<unknown>
   onOpenSidebar: () => void
   managedTask?: boolean
   onOpenWorkspace: () => void
@@ -4660,8 +4845,6 @@ const RemoteChatPane = memo(function RemoteChatPane({
   const handledDirectoryRequestId = useRef(0)
   const [engineSwitching, setEngineSwitching] = useState(false)
   const messageContainer = useRef<HTMLDivElement>(null)
-  const approvalModal = useRef<HTMLDivElement>(null)
-  const claudePermissionModal = useRef<HTMLDivElement>(null)
   const messageContent = useRef<HTMLDivElement>(null)
   const scrollAnimationFrame = useRef<number | undefined>(undefined)
   const forceMessageStreamBottomFor = useRef<string | null>(null)
@@ -4793,18 +4976,6 @@ const RemoteChatPane = memo(function RemoteChatPane({
       composerHandle.current?.insertDraftAtCursor(value, true)
     }
   }, [composerHandle])
-  useEffect(() => {
-    if (active && remote.approval) approvalModal.current?.focus()
-    if (active && remote.claudePermission) claudePermissionModal.current?.focus()
-  }, [active, remote.approval?.method, remote.approval?.requestId, remote.claudePermission?.permissionId])
-  const approvalThreadId = typeof remote.approval?.params.threadId === 'string'
-    ? remote.approval.params.threadId
-    : null
-  const approvalThread = approvalThreadId
-    ? remote.threads.find((thread) => thread.id === approvalThreadId)
-      ?? (remote.activeThread?.id === approvalThreadId ? remote.activeThread : null)
-    : null
-  const approvalSource = approvalThread ? titleOf(approvalThread) : approvalThreadId ? ui('其他对话') : null
   const [messageWindow, setMessageWindow] = useState(() => recentTurnMessageWindow(activeThreadId ?? null, remote.messages))
   const visibleStartIndex = visibleTurnMessageStart(messageWindow, activeThreadId ?? null, remote.messages)
   const visibleMessages = useMemo(() => remote.messages.slice(visibleStartIndex), [remote.messages, visibleStartIndex])
@@ -5121,7 +5292,7 @@ const RemoteChatPane = memo(function RemoteChatPane({
     window.requestAnimationFrame(() => composerHandle.current?.focusInput())
   }
   return (
-    <main className={`remote-chat conversation-pane${remote.activeEngine === 'claude-code' ? ' remote-chat--claude' : remote.activeEngine === 'deepseek-harness' ? ' remote-chat--deepseek' : ''}${active ? ' conversation-pane--selected' : ''}${active && showActiveFrame ? ' conversation-pane--active' : ''}${isPaneReplying ? ' conversation-pane--replying' : ''}`} onPointerDown={handlePanePointerDown} onClick={handlePaneClick}>
+    <main className={`remote-chat conversation-pane${remote.activeEngine === 'claude-code' ? ' remote-chat--claude' : remote.activeEngine === 'deepseek-harness' ? ' remote-chat--deepseek' : remote.activeEngine === 'antigravity' ? ' remote-chat--antigravity' : ''}${active ? ' conversation-pane--selected' : ''}${active && showActiveFrame ? ' conversation-pane--active' : ''}${isPaneReplying ? ' conversation-pane--replying' : ''}`} onPointerDown={handlePanePointerDown} onFocusCapture={() => { if (!active) onActivate() }} onClick={handlePaneClick}>
       {showActiveFrame ? <span className="conversation-pane__breath" data-pane-border-breath-layer aria-hidden="true" ref={active && isPaneReplying ? syncReplyBreatheOnMount : undefined} onAnimationStart={(event) => { if (event.animationName === 'pane-border-breathe') scheduleReplyBreatheSync() }} /> : null}
       <header className="remote-chat__header">
         <div className="remote-chat__title-wrap">
@@ -5130,7 +5301,7 @@ const RemoteChatPane = memo(function RemoteChatPane({
         </div>
         <div className="remote-chat__controls">
           <div className="chat-engine-switcher" role="group" aria-label={ui('聊天模式')}>
-            {(['codex', 'claude-code', 'deepseek-harness'] as const).map((engine) => <button
+            {(['codex', 'claude-code', 'deepseek-harness', 'antigravity'] as const).map((engine) => <button
               key={engine} className="icon-button engine-switch-button" type="button"
               aria-label={uiFormat('切换到 {0} 聊天', engineLabel(engine))}
               title={uiFormat('切换到 {0} 聊天', engineLabel(engine))}
@@ -5190,6 +5361,7 @@ const RemoteChatPane = memo(function RemoteChatPane({
       >
         <div className={`message-stream__content${remote.messages.length === 0 && !remote.loadingHistory ? ' message-stream__content--welcome' : ''}${remote.loadingHistory && remote.messages.length === 0 ? ' message-stream__content--loading' : ''}`} ref={messageContent}>
           {remote.handedOff ? <div className="handoff-notice" role="status"><strong>{ui("已交还给本机 Codex")}</strong><span>{ui("网页端已停止持有会话，也不会自动重新连接。请在本机 Codex 中继续；需要回到网页时再点“重新接管”。")}</span></div> : null}
+          {remote.activeEngine === 'deepseek-harness' && activeThreadId ? <HarnessBridge token={token} threadId={activeThreadId} running={remote.isRunning} onRefresh={remote.refreshActiveThread} /> : null}
           {remote.messages.length === 0 && !remote.loadingHistory ? (
             <div className="welcome-state">
               <WelcomeTypingTitle text={uiFormat('与 {0} 完成一个伟大项目', activeEngineLabel)} />
@@ -5227,8 +5399,8 @@ const RemoteChatPane = memo(function RemoteChatPane({
                   fileChanges={operationFileChanges}
                   activityTimeline={activityTimeline}
                   showOperations={showOperations}
-                  choiceVisible={active && message.role === 'assistant'}
-                  choiceEnabled={active && message.role === 'assistant' && index >= choiceStartIndex}
+                  choiceVisible={message.role === 'assistant'}
+                  choiceEnabled={message.role === 'assistant' && index >= choiceStartIndex}
                   onUseChoices={fillChoiceReply}
                   onSendChoices={sendChoiceReply}
                   assistantModelOptions={assistantModelOptions}
@@ -5241,76 +5413,25 @@ const RemoteChatPane = memo(function RemoteChatPane({
                   onOpenFile={openChangedFilePreview}
                   onOpenImage={openViewedImagePreview}
                 />
-                {changes?.length ? <FileChangeCard changes={changes} onInsertPath={insertChangedFileIntoConversation} onOpenFile={openChangedFilePreview} /> : null}
+                {changes?.length ? <CollaborationFileChangeCard changes={changes} onInsertPath={insertChangedFileIntoConversation} onOpenFile={openChangedFilePreview} /> : null}
               </Fragment>
             )
           })}
-          {remote.deepseekQuestions.map((request) => <div className="message-question-slot" key={request.questionId} hidden={request.threadId !== activeThreadId}>
-            <HarnessQuestionCard token={token} request={request} onRespond={remote.respondToDeepseekQuestion} />
-          </div>)}
           {!remote.loadingHistory && !remote.deepseekQuestion && (remote.isRunning || remote.runningTurnId !== null || hasStreamingAssistant) ? (
             <div className="running-indicator" role="status" aria-live="polite">
               <div className="running-indicator__row">
-                <OperationActivityLine className={`running-indicator__activity${remote.activeEngine === 'claude-code' && !currentRunningOperation && (!remote.activity || remote.activity.label === '正在思考') ? ' running-indicator__activity--claude-thinking' : ''}`} operation={currentRunningOperation} activity={remote.activity} iconSize={15} />
-                {activeTurnStartedAt !== null ? <TurnElapsed startedAt={activeTurnStartedAt} /> : null}
+                <CollaborationActivityLine className={`running-indicator__activity${remote.activeEngine === 'claude-code' && !currentRunningOperation && (!remote.activity || remote.activity.label === '正在思考') ? ' running-indicator__activity--claude-thinking' : ''}`} operation={currentRunningOperation} activity={remote.activity} iconSize={15} />
+                {activeTurnStartedAt !== null ? <CollaborationTurnElapsed startedAt={activeTurnStartedAt} /> : null}
               </div>
               {!hasStreamingAssistant && runningOperations.length > 0 ? (
                 runningOperationTimeline.length > 0
                   ? <ActivityTimelineContent text="" timeline={runningOperationTimeline} operations={runningOperations} fileChanges={remote.runningTurnId ? remote.fileChangesByTurn[remote.runningTurnId] ?? emptyFileChanges : emptyFileChanges} onToggleDetails={pauseFollowOnDetailsToggle} onOpenFile={openChangedFilePreview} onOpenImage={openViewedImagePreview} />
-                  : <OperationLog operations={runningOperations} fileChanges={remote.runningTurnId ? remote.fileChangesByTurn[remote.runningTurnId] ?? emptyFileChanges : emptyFileChanges} onToggleDetails={pauseFollowOnDetailsToggle} onOpenFile={openChangedFilePreview} onOpenImage={openViewedImagePreview} />
+                  : <CollaborationOperationLog operations={runningOperations} fileChanges={remote.runningTurnId ? remote.fileChangesByTurn[remote.runningTurnId] ?? emptyFileChanges : emptyFileChanges} onToggleDetails={pauseFollowOnDetailsToggle} onOpenFile={openChangedFilePreview} onOpenImage={openViewedImagePreview} />
               ) : null}
             </div>
           ) : null}
         </div>
       </section>
-      {active && remote.approval ? <div
-        ref={approvalModal}
-        className="approval-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={ui("Codex 授权请求")}
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          if (remote.approval?.method === 'item/tool/requestUserInput') remote.respondToApproval({ answers: {} })
-          else if (remote.approval?.method === 'mcpServer/elicitation/request') remote.respondToApproval({ action: 'decline' })
-          else remote.respondToApproval('decline')
-        }}
-      >
-        <ServerRequestCard
-          token={token}
-          key={`${remote.approval.method}:${remote.approval.requestId}`}
-          request={remote.approval}
-          source={approvalSource}
-          sourceIsCurrent={approvalThreadId === activeThreadId}
-          onOpenSource={() => {
-            if (approvalThreadId && approvalThreadId !== activeThreadId) window.DevWispOpenThread?.(approvalThreadId)
-          }}
-          onRespond={remote.respondToApproval}
-        />
-      </div> : null}
-      {active && remote.claudePermission ? <div
-        ref={claudePermissionModal}
-        className="approval-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={ui("Claude 权限请求")}
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          void remote.respondToClaudePermission(false)
-        }}
-      >
-        <ClaudePermissionCard
-          key={remote.claudePermission.permissionId}
-          request={remote.claudePermission}
-          onRespond={remote.respondToClaudePermission}
-        />
-      </div> : null}
       {showScrollToBottom ? <button className="scroll-to-bottom" type="button" onClick={scrollToBottom} aria-label={ui("回到底部")} title={ui("回到底部")}><ChevronDown size={16} /><span>{ui("回到底部")}</span></button> : null}
       {remote.error ? (
         <div className="remote-error" role="alert">
@@ -5358,38 +5479,91 @@ const RemoteChatPane = memo(function RemoteChatPane({
 export function DevWispPage({ token, visible = true, collaborationTasks = [], collaboration, memberRequest, onOpenCollaboration, onUnauthorized, onUnpair, themePreferences, onThemePreferencesChange: setThemePreferences }: Props) {
   useUiLanguage()
   const collaborationMode = collaboration?.visible ?? false
-  const selectedCollaboration = collaborationTasks.find((task) => task.id === collaboration?.selectedId)
   const collaborationHandle = useRef<CollaborationHandle>(null)
-  const collaborationContent = useRef<HTMLDivElement>(null)
+  // Keep each conversation's composer mounted in one shared bottom dock so
+  // switching between chats and groups preserves drafts, attachments and edits.
+  const [sharedComposerHost] = useState(() => {
+    const host = document.createElement('div')
+    host.className = 'shared-chat-composer-host'
+    return host
+  })
+  const attachSharedComposer = useCallback((container: HTMLDivElement | null) => {
+    if (container) container.appendChild(sharedComposerHost)
+  }, [sharedComposerHost])
   const [collaborationDraftCwd, setCollaborationDraftCwd] = useState('')
   const [groupBusy, setGroupBusy] = useState(false)
   const [groupError, setGroupError] = useState('')
+  const [groupCreateTarget, setGroupCreateTarget] = useState<{ thread?: CodexThread; cwd?: string } | null>(null)
   const [joinGroupMenu, setJoinGroupMenu] = useState(false)
   const pendingGroupAction = useRef<{ key: string; requestId: string } | null>(null)
+  const groupRequestInFlight = useRef(false)
   const [collaborationTerminal, setCollaborationTerminal] = useState<{
     scope: string; cwd: string; engine: ChatEngine; visible: boolean
     directory: { id: number; path: string } | null; run: { id: number; path: string } | null
   } | null>(null)
   const [initialPaneLayout] = useState(readPersistedPaneLayout)
-  const [openPaneIndexes, setOpenPaneIndexes] = useState<number[]>(initialPaneLayout?.openPaneIndexes ?? [0])
+  const [workspacePanes, setWorkspacePanes] = useState<WorkspacePane[]>(() => restoreWorkspacePanes(initialPaneLayout))
+  const openPaneIndexes = useMemo(() => workspacePanes.flatMap((pane) => pane.kind === 'chat' ? [pane.index] : []), [workspacePanes])
+  const collaborationPaneIds = useMemo(() => workspacePanes.flatMap((pane) => pane.kind === 'collaboration' && pane.id ? [pane.id] : []), [workspacePanes])
+  const selectedCollaborationId = collaboration?.selectedId ?? null
+  const selectedCollaboration = collaborationTasks.find((task) => task.id === selectedCollaborationId)
   const [selectedPaneIndex, setSelectedPaneIndex] = useState(initialPaneLayout?.selectedPaneIndex ?? 0)
+  const activeWorkspacePane: WorkspacePane = collaborationMode ? { kind: 'collaboration', id: selectedCollaborationId } : { kind: 'chat', index: selectedPaneIndex }
+  const activeWorkspacePaneKey = workspacePaneKey(activeWorkspacePane)
+  const previousWorkspacePaneKey = useRef<string | null>(null)
+  const restoredWorkspaceSelection = useRef(false)
+  useLayoutEffect(() => {
+    if (restoredWorkspaceSelection.current) return
+    restoredWorkspaceSelection.current = true
+    const panes = restoreWorkspacePanes(initialPaneLayout)
+    const selected = panes.find((pane) => workspacePaneKey(pane) === initialPaneLayout?.selectedWorkspacePane)
+      ?? panes.find((pane) => pane.kind === 'collaboration' && pane.id === initialPaneLayout?.selectedCollaborationId)
+    if (selected) activateWorkspacePane(selected)
+  }, [initialPaneLayout])
+  useEffect(() => {
+    const previous = previousWorkspacePaneKey.current
+    previousWorkspacePaneKey.current = activeWorkspacePaneKey
+    if (previous === null || previous === activeWorkspacePaneKey) return
+    setWorkspacePanes((current) => {
+      if (current.some((pane) => workspacePaneKey(pane) === activeWorkspacePaneKey)) return current
+      const position = Math.max(0, current.findIndex((pane) => workspacePaneKey(pane) === previous))
+      return current.map((pane, index) => index === position ? activeWorkspacePane : pane)
+    })
+  }, [activeWorkspacePaneKey])
   const paneLayoutRef = useRef(initialPaneLayout)
   const [workspaceTerminalRequest, setWorkspaceTerminalRequest] = useState<WorkspaceTerminalRequest | null>(null)
   const workspaceTerminalRequestSequence = useRef(0)
-  const composerHeightMemory = useRef<ComposerHeightMemory | null>(null)
+  const [composerHeightStore] = useState(createComposerHeightStore)
   const remote0 = useDevWisp(token, onUnauthorized, { persistActiveThread: true, initialThreadId: initialPaneLayout ? initialPaneLayout.threadIdsByPane['0'] ?? null : undefined, initialEngine: initialPaneLayout?.enginesByPane['0'], enabled: true })
   const remote1 = useDevWisp(token, onUnauthorized, { persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['1'], initialEngine: initialPaneLayout?.enginesByPane['1'], enabled: openPaneIndexes.includes(1), loadThreads: false, loadModels: false, prefetchHistory: false })
   const remote2 = useDevWisp(token, onUnauthorized, { persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['2'], initialEngine: initialPaneLayout?.enginesByPane['2'], enabled: openPaneIndexes.includes(2), loadThreads: false, loadModels: false, prefetchHistory: false })
   const remote3 = useDevWisp(token, onUnauthorized, { persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['3'], initialEngine: initialPaneLayout?.enginesByPane['3'], enabled: openPaneIndexes.includes(3), loadThreads: false, loadModels: false, prefetchHistory: false })
   const remote4 = useDevWisp(token, onUnauthorized, { persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['4'], initialEngine: initialPaneLayout?.enginesByPane['4'], enabled: openPaneIndexes.includes(4), loadThreads: false, loadModels: false, prefetchHistory: false })
   const remotes = [remote0, remote1, remote2, remote3, remote4]
+  const requestThreads = useMemo(() => {
+    const known = new Map(remote0.threads.map((thread) => [thread.id, thread]))
+    for (const remote of [remote0, remote1, remote2, remote3, remote4]) {
+      if (remote.activeThread) known.set(remote.activeThread.id, { ...known.get(remote.activeThread.id), ...remote.activeThread })
+    }
+    return [...known.values()]
+  }, [remote0.threads, remote0.activeThread, remote1.activeThread, remote2.activeThread, remote3.activeThread, remote4.activeThread])
   const remotesRef = useRef(remotes)
   remotesRef.current = remotes
   const activeRemote = remotes[selectedPaneIndex] ?? remote0
   const isClaudeCodeThread = activeRemote.activeEngine === 'claude-code'
+  const isAntigravityThread = activeRemote.activeEngine === 'antigravity'
+  const [antigravityStatus, setAntigravityStatus] = useState<Awaited<ReturnType<typeof devwispClient.antigravityStatus>> | null>(null)
+  useEffect(() => {
+    let current = true
+    const refresh = () => { void devwispClient.antigravityStatus(token).then((value) => { if (current) setAntigravityStatus(value) }).catch(() => {}) }
+    const receive = (event: Event) => setAntigravityStatus((event as CustomEvent<Awaited<ReturnType<typeof devwispClient.antigravityStatus>>>).detail)
+    refresh()
+    window.addEventListener('devwisp:antigravity-status', receive)
+    return () => { current = false; window.removeEventListener('devwisp:antigravity-status', receive) }
+  }, [token])
   const isDeepSeekThread = activeRemote.activeEngine === 'deepseek-harness'
   const [deepseekDefaultModel, setDeepseekDefaultModel] = useState('deepseek-v4-flash')
-  const [deepseekReasoningEffortsByModel, setDeepseekReasoningEffortsByModel] = useState<Record<string, string[]>>({})
+  const [deepseekModelCatalog, setDeepseekModelCatalog] = useState<CodexModel[]>([])
   const [deepseekConfigLoaded, setDeepseekConfigLoaded] = useState(false)
   const [deepseekAgentPresetsAvailable, setDeepseekAgentPresetsAvailable] = useState(false)
   const [deepseekAvailability, setDeepseekAvailability] = useState<'checking' | 'available' | 'unconfigured' | 'unavailable' | 'error'>('checking')
@@ -5403,7 +5577,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         if (current && requestRevision === revision) {
           setDeepseekAvailability(!status.available ? 'unavailable' : status.hasApiKey ? 'available' : 'unconfigured')
           setDeepseekDefaultModel(status.model); setDeepseekConfigLoaded(true)
-          setDeepseekReasoningEffortsByModel(status.reasoningEffortsByModel ?? {})
+          setDeepseekModelCatalog(deepSeekModels(status))
           setDeepseekAgentPresetsAvailable(deepSeekAgentPresets.every((preset) => status.agentPresets?.includes(preset)))
         }
       }).catch(() => { if (current && requestRevision === revision) setDeepseekAvailability('error') })
@@ -5423,11 +5597,26 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       window.removeEventListener('devwisp:deepseek-config-changed', refresh)
     }
   }, [token, activeRemote.connection])
-  const [continuation, setContinuation] = useState<{ paneIndex: number; threadId: string; turnId: string | null; phase: 'stopping' | 'ready' | 'continuing' } | null>(null)
+  const [continuation, setContinuation] = useState<InterruptedContinuation | null>(null)
+  const [dismissedContinuationTurns, setDismissedContinuationTurns] = useState<Record<string, string>>({})
+  const recoveredContinuation = useMemo(() => recoverInterruptedContinuation(activeRemote.activeThread, {
+    paneIndex: selectedPaneIndex,
+    connection: activeRemote.connection,
+    loadingHistory: activeRemote.loadingHistory,
+    isRunning: activeRemote.isRunning,
+    isInterrupting: activeRemote.isInterrupting,
+    managed: collaborationMode || collaborationTasks.some((task) => [...Object.values(task.members), ...Object.values(task.workerMembers ?? {})]
+      .some((member) => member.threadId === activeRemote.activeThread?.id)),
+    handedOff: activeRemote.handedOff,
+    dismissedTurnId: dismissedContinuationTurns[activeRemote.activeThread?.id ?? ''],
+  }), [activeRemote.activeThread, activeRemote.connection, activeRemote.loadingHistory, activeRemote.isRunning,
+    activeRemote.isInterrupting, activeRemote.handedOff, selectedPaneIndex, collaborationMode, collaborationTasks, dismissedContinuationTurns])
+  const activeContinuation = continuation?.paneIndex === selectedPaneIndex
+    && continuation.threadId === activeRemote.activeThread?.id ? continuation : recoveredContinuation
   const continuationRef = useRef(continuation)
   continuationRef.current = continuation
-  const activeContinuation = continuation?.paneIndex === selectedPaneIndex
-    && continuation.threadId === activeRemote.activeThread?.id ? continuation : null
+  const activeContinuationRef = useRef(activeContinuation)
+  activeContinuationRef.current = activeContinuation
   const canContinue = Boolean(activeContinuation?.phase === 'ready' && !activeRemote.isRunning && !activeRemote.isInterrupting
     && activeRemote.connection === 'connected' && !activeRemote.writerConflict)
 
@@ -5464,10 +5653,11 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       return threadId ? [[String(paneIndex), threadId]] : []
     }))
     const enginesByPane = Object.fromEntries(openPaneIndexes.map((paneIndex) => [String(paneIndex), remotes[paneIndex].activeEngine]))
-    const layout = { openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane }
+    const layout = { openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, collaborationIds: collaborationPaneIds,
+      selectedCollaborationId: selectedCollaborationId ?? undefined, panes: workspacePanes, selectedWorkspacePane: activeWorkspacePaneKey }
     paneLayoutRef.current = layout
     savePersistedPaneLayout(layout)
-  }, [openPaneIndexes, selectedPaneIndex, remote0.activeThread?.id, remote1.activeThread?.id, remote2.activeThread?.id, remote3.activeThread?.id, remote4.activeThread?.id, remote0.activeEngine, remote1.activeEngine, remote2.activeEngine, remote3.activeEngine, remote4.activeEngine])
+  }, [workspacePanes, activeWorkspacePaneKey, openPaneIndexes, selectedPaneIndex, collaborationPaneIds, selectedCollaborationId, remote0.activeThread?.id, remote1.activeThread?.id, remote2.activeThread?.id, remote3.activeThread?.id, remote4.activeThread?.id, remote0.activeEngine, remote1.activeEngine, remote2.activeEngine, remote3.activeEngine, remote4.activeEngine])
 
   useLayoutEffect(() => {
     const persistLayout = () => {
@@ -5480,8 +5670,19 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     }
   }, [])
 
-  const hasRunningFileChangesInOpenPanes = openPaneIndexes.some((paneIndex) => {
-    const remote = remotes[paneIndex]
+  const [groupsWithFileChanges, setGroupsWithFileChanges] = useState<Set<string>>(() => new Set())
+  const reportGroupFileChangeSummary = useCallback((groupId: string, hasFiles: boolean) => {
+    setGroupsWithFileChanges((current) => {
+      if (current.has(groupId) === hasFiles) return current
+      const next = new Set(current)
+      if (hasFiles) next.add(groupId)
+      else next.delete(groupId)
+      return next
+    })
+  }, [])
+  const hasFileChangesInOpenPanes = workspacePanes.some((pane) => {
+    if (pane.kind === 'collaboration') return pane.id !== null && groupsWithFileChanges.has(pane.id)
+    const remote = remotes[pane.index]
     return remote?.isRunning && remote.runningTurnId
       && remote.fileChangesByTurn[remote.runningTurnId]?.some((change) => change.changes.length > 0)
   })
@@ -5494,6 +5695,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const [claudeModelOptions, setClaudeModelOptions] = useState<ComposerMenuOption[]>(defaultClaudeModelOptions)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarSearch, setSidebarSearch] = useState('')
+  const [memberHistoryExpanded, setMemberHistoryExpanded] = useState(false)
   const [sidebarEngineFilter, setSidebarEngineFilter] = useState<ChatEngine | null>(null)
   const newThreadEngine = sidebarEngineFilter ?? activeRemote.activeEngine
   const [sidebarChatShortcuts, setSidebarChatShortcuts] = useState(readSidebarChatShortcuts)
@@ -5503,6 +5705,8 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const [sidebarSelectionBusy, setSidebarSelectionBusy] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceCollapsed, setWorkspaceCollapsed] = useState(readWorkspaceExplorerCollapsed)
+  const [workspacePresentation, setWorkspacePresentation] = useState<'sidebar' | 'floating'>(() => readWorkspacePreference('presentation', 'sidebar') === 'floating' ? 'floating' : 'sidebar')
+  useEffect(() => saveWorkspacePreference('presentation', workspacePresentation), [workspacePresentation])
   useEffect(() => {
     try {
       window.localStorage.setItem(workspaceExplorerCollapsedStorageKey, String(workspaceCollapsed))
@@ -5852,9 +6056,8 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     // Once deleted, a refresh failure must not turn this into a retry target.
     setDissolveTarget(null)
     setDissolveSaving(false)
-    if (collaboration?.selectedId === groupId) collaboration.onOpenChat()
+    removeCollaborationPane(groupId)
     collaboration?.onDissolved(groupId)
-    setCollaborationTerminal((previous) => previous?.scope === groupId ? null : previous)
     showPaneNotice('群聊已解散，成员已恢复为单聊。')
     await Promise.allSettled([collaboration?.onRefresh(), remote0.refreshThreads(true)])
   }
@@ -5869,7 +6072,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   function applyDeletedThread(thread: CodexThread, pinnedIds: string[]) {
     const deletedPaneIndex = paneIndexForThread(thread.id)
     if (deletedPaneIndex !== undefined && deletedPaneIndex !== selectedPaneIndex) {
-      setOpenPaneIndexes((current) => current.length > 1 ? current.filter((index) => index !== deletedPaneIndex) : current)
+      closePane(deletedPaneIndex)
     }
     for (const remote of remotes) remote.removeDeletedThread(thread.id)
     setPinnedThreadIds(new Set(pinnedIds))
@@ -5987,6 +6190,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       return
     }
     const globalOverlayOpen = settingsOpen || usageStatsOpen
+      || Boolean(groupCreateTarget)
       || Boolean(threadRenameTarget)
       || Boolean(threadDeleteTargets)
       || Boolean(dissolveTarget)
@@ -6120,7 +6324,8 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     if (!action) return
     event.preventDefault()
     if (action === 'close-global') {
-      if (settingsOpen) closeSettingsPanel()
+      if (groupCreateTarget) closeGroupCreate()
+      else if (settingsOpen) closeSettingsPanel()
       else if (usageStatsOpen) closeUsageStatsPanel()
       else if (threadRenameTarget) closeThreadRename()
       else if (threadDeleteTargets) closeThreadDelete()
@@ -6154,11 +6359,14 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
 
   const activeThreadId = activeRemote.activeThread?.id
   const composerDraftScope = composerDraftScopeForThread(activeThreadId)
+  useEffect(() => {
+    if (collaborationMode) composerHandle.current?.closeOpenMenu()
+  }, [collaborationMode])
   useLayoutEffect(() => {
     if (!focusComposerAfterPaneShortcut.current) return
     focusComposerAfterPaneShortcut.current = false
     if (shouldAutoFocusComposer()) composerHandle.current?.focusInput()
-  }, [selectedPaneIndex])
+  }, [selectedPaneIndex, collaborationMode])
   useLayoutEffect(() => {
     if (!activeThreadId || focusComposerAfterThreadSwitch.current !== activeThreadId) return
     focusComposerAfterThreadSwitch.current = null
@@ -6177,6 +6385,10 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       composerHandle.current?.focusInput()
     })
   }
+  const [groupWorkspaceDrafts, setGroupWorkspaceDrafts] = useState<Record<string, string>>({})
+  const syncGroupWorkspaceDraft = useCallback((id: string, draft: string) => {
+    setGroupWorkspaceDrafts((current) => current[id] === draft ? current : { ...current, [id]: draft })
+  }, [])
   const activeWorkspaceDraft = workspaceDraftSnapshot?.scope === composerDraftScope
     ? workspaceDraftSnapshot.draft
     : readComposerDraft(composerDraftScope)
@@ -6205,10 +6417,10 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   }, [preferencesScope, savedComposerPreferences])
   const selectedModel = isClaudeCodeThread
     ? activeComposerPreferences.claudeModel ?? 'default'
-    : activeComposerPreferences.model ?? ''
+    : isAntigravityThread ? activeComposerPreferences.model ?? 'default' : activeComposerPreferences.model ?? ''
   const selectedEffort = isClaudeCodeThread
     ? activeComposerPreferences.claudeEffort ?? 'default'
-    : activeComposerPreferences.effort ?? ''
+    : isAntigravityThread ? activeComposerPreferences.effort ?? 'default' : activeComposerPreferences.effort ?? ''
   const selectedApprovalPolicy = activeComposerPreferences.approvalPolicy ?? 'on-request'
   const selectedDeepseekPermissionMode = activeComposerPreferences.deepseekPermissionMode ?? (selectedApprovalPolicy === 'never' ? 'danger-full-access' : selectedApprovalPolicy === 'untrusted' ? 'full-access-ask' : 'workspace-write')
   const deepseekAgentPresetLocked = Boolean(activeRemote.activeThread?.deepseekAgentPresetLocked || (isDeepSeekThread && activeRemote.messages.some((message) => message.role === 'user')))
@@ -6217,16 +6429,12 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     : activeComposerPreferences.deepseekAgentPreset ?? 'standard'
   const selectedClaudePermissionMode = activeComposerPreferences.claudePermissionMode ?? 'default'
   const availableModels = useMemo<CodexModel[]>(() => {
+    if (isAntigravityThread) return [{ id: 'default', model: 'default', displayName: ui('CLI 默认模型'), supportedReasoningEfforts: [], inputModalities: antigravityStatus?.models.find((model) => model.isDefault)?.inputModalities ?? ['text'] }, ...(antigravityStatus?.models ?? [])]
     if (isDeepSeekThread && !deepseekConfigLoaded) return []
-    if (isDeepSeekThread) return [...new Set([deepseekDefaultModel, 'deepseek-v4-flash', 'deepseek-v4-pro'])].map((id) => ({
-      id, model: id, displayName: id, isDefault: id === deepseekDefaultModel,
-      supportedReasoningEfforts: (deepseekReasoningEffortsByModel[id] ?? ['default', 'high', 'max'])
-        .map((effort) => ({ reasoningEffort: effort, description: effort })),
-      defaultReasoningEffort: 'default', inputModalities: ['text', 'image'],
-    }))
+    if (isDeepSeekThread) return deepseekModelCatalog
     const source = remotes.find((remote) => remote.models.length > 0)
     return source?.models ?? []
-  }, [isDeepSeekThread, deepseekConfigLoaded, deepseekDefaultModel, deepseekReasoningEffortsByModel, remote0.models, remote1.models, remote2.models, remote3.models, remote4.models])
+  }, [isAntigravityThread, antigravityStatus, isDeepSeekThread, deepseekConfigLoaded, deepseekModelCatalog, remote0.models, remote1.models, remote2.models, remote3.models, remote4.models])
   const chosenModel = availableModels.find((model) => modelIdOf(model) === selectedModel)
   const effortOptions = useMemo(() => chosenModel?.supportedReasoningEfforts ?? [], [chosenModel])
   const darkStatusBarIcons = shouldUseDarkStatusBarIcons(themePreferences)
@@ -6283,9 +6491,11 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
 
   useEffect(() => {
     const onDeepSeekConfigChanged = (event: Event) => {
-      const model = (event as CustomEvent<{ model?: string }>).detail?.model
+      const detail = (event as CustomEvent<Parameters<typeof deepSeekModels>[0]>).detail
+      const model = detail?.model
       if (!model) return
       setDeepseekDefaultModel(model)
+      setDeepseekModelCatalog(deepSeekModels(detail))
       setDeepseekConfigLoaded(true)
       if (activeRemote.activeEngine === 'deepseek-harness') updateComposerPreferences({ model, effort: 'default' })
     }
@@ -6391,6 +6601,10 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   useLayoutEffect(() => {
     const handleBack = () => {
       if (!visible) return false
+      if (groupCreateTarget) {
+        closeGroupCreate()
+        return true
+      }
       const selectMenu = openSettingsSelectMenu()
       if (selectMenu) {
         selectMenu.hidePopover()
@@ -6440,7 +6654,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     return () => {
       if (window.DevWispHandleBack === handleBack) delete window.DevWispHandleBack
     }
-  }, [visible, collaborationMode, collaborationTerminal?.visible, closeSettingsPanel, settingsOpen, sidebarOpen, threadContextMenu, threadDeleteSaving, threadDeleteTargets, threadRenameTarget, usageStatsOpen, workspaceOpen, threadRenameSaving, dissolveTarget, dissolveSaving])
+  }, [visible, collaborationMode, collaborationTerminal?.visible, closeSettingsPanel, settingsOpen, sidebarOpen, threadContextMenu, threadDeleteSaving, threadDeleteTargets, threadRenameTarget, groupCreateTarget, groupBusy, usageStatsOpen, workspaceOpen, threadRenameSaving, dissolveTarget, dissolveSaving])
 
   useEffect(() => {
     const interruptOnEscape = (event: globalThis.KeyboardEvent) => {
@@ -6461,13 +6675,14 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         event.preventDefault()
         return
       }
-      const pending = continuationRef.current
+      const pending = activeContinuationRef.current
       if (pending?.paneIndex === selectedPaneIndex && pending.threadId === activeRemote.activeThread?.id) {
         event.preventDefault()
         if (pending.phase === 'stopping') return
         updateContinuation({ ...pending, phase: 'stopping' })
         void activeRemote.stopInterruptedThread(pending.threadId).then((stopped) => {
           if (continuationRef.current?.threadId !== pending.threadId) return
+          if (stopped && pending.turnId) setDismissedContinuationTurns((current) => ({ ...current, [pending.threadId]: pending.turnId! }))
           updateContinuation(stopped ? null : { ...pending, phase: 'ready' })
         })
         return
@@ -6641,8 +6856,27 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     }, 2_400)
   }
 
-  async function openGroupForThread(thread?: CodexThread, groupId?: string) {
-    if (groupBusy || !collaboration) return
+  function closeGroupCreate() {
+    if (groupBusy) return
+    setGroupCreateTarget(null)
+    setGroupError('')
+    if (pendingGroupAction.current) {
+      pendingGroupAction.current = null
+      void collaboration?.onRefresh().catch(() => {})
+    }
+  }
+
+  async function openGroupForThread(thread?: CodexThread, groupId?: string, name?: string) {
+    if (thread?.engine === 'antigravity' || thread?.id.startsWith('antigravity:')) { setGroupError('Antigravity 初版暂不支持群聊，请使用单聊或并发窗口。'); return }
+    if (groupBusy || groupRequestInFlight.current || !collaboration) return
+    if (!groupId && name === undefined) {
+      setThreadContextMenu(null)
+      setJoinGroupMenu(false)
+      setGroupError('')
+      setGroupCreateTarget({ thread, cwd: activeWorkspaceCwd })
+      return
+    }
+    groupRequestInFlight.current = true
     setGroupBusy(true); setGroupError('')
     const key = `${groupId ?? 'new'}:${thread?.id ?? 'empty'}`
     const previous = pendingGroupAction.current
@@ -6650,18 +6884,20 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     pendingGroupAction.current = input
     try {
       const member = thread ? { engine: thread.engine ?? (thread.id.startsWith('claude:') ? 'claude-code' as const : thread.id.startsWith('deepseek:') ? 'deepseek-harness' as const : 'codex' as const), threadId: thread.id } : undefined
-      const group = groupId && member
+      const created = groupId && member
         ? await devwispClient.addCollaborationMember(token, groupId, { requestId: input.requestId, ...member })
-        : await devwispClient.createCollaborationGroup(token, { requestId: input.requestId, ...(member ? { member } : { cwd: activeWorkspaceCwd }) })
-      pendingGroupAction.current = null
+        : await devwispClient.createCollaborationGroup(token, { requestId: input.requestId, ...(member ? { member } : { cwd: groupCreateTarget?.cwd ?? activeWorkspaceCwd }) })
+      const group = !groupId && name ? await devwispClient.renameCollaboration(token, created.id, name) : created
       await collaboration.onRefresh()
+      pendingGroupAction.current = null
+      setGroupCreateTarget(null)
       setThreadContextMenu(null); setJoinGroupMenu(false); setSettingsOpen(false); setUsageStatsOpen(false); setSidebarOpen(false)
       onOpenCollaboration?.(group.id)
       void remote0.refreshThreads()
     } catch (cause) {
       if (cause instanceof RemoteApiError && cause.status === 401) onUnauthorized()
       setGroupError(cause instanceof Error ? cause.message : ui('请求失败，请重试'))
-    } finally { setGroupBusy(false) }
+    } finally { groupRequestInFlight.current = false; setGroupBusy(false) }
   }
 
   async function toggleThreadPin(thread: CodexThread) {
@@ -6675,7 +6911,14 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     }
   }
 
-  async function readThreadTranscript(thread: CodexThread) {
+  async function readThreadTranscript(thread: SidebarConversation) {
+    if (thread.collaboration) {
+      const task = await devwispClient.collaborationTask(token, thread.collaboration.id)
+      const events = visibleCollaborationEvents(task.events ?? [])
+      const messages = events.map((entry) => groupEventMessage(task.id, entry))
+      const messageLabels = Object.fromEntries(events.map((entry, index) => [messages[index].id, entry.role === 'human' ? '用户' : entry.role === 'system' ? '任务动态' : task.members[entry.role]?.name ?? task.departedMembers?.[entry.role]?.name ?? '群成员']))
+      return createThreadTranscript({ ...thread, name: task.title, cwd: task.cwd }, messages, { messageLabels })
+    }
     const details = await devwispClient.readThread(token, thread.id)
     return createThreadTranscript({ ...thread, ...details }, messagesFromThread(details))
   }
@@ -6693,7 +6936,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
   }
 
-  async function exportThread(thread: CodexThread) {
+  async function exportThread(thread: SidebarConversation) {
     if (threadContextAction) return
     setThreadContextAction({ threadId: thread.id, type: 'export' })
     try {
@@ -6708,14 +6951,17 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     }
   }
 
-  async function quoteThread(thread: CodexThread) {
+  const quoteDestination = useRef(activeWorkspacePaneKey); quoteDestination.current = activeWorkspacePaneKey
+  async function quoteThread(thread: SidebarConversation) {
     if (threadContextAction) return
+    const destination = activeWorkspacePaneKey
     setThreadContextAction({ threadId: thread.id, type: 'quote' })
     try {
       const transcript = await readThreadTranscript(thread)
-      const composer = composerHandle.current
+      if (quoteDestination.current !== destination) throw new Error(ui('当前窗口已切换，请重新引用到目标对话。'))
+      const composer = collaborationMode ? collaborationHandle.current : composerHandle.current
       if (!composer) throw new Error('当前输入框尚未准备好，请稍后重试。')
-      const added = composer.addDocumentAttachment({
+      const added = ('addDocumentAttachment' in composer ? composer.addDocumentAttachment : composer.addDocument)({
         name: threadTranscriptFilename(thread, '对话引用'),
         content: transcript,
       })
@@ -6757,7 +7003,9 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     )
     if (!thread) return null
     if (paneIndex === selectedPaneIndex && !activeThreadId) composerHandle.current?.adoptUnassignedDraft(thread.id)
-    rememberThreadComposerPreferences(thread.id, selectedEngine === 'deepseek-harness'
+    rememberThreadComposerPreferences(thread.id, selectedEngine === 'antigravity'
+      ? { model: 'default', effort: 'default', approvalPolicy: 'on-request' }
+      : selectedEngine === 'deepseek-harness'
       ? {
           model: target.activeEngine === 'deepseek-harness' ? targetPreferences.model ?? deepseekDefaultModel : deepseekDefaultModel,
           effort: target.activeEngine === 'deepseek-harness' ? targetPreferences.effort ?? 'default' : 'default',
@@ -6780,7 +7028,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     return thread
   }
 
-  async function switchEngineForPane(paneIndex: number, engine: 'codex' | 'claude-code' | 'deepseek-harness') {
+  async function switchEngineForPane(paneIndex: number, engine: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity') {
     const targetRemote = remotes[paneIndex] ?? remote0
     const cwd = targetRemote.activeThread?.cwd || targetRemote.runtime.workspace || undefined
     const threadsForEngine = (threads: CodexThread[]) => threads.filter((thread) => (thread.engine ?? 'codex') === engine)
@@ -6797,7 +7045,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     if (targetThread) {
       const existingPane = paneIndexForThread(targetThread.id)
       if (existingPane !== undefined) {
-        setSelectedPaneIndex(existingPane)
+        activatePane(existingPane)
         return targetThread
       }
       activatePane(paneIndex)
@@ -6810,7 +7058,9 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
 
   async function createThread() {
     setSidebarOpen(false)
-    await createThreadForPane(selectedPaneIndex)
+    const targetIndex = collaborationMode ? availableChatSlot() : selectedPaneIndex
+    activateWorkspacePane({ kind: 'chat', index: targetIndex })
+    await createThreadForPane(targetIndex)
   }
 
   async function selectThread(thread: SidebarConversation, options?: SelectThreadOptions, focusComposer = true) {
@@ -6819,19 +7069,18 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       onOpenCollaboration?.(thread.collaboration.id)
       return
     }
-    if (collaborationMode) collaboration?.onOpenChat()
     if (focusComposer) requestComposerFocusForThread(thread.id)
     else focusComposerAfterThreadSwitch.current = null
     setSidebarOpen(false)
     setThreadContextMenu(null)
     const existingPane = paneIndexForThread(thread.id)
     if (existingPane !== undefined) {
-      setSelectedPaneIndex(existingPane)
+      activatePane(existingPane)
       if (options?.refreshHistory) await remotes[existingPane].selectThread(thread, options)
       return
     }
-    const targetIndex = openPaneIndexes.includes(selectedPaneIndex) ? selectedPaneIndex : (openPaneIndexes[0] ?? 0)
-    setSelectedPaneIndex(targetIndex)
+    const targetIndex = collaborationMode ? availableChatSlot() : selectedPaneIndex
+    activateWorkspacePane({ kind: 'chat', index: targetIndex })
     await remotes[targetIndex].selectThread(thread, options)
   }
 
@@ -6870,40 +7119,76 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   async function openConcurrentThread(thread: CodexThread) {
     setThreadContextMenu(null)
     setSidebarOpen(false)
+    setSettingsOpen(false); setUsageStatsOpen(false)
     const existingPane = paneIndexForThread(thread.id)
     if (existingPane !== undefined) {
-      if (existingPane === selectedPaneIndex) {
+      if (!collaborationMode && existingPane === selectedPaneIndex) {
         showPaneNotice('这条对话已在当前窗口；请从左侧选择另一条对话并发打开')
         return
       }
       requestComposerFocusForThread(thread.id)
-      setSelectedPaneIndex(existingPane)
+      activatePane(existingPane)
       return
     }
     const paneLimit = concurrentPaneLimit()
-    const freePane = Array.from({ length: paneLimit }, (_, index) => index).find((index) => !openPaneIndexes.includes(index))
-    if (openPaneIndexes.length >= paneLimit || freePane === undefined) {
+    const freePane = availableChatSlot()
+    if (workspacePanes.length >= paneLimit) {
       showPaneNotice(`最多同时打开 ${paneLimit} 个对话窗口`)
       return
     }
     requestComposerFocusForThread(thread.id)
-    setOpenPaneIndexes((current) => [...current, freePane])
-    setSelectedPaneIndex(freePane)
+    const pane: WorkspacePane = { kind: 'chat', index: freePane }
+    setWorkspacePanes((current) => [...current, pane])
+    activateWorkspacePane(pane)
     await remotes[freePane].selectThread(thread)
   }
-  function closePane(paneIndex: number) {
-    if (openPaneIndexes.length <= 1) return
-    forgetOpenTerminalThread(paneIndex)
-    const position = openPaneIndexes.indexOf(paneIndex)
-    const nextOpen = openPaneIndexes.filter((index) => index !== paneIndex)
-    setOpenPaneIndexes(nextOpen)
-    if (selectedPaneIndex === paneIndex) {
-      setSelectedPaneIndex(nextOpen[Math.min(Math.max(position, 0), nextOpen.length - 1)] ?? nextOpen[0] ?? 0)
+  function openConcurrentCollaboration(id: string) {
+    setThreadContextMenu(null); setSidebarOpen(false)
+    setSettingsOpen(false); setUsageStatsOpen(false)
+    const pane: WorkspacePane = { kind: 'collaboration', id }
+    const exists = workspacePanes.some((entry) => workspacePaneKey(entry) === workspacePaneKey(pane))
+    if (!exists && workspacePanes.length >= concurrentPaneLimit()) {
+      showPaneNotice(`最多同时打开 ${concurrentPaneLimit()} 个对话窗口`)
+      return
     }
+    if (!exists) setWorkspacePanes((current) => [...current, pane])
+    activateWorkspacePane(pane)
+    if (shouldAutoFocusComposer()) window.requestAnimationFrame(() => collaborationHandle.current?.focusInput())
+  }
+  function removeCollaborationPane(id: string) {
+    removeWorkspacePane({ kind: 'collaboration', id })
+    setCollaborationTerminal((previous) => previous?.scope === id ? null : previous)
+  }
+  function closePane(paneIndex: number) {
+    if (workspacePanes.length <= 1) return
+    forgetOpenTerminalThread(paneIndex)
+    removeWorkspacePane({ kind: 'chat', index: paneIndex })
   }
 
+  function availableChatSlot() {
+    return Array.from({ length: maxConcurrentPaneCount }, (_, index) => index).find((index) => !openPaneIndexes.includes(index)) ?? selectedPaneIndex
+  }
+  function activateWorkspacePane(pane: WorkspacePane) {
+    if (pane.kind === 'collaboration') {
+      collaboration?.onSelect(pane.id)
+      onOpenCollaboration?.(pane.id ?? undefined)
+    }
+    else {
+      setSelectedPaneIndex(pane.index)
+      collaboration?.onOpenChat()
+    }
+  }
+  function removeWorkspacePane(pane: WorkspacePane) {
+    const key = workspacePaneKey(pane)
+    const position = workspacePanes.findIndex((entry) => workspacePaneKey(entry) === key)
+    if (position < 0) return
+    const remaining = workspacePanes.filter((entry) => workspacePaneKey(entry) !== key)
+    if (!remaining.length) remaining.push({ kind: 'chat', index: selectedPaneIndex })
+    setWorkspacePanes(remaining)
+    if (activeWorkspacePaneKey === key) activateWorkspacePane(remaining[Math.min(position, remaining.length - 1)])
+  }
   function activatePane(paneIndex: number) {
-    if (openPaneIndexes.includes(paneIndex)) setSelectedPaneIndex(paneIndex)
+    if (openPaneIndexes.includes(paneIndex)) activateWorkspacePane({ kind: 'chat', index: paneIndex })
   }
 
   function findCompletedThread() {
@@ -6941,6 +7226,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const sendComposerMessage = useCallback(async (input: ComposerSendInput) => {
     const target = remotesRef.current[selectedPaneIndex] ?? remotesRef.current[0]
     if (!target) return false
+    const pendingContinuation = activeContinuationRef.current
     const preferences = temporaryPreferences ? savedComposerPreferences : composerPreferencesFrom(input)
     let submittedPreferencesScope = preferencesScope
     const sent = await target.sendMessage({
@@ -6968,8 +7254,12 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         return next
       })
     }
-    if (sent && continuationRef.current?.paneIndex === selectedPaneIndex
-      && continuationRef.current.threadId === target.activeThread?.id) updateContinuation(null)
+    if (sent && pendingContinuation?.paneIndex === selectedPaneIndex
+      && pendingContinuation.threadId === target.activeThread?.id) {
+      const pending = pendingContinuation
+      if (pending.turnId) setDismissedContinuationTurns((current) => ({ ...current, [pending.threadId]: pending.turnId! }))
+      if (continuationRef.current?.threadId === pending.threadId) updateContinuation(null)
+    }
     return sent
   }, [preferencesScope, rememberThreadComposerPreferences, savedComposerPreferences, selectedPaneIndex, temporaryPreferences, updateContinuation])
 
@@ -7000,10 +7290,11 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const composerPortalThemeStyle = useMemo(() => themeRootStyle(themePreferences), [themePreferences])
 
   const continueInterruptedReply = useCallback(() => {
-    if (!canContinue || !activeContinuation || continuationRef.current !== activeContinuation) return
+    if (!canContinue || !activeContinuation || activeContinuationRef.current !== activeContinuation
+      || (continuationRef.current?.threadId === activeContinuation.threadId && continuationRef.current.phase === 'continuing')) return
     const pending = { ...activeContinuation, phase: 'continuing' as const }
     updateContinuation(pending)
-    void sendComposerMessage({ prompt: activeRemote.activeEngine !== 'codex' ? '请继续刚才中断的任务。' : '', images: [], documents: [], continuePaused: true }).then((sent) => {
+    void sendComposerMessage({ prompt: activeRemote.activeEngine !== 'codex' ? '请继续刚才中断的任务。' : '', images: [], documents: [], continuePaused: true, interruptedTurnId: pending.interruptedTurnId }).then((sent) => {
       if (!sent && continuationRef.current === pending) updateContinuation({ ...pending, phase: 'ready' })
     })
   }, [activeContinuation, activeRemote.activeEngine, canContinue, sendComposerMessage, updateContinuation])
@@ -7011,11 +7302,12 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const activeWorkspaceCwd = (collaborationMode
     ? selectedCollaboration?.cwd || collaborationDraftCwd
     : activeRemote.activeThread?.cwd) || activeRemote.runtime.workspace || undefined
-  const collaborationTerminalScope = collaboration?.selectedId ?? 'new'
-  function openCollaborationTerminal(path?: string, action?: 'directory' | 'run') {
-    const scope = collaborationTerminalScope
-    const cwd = activeWorkspaceCwd ?? ''
-    const engine = Object.values(selectedCollaboration?.members ?? {})[0]?.engine ?? 'claude-code'
+  const collaborationTerminalScope = selectedCollaborationId ?? 'new'
+  function openCollaborationTerminal(path?: string, action?: 'directory' | 'run', groupId = selectedCollaborationId) {
+    const group = collaborationTasks.find((task) => task.id === groupId)
+    const scope = groupId ?? 'new'
+    const cwd = group?.cwd || activeWorkspaceCwd || ''
+    const engine = Object.values(group?.members ?? {})[0]?.engine ?? 'claude-code'
     const request = path ? { id: ++workspaceTerminalRequestSequence.current, path } : null
     setCollaborationTerminal((previous) => ({
       ...(previous?.scope === scope && previous.cwd === cwd ? previous : { directory: null, run: null }),
@@ -7147,6 +7439,13 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     unavailable: { label: ui('DeepSeek 不可用'), state: 'unavailable' },
     error: { label: ui('DeepSeek 状态获取失败'), state: 'disconnected' },
   }[deepseekAvailability]
+  const sidebarAntigravityStatus = !antigravityStatus
+    ? { label: ui('正在检查 Antigravity'), state: 'connecting' }
+    : !antigravityStatus.available
+      ? { label: ui('Antigravity 不可用'), state: 'unavailable' }
+      : antigravityStatus.authenticated
+        ? { label: ui('Antigravity 已登录'), state: 'connected' }
+        : { label: ui('Antigravity 待登录'), state: 'connecting' }
   const androidEndpointBridgeAvailable = typeof window !== 'undefined' && typeof window.DevWispAndroid?.changeEndpoint === 'function'
   const modelSupportsImages = isClaudeCodeThread || !chosenModel || !Array.isArray(chosenModel.inputModalities) || chosenModel.inputModalities.includes('image')
   const modelOptions = useMemo<ComposerMenuOption[]>(() => availableModels.flatMap((model) => {
@@ -7183,7 +7482,11 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
   const normalizedSidebarSearch = sidebarSearch.trim().toLocaleLowerCase()
   const visibleSidebarThreads = useMemo(() => filterSidebarThreads(sidebarThreads, sidebarEngineFilter, normalizedSidebarSearch), [normalizedSidebarSearch, sidebarEngineFilter, sidebarThreads])
   const sidebarHasActiveFilter = Boolean(normalizedSidebarSearch || sidebarEngineFilter)
-  const groupedSidebarThreads = useMemo(() => groupSidebarThreads(visibleSidebarThreads, pinnedThreadIds), [visibleSidebarThreads, pinnedThreadIds])
+  const groupedSidebarThreads = useMemo(() => groupSidebarThreads(visibleSidebarThreads, pinnedThreadIds, undefined,
+    memberHistoryExpanded || Boolean(normalizedSidebarSearch)), [visibleSidebarThreads, pinnedThreadIds, memberHistoryExpanded, normalizedSidebarSearch])
+  useEffect(() => {
+    if (!collaborationMode && activeRemote.activeThread && isLegacyGroupMemberThread(activeRemote.activeThread)) setMemberHistoryExpanded(true)
+  }, [collaborationMode, activeRemote.activeThread?.id, activeRemote.activeThread?.name, activeRemote.activeThread?.status?.type])
   const sidebarShortcutHint = `${formatSidebarChatShortcut(sidebarChatShortcuts.previous)} / ${formatSidebarChatShortcut(sidebarChatShortcuts.next)}`
 
   useEffect(() => {
@@ -7220,10 +7523,10 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
 
   useEffect(() => {
     const switchConcurrentPane = (event: globalThis.KeyboardEvent) => {
-      if (!visible || collaborationMode || event.defaultPrevented || event.isComposing || event.keyCode === 229
+      if (!visible || event.defaultPrevented || event.isComposing || event.keyCode === 229
         || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
-      if (direction === 0 || openPaneIndexes.length < 2) return
+      if (direction === 0 || workspacePanes.length < 2) return
       if (sidebarOpen || sidebarSelectionMode || sidebarSelectionBusy || settingsOpen || usageStatsOpen
         || threadContextMenu || threadRenameTarget || threadDeleteTargets || dissolveTarget || workspacePreviewModeRef.current !== null) return
 
@@ -7232,22 +7535,22 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       if (editableTarget && !editableTarget.matches('textarea[data-chat-composer]')) return
       if ([...document.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')].some((element) => element.checkVisibility())) return
 
-      const currentPosition = openPaneIndexes.indexOf(selectedPaneIndex)
+      const currentPosition = workspacePanes.findIndex((pane) => workspacePaneKey(pane) === activeWorkspacePaneKey)
       if (currentPosition < 0) return
-      const nextPaneIndex = openPaneIndexes[(currentPosition + direction + openPaneIndexes.length) % openPaneIndexes.length]
-      if (nextPaneIndex === undefined || nextPaneIndex === selectedPaneIndex) return
+      const nextPane = workspacePanes[(currentPosition + direction + workspacePanes.length) % workspacePanes.length]
 
       event.preventDefault()
       event.stopPropagation()
-      focusComposerAfterPaneShortcut.current = true
-      setSelectedPaneIndex(nextPaneIndex)
+      activateWorkspacePane(nextPane)
+      if (nextPane.kind === 'collaboration') window.requestAnimationFrame(() => collaborationHandle.current?.focusInput())
+      else focusComposerAfterPaneShortcut.current = true
     }
 
     document.addEventListener('keydown', switchConcurrentPane, true)
     return () => document.removeEventListener('keydown', switchConcurrentPane, true)
-  }, [visible, collaborationMode, openPaneIndexes, selectedPaneIndex, sidebarOpen, sidebarSelectionMode, sidebarSelectionBusy, settingsOpen, usageStatsOpen, threadContextMenu, threadRenameTarget, threadDeleteTargets, dissolveTarget])
+  }, [visible, workspacePanes, activeWorkspacePaneKey, activateWorkspacePane, sidebarOpen, sidebarSelectionMode, sidebarSelectionBusy, settingsOpen, usageStatsOpen, threadContextMenu, threadRenameTarget, threadDeleteTargets, dissolveTarget])
 
-  const selectableSidebarThreads = visibleSidebarThreads.filter((thread) => !thread.collaboration)
+  const selectableSidebarThreads = groupedSidebarThreads.flatMap((section) => section.threads).filter((thread) => !thread.collaboration)
   const selectedSidebarThreads = sidebarThreads.filter((thread) => !thread.collaboration && selectedSidebarThreadIds.has(thread.id))
   const completedThread = findCompletedThread()
 
@@ -7301,6 +7604,26 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     setThreadDeleteProgress(0)
   }
 
+  function handleSidebarSelectionKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (!visible || !sidebarSelectionMode || sidebarSelectionBusy || threadDeleteSaving
+      || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+      || (event.key !== 'Delete' && event.key !== 'Escape')
+      || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      || settingsOpen || usageStatsOpen || threadContextMenu || threadRenameTarget || threadDeleteTargets || dissolveTarget) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return
+    if ([...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')].some((element) => element.checkVisibility())) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      toggleSidebarSelectionMode()
+    } else if (event.key === 'Delete' && selectedSidebarThreads.length > 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      startBulkThreadDelete()
+    }
+  }
+
   const sidebarBackdropVisible = sidebarOpen || sidebarDragging
 
   const sharedComposerProps: MessageComposerProps = {
@@ -7312,7 +7635,8 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     portalThemeStyle: composerPortalThemeStyle,
     draftScope: composerDraftScope,
     onDraftChange: syncWorkspaceDraft,
-    composerHeightMemory: composerHeightMemory,
+    composerHeightStore,
+    activePane: !collaborationMode && visible && !settingsOpen && !usageStatsOpen,
     connection: activeRemote.handedOff ? 'disconnected' : activeRemote.connection,
     managedTask: Boolean(activeCollaboration),
     isRunning: activeRemote.isRunning,
@@ -7320,8 +7644,9 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     canInterrupt: activeRemote.activeEngine !== 'codex' || activeRemote.activeThread?.canInterrupt !== false,
     fileChangeSummary: runningFileChangeSummary,
     fileChangeSummaryKey: activeRemote.runningTurnId,
-    reserveFileChangeSummarySpace: openPaneIndexes.length > 1 && Boolean(hasRunningFileChangesInOpenPanes),
-    stableQueueHeight: openPaneIndexes.length > 1,
+    onOpenChangedFile: (path, diff, cwd) => paneActions[selectedPaneIndex].onOpenWorkspaceFile(path, cwd ?? activeRemote.activeThread?.cwd ?? undefined, diff),
+    reserveFileChangeSummarySpace: workspacePanes.length > 1 && Boolean(hasFileChangesInOpenPanes),
+    stableQueueHeight: workspacePanes.length > 1,
     composerEngine: activeRemote.activeEngine,
     showCodexPreferences: !isClaudeCodeThread,
     isInterrupting: activeRemote.isInterrupting,
@@ -7336,7 +7661,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     modelOptions: modelOptions,
     reasoningOptions: reasoningOptions,
     reasoningOptionsByModel: reasoningOptionsByModel,
-    authorizationOptions: isDeepSeekThread ? deepseekPermissionOptions.filter((option) => selectedDeepseekAgentPreset !== 'minimal' || option.value !== 'plan') : approvalPolicyOptions,
+    authorizationOptions: isAntigravityThread ? approvalPolicyOptions.filter((option) => option.value !== 'untrusted') : isDeepSeekThread ? deepseekPermissionOptions.filter((option) => selectedDeepseekAgentPreset !== 'minimal' || option.value !== 'plan') : approvalPolicyOptions,
     claudeModelOptions: claudeModelOptions,
     claudeEffortOptions: claudeEffortOptions,
     claudePermissionModeOptions: claudePermissionModeOptions,
@@ -7371,10 +7696,18 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
     createThreadTitle: newThreadEngine === 'claude-code' && claudeCodeAvailable === false ? ui('Claude Code 不可用') : uiFormat('新建{0}对话', ` ${engineLabel(newThreadEngine)}`),
   }
 
+  const hasCollaborationPanes = workspacePanes.some((pane) => pane.kind === 'collaboration')
+  const singleChatComposer = (
+    <div className="shared-chat-composer-content" hidden={collaborationMode} onPointerDown={() => activatePane(selectedPaneIndex)} onFocusCapture={() => activatePane(selectedPaneIndex)}>
+      {activeCollaboration && <div className="collaboration-reason" role="status"><button type="button" className="collaboration-text-button" onClick={() => onOpenCollaboration?.(activeCollaboration.id)}><UsersRound size={16} />{ui(activeCollaboration.kind === 'group' ? '返回协同群' : '返回协同任务')}</button> {ui(activeCollaboration.kind === 'group' ? '这是群成员会话，请回协同群发送消息。' : '成员会话由任务调度，请在协同工作区补充要求。')}</div>}
+      <MessageComposer {...sharedComposerProps} key={composerDraftScope} ref={composerHandle} />
+    </div>
+  )
+
   return (
     <div
       ref={remoteShell}
-      className={'remote-shell remote-shell--theme-' + themePreferences.theme + (!collaborationMode && isClaudeCodeThread ? ' remote-shell--claude-mode' : '') + (androidEndpointBridgeAvailable ? ' remote-shell--android' : '') + (sidebarCollapsed ? ' remote-shell--sidebar-collapsed' : '') + (workspaceCollapsed ? ' remote-shell--workspace-collapsed' : '') + (settingsOpen || usageStatsOpen ? ' remote-shell--global-panel' : '') + (workspaceResizing ? ' remote-shell--resizing' : '') + (sidebarDragging ? ' remote-shell--sidebar-dragging' : '') + (workspaceDragging ? ' remote-shell--workspace-dragging' : '')}
+      className={'remote-shell remote-shell--theme-' + themePreferences.theme + (!collaborationMode && isClaudeCodeThread ? ' remote-shell--claude-mode' : '') + (androidEndpointBridgeAvailable ? ' remote-shell--android' : '') + (sidebarCollapsed ? ' remote-shell--sidebar-collapsed' : '') + (workspaceCollapsed ? ' remote-shell--workspace-collapsed' : '') + (workspacePresentation === 'floating' ? ' remote-shell--workspace-floating' : '') + (settingsOpen || usageStatsOpen ? ' remote-shell--global-panel' : '') + (workspaceResizing ? ' remote-shell--resizing' : '') + (sidebarDragging ? ' remote-shell--sidebar-dragging' : '') + (workspaceDragging ? ' remote-shell--workspace-dragging' : '')}
       style={themeStyle}
       onTouchStartCapture={handleSidebarTouchStart}
       onTouchMoveCapture={handleSidebarTouchMove}
@@ -7385,13 +7718,13 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         <button
           className="icon-button workspace-panel-toggle"
           type="button"
-          aria-label={workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
-          title={workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
+          aria-label={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
+          title={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
           aria-expanded={!workspaceCollapsed}
           aria-controls="workspace-explorer-panel"
           onClick={workspaceCollapsed ? openWorkspacePanel : collapseWorkspacePanel}
         >
-          {workspaceCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+          {workspacePresentation === 'floating' ? <FolderOpen size={16} /> : workspaceCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
         </button>
       ) : null}
       {completionToast ? (
@@ -7404,7 +7737,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         </div>
       ) : null}
       {paneNotice ? <div className="pane-limit-notice" role="status">{uiMessage(paneNotice)}</div> : null}
-      <aside ref={sidebarPanel} className={'remote-sidebar' + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
+      <aside ref={sidebarPanel} className={'remote-sidebar' + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onKeyDown={handleSidebarSelectionKeyDown} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
         <div className="remote-sidebar__heading">
           <div className="remote-brand"><img className="remote-brand__logo" src="/devwisp-mark.png" alt="" /><span className="remote-brand__copy"><strong>Dev Wisp</strong><small>{ui("远程开发工作台")}</small></span></div>
           <button className="icon-button remote-sidebar__collapse" type="button" aria-label={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} onClick={() => { if (!sidebarCollapsed) { setSidebarSearch(''); setSidebarSelectionMode(false); setSelectedSidebarThreadIds(new Set()) } setSidebarCollapsed((collapsed) => !collapsed) }}>
@@ -7417,7 +7750,6 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
           <button className="remote-sidebar__mode" aria-current={collaborationMode ? 'page' : undefined} type="button" onClick={() => { setSettingsOpen(false); setUsageStatsOpen(false); setSidebarOpen(false); onOpenCollaboration() }}><UsersRound size={16} /><span>{ui('协同')}</span></button>
         </nav>}
         {onOpenCollaboration && !collaborationMode && activeCollaboration && <button className="sidebar-settings" type="button" onClick={() => onOpenCollaboration(activeCollaboration.id)}><UsersRound size={16} /><span>{ui(activeCollaboration.kind === 'group' ? '返回协同群' : '返回所属协同任务')}</span></button>}
-        {collaborationMode && <button className="sidebar-settings collaboration-new-task" type="button" onClick={() => { setSettingsOpen(false); setUsageStatsOpen(false); setSidebarOpen(false); void openGroupForThread() }} disabled={groupBusy}><Plus size={16} /><span>{ui('新建协同群')}</span></button>}
         {groupError && !threadContextMenu && <div className="collaboration-sidebar-error" role="alert">{groupError}</div>}
         <div className="sidebar-search">
           <Search size={15} aria-hidden="true" />
@@ -7426,18 +7758,18 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         </div>
         <div className="new-thread-control">
           <div className="sidebar-engine-filters" role="group" aria-label={ui("按聊天模式筛选")}>
-            {(['codex', 'claude-code', 'deepseek-harness'] as const).map((engine) => {
-              const engineLabel = engine === 'deepseek-harness' ? 'DeepSeek' : engine === 'claude-code' ? 'Claude' : 'Codex'
+            {(['codex', 'claude-code', 'deepseek-harness', 'antigravity'] as const).map((engine) => {
+              const engineLabel = engine === 'antigravity' ? 'Antigravity' : engine === 'deepseek-harness' ? 'DeepSeek' : engine === 'claude-code' ? 'Claude' : 'Codex'
               const active = sidebarEngineFilter === engine
               return <button className={`sidebar-engine-filter sidebar-engine-filter--${engine}`} type="button" key={engine} onClick={() => toggleSidebarEngineFilter(engine)} aria-label={active ? uiFormat("取消{0}筛选，显示全部聊天", engineLabel) : uiFormat("只显示{0}聊天", engineLabel)} aria-pressed={active} title={active ? uiFormat("取消{0}筛选，显示全部聊天", engineLabel) : uiFormat("只显示{0}聊天", engineLabel)}><EngineBrandIcon engine={engine} size={17} /></button>
             })}
           </div>
         </div>
         <div className="thread-list-heading">
-          <span>{normalizedSidebarSearch ? ui('搜索结果') : sidebarEngineFilter === 'codex' ? ui('Codex 对话') : sidebarEngineFilter === 'claude-code' ? ui('Claude 对话') : sidebarEngineFilter === 'deepseek-harness' ? ui('DeepSeek 对话') : ui('聊天记录')}</span>
+          <span>{normalizedSidebarSearch ? ui('搜索结果') : sidebarEngineFilter === 'codex' ? ui('Codex 对话') : sidebarEngineFilter === 'claude-code' ? ui('Claude 对话') : sidebarEngineFilter === 'deepseek-harness' ? ui('DeepSeek 对话') : sidebarEngineFilter === 'antigravity' ? ui('Antigravity 对话') : ui('聊天记录')}</span>
           <small className="thread-list-heading__shortcut" title={uiFormat("上一条：{0}；下一条：{1}", formatSidebarChatShortcut(sidebarChatShortcuts.previous), formatSidebarChatShortcut(sidebarChatShortcuts.next))}>{sidebarShortcutHint}</small>
           <div className="thread-list-heading__actions">
-            <button className="thread-list-heading__select" type="button" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy || (!sidebarSelectionMode && selectableSidebarThreads.length === 0)} aria-pressed={sidebarSelectionMode}>{sidebarSelectionMode ? ui('取消') : ui('选择')}</button>
+            <button className="thread-list-heading__select" type="button" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy || (!sidebarSelectionMode && selectableSidebarThreads.length === 0)} aria-pressed={sidebarSelectionMode} title={ui('Ctrl/⌘＋单击多选聊天；Delete 删除，Esc 取消')}>{sidebarSelectionMode ? ui('取消') : ui('选择')}</button>
           </div>
         </div>
         {sidebarSelectionMode ? <div className="sidebar-selection-bar">
@@ -7447,15 +7779,23 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         {collaboration?.listError && <div className="collaboration-error collaboration-list-error" role="alert"><span>{collaboration.listError}</span><button className="collaboration-text-button" type="button" onClick={() => void collaboration.onRefresh()}>{ui('重试')}</button></div>}
         <nav className="thread-list">
           {groupedSidebarThreads.map((section) => <Fragment key={section.label}>
-            <div className="thread-list__section">{ui(section.label)}</div>
+            {section.label === '群聊成员记录'
+              ? <button type="button" className="thread-list__section thread-list__section-toggle" aria-expanded={!section.collapsed}
+                  disabled={Boolean(normalizedSidebarSearch)}
+                  onClick={() => setMemberHistoryExpanded((expanded) => !expanded)}>
+                  {section.collapsed ? <ChevronRight size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                  <span>{ui(section.label)}</span><small>{section.count}</small>
+                </button>
+              : <div className="thread-list__section">{ui(section.label)}</div>}
             {section.threads.map((thread) => {
               const task = thread.collaboration
-              const paneIndex = task ? undefined : paneIndexForThread(thread.id)
-              const threadRemote = paneIndex === undefined ? null : remotes[paneIndex]
+              const groupPaneIndex = task ? collaborationPaneIds.indexOf(task.id) : -1
+              const paneIndex = task ? groupPaneIndex >= 0 ? groupPaneIndex : undefined : paneIndexForThread(thread.id)
+              const threadRemote = task || paneIndex === undefined ? null : remotes[paneIndex]
               const isReplying = task ? task.status === 'running' || task.status === 'waiting' : threadRemote
                 ? threadRemote.isRunning || threadRemote.runningTurnId !== null || threadRemote.messages.at(-1)?.streaming === true
                 : threadIsRunning(thread)
-              const isActive = !sidebarSelectionMode && (task ? collaborationMode && task.id === collaboration?.selectedId : !collaborationMode && paneIndex === selectedPaneIndex)
+              const isActive = !sidebarSelectionMode && (task ? collaborationMode && task.id === selectedCollaborationId : !collaborationMode && paneIndex === selectedPaneIndex)
               const isSelected = sidebarSelectionMode && selectedSidebarThreadIds.has(thread.id)
               const isPinned = pinnedThreadIds.has(thread.id)
               const hasScheduledMessage = scheduledThreadIds.has(thread.id)
@@ -7471,10 +7811,16 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
                       return
                     }
                     clearThreadLongPress()
-                    if (sidebarSelectionMode) toggleSidebarThreadSelection(thread.id)
+                    if (!task && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault()
+                      setSidebarSelectionMode(true)
+                      setThreadContextMenu(null)
+                      toggleSidebarThreadSelection(thread.id)
+                    } else if (sidebarSelectionMode) toggleSidebarThreadSelection(thread.id)
                     else void selectThread(thread)
                   }} onContextMenu={(event) => { event.preventDefault(); if (!sidebarSelectionMode) openThreadContextMenu(thread, event.clientX, event.clientY) }} onTouchStart={(event) => { if (!sidebarSelectionMode) handleThreadTouchStart(event, thread) }} onTouchMove={(event) => { if (!sidebarSelectionMode) handleThreadTouchMove(event) }} onTouchEnd={() => { if (!threadLongPress.current?.triggered) clearThreadLongPress() }} onTouchCancel={clearThreadLongPress} disabled={(!task && activeRemote.handedOff) || sidebarSelectionBusy || Boolean(task && sidebarSelectionMode)} aria-current={isActive ? 'page' : undefined} aria-pressed={sidebarSelectionMode ? isSelected : undefined} aria-description={isReplying ? ui('正在回复') : undefined}>
                     <span className="thread-row__breath" data-reply-breath-layer aria-hidden="true" />
+                    {task?.kind === 'group' && <span className="thread-row__icon" role="img" aria-label={ui('协同群聊')} title={ui('协同群聊')}><UsersRound size={15} aria-hidden="true" /></span>}
                     {!task && <span className="thread-row__icon" title={sidebarSelectionMode ? undefined : threadEngineLabel} role={sidebarSelectionMode ? undefined : 'img'} aria-label={sidebarSelectionMode ? undefined : threadEngineLabel}>{sidebarSelectionMode ? <span className={'thread-row__checkbox' + (isSelected ? ' thread-row__checkbox--checked' : '')} aria-hidden="true">{isSelected ? <Check size={13} /> : null}</span> : <EngineBrandIcon engine={threadEngine} size={15} />}</span>}
                     <span className="thread-row__copy"><span className="thread-row__title-line">{task && <CollaborationModelIcons members={task.members} />}<strong>{titleOf(thread)}</strong></span><span className="thread-row__meta">{isPinned ? <Pin className="thread-row__pin" size={12} aria-label={ui("已置顶")} /> : null}{hasScheduledMessage ? <CalendarClock className="thread-row__scheduled" size={12} aria-label={ui("有定时发送")} /> : null}{remote0.completedThreadIds.includes(thread.id) ? <span className="thread-row__completion-dot" role="status" aria-label={ui("回复已完成")} title={ui("回复已完成")} /> : null}<small>{timeOf(thread)}</small></span></span>
                     {paneIndex !== undefined ? <span className="thread-row__pane-dot" title={ui("已打开")} /> : null}
@@ -7497,7 +7843,7 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         </div>
         <footer className="remote-sidebar__footer">
           <div className="remote-sidebar__engine-statuses" role="group" aria-label={ui("引擎状态")}>
-            {[sidebarCodexStatus, sidebarClaudeStatus, sidebarDeepseekStatus].map((status) => (
+            {[sidebarCodexStatus, sidebarClaudeStatus, sidebarDeepseekStatus, sidebarAntigravityStatus].map((status) => (
               <span key={status.label} className="remote-sidebar__engine-status" role="img" aria-label={status.label} title={status.label}>
                 <i className={'status-dot status-dot--' + status.state} aria-hidden="true" />
                 <span className="remote-sidebar__engine-status-label">{status.label}</span>
@@ -7512,7 +7858,11 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
       {threadContextMenu ? (
         <div ref={threadContextMenuElement} className="thread-context-menu" style={{ left: threadContextMenu.x, top: threadContextMenu.y }} role="menu" tabIndex={-1} onPointerDown={(event) => event.stopPropagation()}>
           {threadContextMenu.thread.collaboration ? <>
-            <ShortcutContextMenuButton shortcut={1} onClick={() => startThreadRename(threadContextMenu.thread)}><Pencil size={14} />{ui('重命名')}</ShortcutContextMenuButton>
+            <ShortcutContextMenuButton shortcut={1} onClick={() => openConcurrentCollaboration(threadContextMenu.thread.collaboration!.id)}><MessagesSquare size={14} />{ui('并发打开')}</ShortcutContextMenuButton>
+            <ShortcutContextMenuButton shortcut={2} onClick={() => void toggleThreadPin(threadContextMenu.thread)}>{pinnedThreadIds.has(threadContextMenu.thread.id) ? <PinOff size={14} /> : <Pin size={14} />}{ui(pinnedThreadIds.has(threadContextMenu.thread.id) ? '取消置顶' : '置顶')}</ShortcutContextMenuButton>
+            <ShortcutContextMenuButton shortcut={3} disabled={threadContextAction !== null} onClick={() => void exportThread(threadContextMenu.thread)}><Download size={14} />{ui(threadContextAction?.type === 'export' ? '导出中…' : '导出')}</ShortcutContextMenuButton>
+            <ShortcutContextMenuButton shortcut={4} disabled={threadContextAction !== null} onClick={() => void quoteThread(threadContextMenu.thread)}><Quote size={14} />{ui(threadContextAction?.type === 'quote' ? '引用中…' : '引用')}</ShortcutContextMenuButton>
+            <ShortcutContextMenuButton shortcut={5} onClick={() => startThreadRename(threadContextMenu.thread)}><Pencil size={14} />{ui('重命名')}</ShortcutContextMenuButton>
             <ShortcutContextMenuButton shortcut="Del" className="thread-context-menu__danger" onClick={() => startDissolveGroup(threadContextMenu.thread)}><Trash2 size={14} />{ui('解散群聊')}</ShortcutContextMenuButton>
           </> : joinGroupMenu ? <>
             <button type="button" role="menuitem" onClick={() => setJoinGroupMenu(false)}><ChevronLeft size={14} />{ui('返回')}</button>
@@ -7525,11 +7875,15 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
           <ShortcutContextMenuButton shortcut={4} disabled={threadContextAction !== null} onClick={() => void quoteThread(threadContextMenu.thread)}>{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'quote' ? <LoaderCircle className="spin" size={14} /> : <Quote size={14} />}{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'quote' ? ui('引用中…') : ui('引用')}</ShortcutContextMenuButton>
           <ShortcutContextMenuButton shortcut={5} onClick={() => startThreadRename(threadContextMenu.thread)}><Pencil size={14} />{ui("重命名")}</ShortcutContextMenuButton>
           <ShortcutContextMenuButton shortcut="Del" className="thread-context-menu__danger" disabled={threadContextAction !== null} onClick={() => startThreadDelete(threadContextMenu.thread)}><Trash2 size={14} />{ui("删除聊天")}</ShortcutContextMenuButton>
-          {collaboration && <ShortcutContextMenuButton shortcut={6} onClick={() => setJoinGroupMenu(true)}><UsersRound size={14} />{ui('加入协同')}<ChevronRight size={13} /></ShortcutContextMenuButton>}
+          {collaboration && threadContextMenu.thread.engine !== 'antigravity' && <ShortcutContextMenuButton shortcut={6} onClick={() => setJoinGroupMenu(true)}><UsersRound size={14} />{ui('加入协同')}<ChevronRight size={13} /></ShortcutContextMenuButton>}
           </>}
           {groupError && <p className="collaboration-menu-error" role="alert">{groupError}</p>}
         </div>
       ) : null}
+
+      {groupCreateTarget && visible ? <GroupNameDialog busy={groupBusy} error={groupError}
+        onConfirm={(name) => openGroupForThread(groupCreateTarget.thread, undefined, name)}
+        onClose={closeGroupCreate} onChange={() => setGroupError('')} /> : null}
 
       {threadRenameTarget ? (
         <div className="thread-rename-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) closeThreadRename() }}>
@@ -7583,31 +7937,86 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         </div>
       ) : null}
 
-          {collaboration && <div className="remote-workspace collaboration-workspace" hidden={!collaborationMode || settingsOpen || usageStatsOpen} ref={collaborationContent}>
-            <CollaborationPage ref={collaborationHandle} token={token} onCreate={() => void openGroupForThread()} creating={groupBusy} visible={collaborationMode && !settingsOpen && !usageStatsOpen} selectedId={collaboration.selectedId}
-              onSelect={collaboration.onSelect} onRefresh={async () => { await collaboration.onRefresh(); await remote0.refreshThreads() }} onOpenChat={collaboration.onOpenChat}
-              onUnauthorized={onUnauthorized} onOpenSidebar={openSidebarPanel} onOpenWorkspace={openWorkspacePanel}
-              onDraftCwdChange={setCollaborationDraftCwd} onOpenTerminal={() => openCollaborationTerminal()}
-              renderComposer={(task, ref, refresh) => <CollaborationComposer key={task.id} task={task} token={token} visible={collaborationMode && !settingsOpen && !usageStatsOpen}
-                composerRef={ref} base={{ ...sharedComposerProps, authorizationOptions: approvalPolicyOptions }}
-                catalogs={{
-                  codex: remotes.find((remote) => remote.models.length > 0)?.models ?? [],
-                  'claude-code': claudeModelOptions.filter((option) => option.value !== 'default').map((option) => ({ model: option.value, displayName: option.label, inputModalities: ['text', 'image'] })),
-                  'deepseek-harness': [...new Set([deepseekDefaultModel, 'deepseek-v4-flash', 'deepseek-v4-pro'])].filter(Boolean).map((model) => ({ model, displayName: model, inputModalities: ['text', 'image'], defaultReasoningEffort: 'default', supportedReasoningEfforts: (deepseekReasoningEffortsByModel[model] ?? ['default', 'high', 'max']).map((reasoningEffort) => ({ reasoningEffort })) })),
-                }} permissions={deepseekPermissionOptions} onRefresh={refresh} onCreate={() => void openGroupForThread()} onUnauthorized={onUnauthorized}
-                render={(overrides, handle) => <MessageComposer {...sharedComposerProps} {...overrides} ref={handle} />} />}
-            />
-            {collaborationTerminal && <TerminalRecoveryBoundary key={`${collaborationTerminal.scope}:${collaborationTerminal.cwd}`} onClose={() => setCollaborationTerminal((previous) => previous && { ...previous, visible: false })} hidden={!collaborationMode || settingsOpen || usageStatsOpen || !collaborationTerminal.visible || collaborationTerminal.scope !== collaborationTerminalScope}>
-              <Suspense fallback={<div className="collaboration-loading"><LoaderCircle className="spin" size={20} /></div>}>
-                <TerminalDialog token={token} engine={collaborationTerminal.engine} cwd={collaborationTerminal.cwd}
-                  visible={collaborationMode && !settingsOpen && !usageStatsOpen && collaborationTerminal.visible && collaborationTerminal.scope === collaborationTerminalScope}
-                  directoryRequest={collaborationTerminal.directory} onDirectoryRequestConsumed={(id) => setCollaborationTerminal((previous) => previous?.directory?.id === id ? { ...previous, directory: null } : previous)}
-                  runRequest={collaborationTerminal.run} onRunRequestConsumed={(id) => setCollaborationTerminal((previous) => previous?.run?.id === id ? { ...previous, run: null } : previous)}
-                  onClose={() => setCollaborationTerminal((previous) => previous && { ...previous, visible: false })}
-                  onInsertText={(text) => collaborationHandle.current?.appendText(text)} />
-              </Suspense>
-            </TerminalRecoveryBoundary>}
-          </div>}
+      <section className={'remote-workspace' + (hasCollaborationPanes ? ' remote-workspace--mixed' : '')} hidden={settingsOpen || usageStatsOpen}>
+        <div className="remote-pane-grid" ref={paneGrid} style={{ '--pane-count': workspacePanes.length } as CSSProperties}>
+          {workspacePanes.map((pane) => {
+            if (pane.kind === 'collaboration') {
+              const groupId = pane.id
+              return collaboration && (
+                <div className="remote-pane-slot" key={workspacePaneKey(pane)} data-collaboration-id={groupId ?? ''}
+                  onPointerDown={() => { if (workspacePaneKey(pane) !== activeWorkspacePaneKey) activateWorkspacePane(pane) }}
+                  onFocusCapture={() => { if (workspacePaneKey(pane) !== activeWorkspacePaneKey) activateWorkspacePane(pane) }}>
+                  <CollaborationPage ref={collaborationMode && groupId === selectedCollaborationId ? collaborationHandle : undefined} token={token} onCreate={() => void openGroupForThread()} creating={groupBusy} visible={visible && !settingsOpen && !usageStatsOpen} selectedId={groupId} activePane={collaborationMode && groupId === selectedCollaborationId} showPaneFrame={workspacePanes.length > 1}
+                    onClosePane={workspacePanes.length > 1 ? () => removeWorkspacePane(pane) : undefined}
+                    onSelect={collaboration.onSelect} onRefresh={async () => { await collaboration.onRefresh(); await remote0.refreshThreads() }} onOpenChat={collaboration.onOpenChat}
+                    onUnauthorized={onUnauthorized} onOpenSidebar={openSidebarPanel} onOpenWorkspace={openWorkspacePanel}
+                    onDraftCwdChange={setCollaborationDraftCwd} onOpenTerminal={() => openCollaborationTerminal(undefined, undefined, groupId)}
+                    renderMessage={(task, entry, ref, send) => <GroupChatMessage key={`${task.id}:${entry.id}`} task={task} entry={entry} token={token} translation={translationPreferences} translationRevision={translationRevision} composerRef={ref} send={send} onOpenFile={(path, cwd, diff) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, diff }) }} onOpenImage={(path, cwd) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, kind: 'image' }) }} />}
+                    renderMemberDetails={(task) => <>
+                      <GroupActivityPanel task={task} onOpenFile={(path, cwd, diff) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, diff }) }} onOpenImage={(path, cwd) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, kind: 'image' }) }} />
+                      <GroupMemberDetails task={task} token={token} visible={visible && !settingsOpen && !usageStatsOpen} onOpenFile={(path, cwd, diff) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, diff }) }} onOpenImage={(path, cwd) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd, contextCwd: task.cwd, kind: 'image' }) }} />
+                    </>}
+                    renderComposer={(task, ref, refresh, onErrorChange, sendRef) => createPortal(<div className="shared-chat-composer-content" hidden={!collaborationMode || groupId !== selectedCollaborationId}>
+                      <CollaborationComposer key={task.id} task={task} token={token} visible={visible && !settingsOpen && !usageStatsOpen} activePane={collaborationMode && groupId === selectedCollaborationId}
+                      composerRef={ref} sendRef={sendRef} onDraftChange={syncGroupWorkspaceDraft} base={{ ...sharedComposerProps, authorizationOptions: approvalPolicyOptions }} onFileChangeSummaryChange={reportGroupFileChangeSummary}
+                      catalogs={{
+                        codex: remotes.find((remote) => remote.models.length > 0)?.models ?? [],
+                        'claude-code': claudeModelOptions.filter((option) => option.value !== 'default').map((option) => ({ model: option.value, displayName: option.label, inputModalities: ['text', 'image'] })),
+                        'deepseek-harness': deepseekModelCatalog,
+                      }} permissions={deepseekPermissionOptions} onRefresh={refresh} onCreate={() => void openGroupForThread()} onUnauthorized={onUnauthorized} onErrorChange={onErrorChange}
+                      render={(overrides, handle) => <MessageComposer {...sharedComposerProps} {...overrides} ref={handle}
+                        onOpenChangedFile={(path, diff, cwd) => { activateWorkspacePane(pane); workspacePreviewSequence.current += 1; setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, path, cwd: cwd ?? task.cwd, contextCwd: task.cwd, diff }) }} />} />
+                    </div>, sharedComposerHost, task.id)}
+                  />
+                </div>
+              )
+            }
+            const paneIndex = pane.index
+            return (
+              <div className="remote-pane-slot" data-pane-index={paneIndex} key={workspacePaneKey(pane)}>
+                <RemoteChatPane
+                  {...paneActions[paneIndex]}
+                  paneIndex={paneIndex}
+                  token={token}
+                  translation={translationPreferences}
+                  translationRevision={translationRevision}
+                  remote={remotes[paneIndex]}
+                  managedTask={collaborationThreadIds.has(remotes[paneIndex].activeThread?.id ?? '')}
+                  active={!collaborationMode && paneIndex === selectedPaneIndex}
+                  showActiveFrame={workspacePanes.length > 1}
+                  showPaneClose={workspacePanes.length > 1}
+                  claudeCodeAvailable={claudeCodeAvailable}
+                  claudeModelOptions={claudeModelOptions}
+                  onOpenSidebar={openSidebarPanel}
+                  onOpenWorkspace={openWorkspacePanel}
+                  directoryRequest={workspaceTerminalRequest?.paneIndex === paneIndex ? workspaceTerminalRequest : null}
+                  composerHandle={composerHandle}
+                  copyFeedback={copyFeedback}
+                  onCopy={copyMessage}
+                />
+              </div>
+            )
+          })}
+        </div>
+        <div className="shared-chat-composer" ref={attachSharedComposer} />
+        {openPaneIndexes.length > 0 && createPortal(singleChatComposer, sharedComposerHost)}
+        {collaborationTerminal && <TerminalRecoveryBoundary key={`${collaborationTerminal.scope}:${collaborationTerminal.cwd}`} onClose={() => setCollaborationTerminal((previous) => previous && { ...previous, visible: false })} hidden={!collaborationMode || settingsOpen || usageStatsOpen || !collaborationTerminal.visible || collaborationTerminal.scope !== collaborationTerminalScope}>
+          <Suspense fallback={<div className="collaboration-loading"><LoaderCircle className="spin" size={20} /></div>}>
+            <TerminalDialog token={token} engine={collaborationTerminal.engine} cwd={collaborationTerminal.cwd}
+              visible={collaborationMode && !settingsOpen && !usageStatsOpen && collaborationTerminal.visible && collaborationTerminal.scope === collaborationTerminalScope}
+              directoryRequest={collaborationTerminal.directory} onDirectoryRequestConsumed={(id) => setCollaborationTerminal((previous) => previous?.directory?.id === id ? { ...previous, directory: null } : previous)}
+              runRequest={collaborationTerminal.run} onRunRequestConsumed={(id) => setCollaborationTerminal((previous) => previous?.run?.id === id ? { ...previous, run: null } : previous)}
+              onClose={() => setCollaborationTerminal((previous) => previous && { ...previous, visible: false })}
+              onInsertText={(text) => collaborationHandle.current?.appendText(text)} />
+          </Suspense>
+        </TerminalRecoveryBoundary>}
+      </section>
+
+      <GlobalRequests token={token} tasks={collaborationTasks} threads={requestThreads} visible={visible} remote={remote0}
+        onOpenThread={(thread) => {
+          setSettingsOpen(false); setUsageStatsOpen(false); setWorkspaceOpen(false)
+          void selectThread(thread, { refreshHistory: true }, false)
+        }} />
 
       {settingsOpen ? (
         <ThemeSettingsPanel token={token} preferences={themePreferences} onChange={setThemePreferences} onClose={closeSettingsPanel} onUnpair={onUnpair} chatShortcuts={sidebarChatShortcuts} onChatShortcutsChange={setSidebarChatShortcuts} cpaUsageSettings={cpaUsageSettings} onCPAUsageSettingsChange={updateCPAUsageSettings} translation={translationPreferences} onTranslationChange={updateTranslationPreferences} onTranslationConfigSaved={() => setTranslationRevision((value) => value + 1)} />
@@ -7615,36 +8024,6 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
         <UsageStatsPanel settings={cpaUsageSettings} token={token} onSourceChange={(source) => updateCPAUsageSettings({ ...cpaUsageSettings, source })} onOpenSettings={openSettingsPanel} onClose={closeUsageStatsPanel} />
       ) : (
         <>
-          <section className="remote-workspace" hidden={collaborationMode}>
-            <div className="remote-pane-grid" ref={paneGrid} style={{ '--pane-count': openPaneIndexes.length } as CSSProperties}>
-              {openPaneIndexes.map((paneIndex) => (
-                <div className="remote-pane-slot" data-pane-index={paneIndex} key={`${paneIndex}-thread`}>
-                  <RemoteChatPane
-                    {...paneActions[paneIndex]}
-                    paneIndex={paneIndex}
-                    token={token}
-                    translation={translationPreferences}
-                    translationRevision={translationRevision}
-                    remote={remotes[paneIndex]}
-                    managedTask={collaborationThreadIds.has(remotes[paneIndex].activeThread?.id ?? '')}
-                    active={!collaborationMode && paneIndex === selectedPaneIndex}
-                    showActiveFrame={openPaneIndexes.length > 1}
-                    showPaneClose={openPaneIndexes.length > 1}
-                    claudeCodeAvailable={claudeCodeAvailable}
-                    claudeModelOptions={claudeModelOptions}
-                    onOpenSidebar={openSidebarPanel}
-                    onOpenWorkspace={openWorkspacePanel}
-                    directoryRequest={workspaceTerminalRequest?.paneIndex === paneIndex ? workspaceTerminalRequest : null}
-                    composerHandle={composerHandle}
-                    copyFeedback={copyFeedback}
-                    onCopy={copyMessage}
-                  />
-                </div>
-              ))}
-            </div>
-            {activeCollaboration && <div className="collaboration-reason" role="status"><button type="button" className="collaboration-text-button" onClick={() => onOpenCollaboration?.(activeCollaboration.id)}><UsersRound size={16} />{ui(activeCollaboration.kind === 'group' ? '返回协同群' : '返回协同任务')}</button> {ui(activeCollaboration.kind === 'group' ? '这是群成员会话，请回协同群发送消息。' : '成员会话由任务调度，请在协同工作区补充要求。')}</div>}
-            <MessageComposer {...sharedComposerProps} key={composerDraftScope} ref={composerHandle} />
-          </section>
           <div
             className="workspace-resize-handle"
             role="separator"
@@ -7684,14 +8063,28 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
           />
           <WorkspaceExplorer
             token={token}
+            presentation={workspacePresentation}
+            onPresentationChange={setWorkspacePresentation}
+            collapsed={workspaceCollapsed}
+            onCloseDesktop={collapseWorkspacePanel}
             eyebrow="当前窗口"
             theme={themePreferences.theme}
             themePreferences={themePreferences}
             engine={collaborationMode ? Object.values(selectedCollaboration?.members ?? {})[0]?.engine ?? 'claude-code' : activeRemote.activeEngine}
             cwd={activeWorkspaceCwd}
             threadId={collaborationMode ? undefined : activeRemote.activeThread?.id}
-            canBindThreadWorkspace={!collaborationMode && activeRemote.connection === 'connected' && !activeRemote.loadingHistory && !activeRemote.handedOff && Boolean(activeRemote.activeThread?.id)}
+            conversationKey={collaborationMode ? `collaboration:${selectedCollaborationId}` : activeRemote.activeThread?.id}
+            canBindThreadWorkspace={collaborationMode ? Boolean(selectedCollaborationId) : activeRemote.connection === 'connected' && !activeRemote.loadingHistory && !activeRemote.handedOff && Boolean(activeRemote.activeThread?.id)}
+            bindDirectoryDisabledReason={collaborationMode && (selectedCollaboration?.status === 'running' || selectedCollaboration?.status === 'waiting') ? '群聊运行中，请暂停并确认成员停止后再切换目录' : undefined}
             onBindDirectory={async (cwd) => {
+              if (collaborationMode) {
+                const groupId = selectedCollaborationId
+                if (!groupId || !collaboration) return false
+                await devwispClient.bindCollaborationWorkspace(token, groupId, cwd)
+                await collaboration.onRefresh()
+                showPaneNotice('当前群聊已绑定；后续回合使用此目录')
+                return true
+              }
               const threadId = activeRemote.activeThread?.id
               if (!threadId) return false
               await activeRemote.bindThreadWorkspace(threadId, cwd)
@@ -7699,9 +8092,9 @@ export function DevWispPage({ token, visible = true, collaborationTasks = [], co
               return true
             }}
             previewRequest={workspacePreviewRequest}
-            previewContainerRef={collaborationMode ? collaborationContent : paneGrid}
+            previewContainerRef={paneGrid}
             onPreviewStateChange={handleWorkspacePreviewStateChange}
-            draft={collaborationMode ? '' : activeWorkspaceDraft}
+            draft={collaborationMode ? groupWorkspaceDrafts[selectedCollaborationId ?? ''] ?? readComposerDraft(`thread:collaboration:${selectedCollaborationId}`) : activeWorkspaceDraft}
             onInsertPath={(path, focus) => {
               insertWorkspacePath(path, focus)
             }}
@@ -7838,6 +8231,8 @@ function ThemeSettingsPanel({ token, preferences, onChange, onClose, onUnpair, c
       { label: '立即发送或插队', description: '排队消息编辑时请先结束编辑；Ctrl+Enter 在 Codex 模式立即发送或插队，Claude Code 模式提交到当前会话并在当前回复结束后处理。', keys: ['Ctrl+Enter'] },
       { label: '展开或收起排队消息', description: '有排队消息且输入框为空时使用。', keys: ['Ctrl+↑', 'Ctrl+↓'] },
       { label: '切换并发窗口', description: '打开多个并发窗口时，在窗口之间切换。', keys: ['Ctrl+←', 'Ctrl+→'] },
+      { label: '多选聊天', description: '按住 Ctrl/⌘ 单击左侧聊天标题进行多选，再次单击可取消选中。', keys: ['Ctrl/⌘+单击'] },
+      { label: '删除选中聊天', description: '焦点位于左侧栏且已选中聊天时打开删除确认；Esc 退出多选。', keys: ['Delete', 'Esc'] },
       { label: '提交自定义回答', description: '在需要 AI 回答的文本框中提交；Shift+Enter 换行。', keys: ['Enter', 'Shift+Enter'] },
       { label: '关闭或中断当前操作', description: '关闭菜单或浮层、取消编辑；审批弹窗中会拒绝请求，回复进行中时会暂停回复。', keys: ['Esc'] },
     ] },
@@ -7871,9 +8266,10 @@ function ThemeSettingsPanel({ token, preferences, onChange, onClose, onUnpair, c
       { id: 'codex-config', label: 'Codex API', icon: <EngineBrandIcon engine="codex" size={17} /> },
       { id: 'claude-config', label: 'Claude Code API', icon: <EngineBrandIcon engine="claude-code" size={17} /> },
       { id: 'deepseek-config', label: 'DeepSeek API', icon: <EngineBrandIcon engine="deepseek-harness" size={17} /> },
+      { id: 'antigravity-config', label: 'Antigravity', icon: <EngineBrandIcon engine="antigravity" size={17} /> },
       { id: 'cpa-manager', label: ui('token使用量查询'), icon: <Link2 size={17} /> },
       { id: 'ssh-mcp', label: ui('SSH MCP 服务器'), icon: <Server size={17} /> },
-      { id: 'mcp-approvals', label: ui('MCP 自动批准'), icon: <ShieldCheck size={17} /> },
+      { id: 'mcp-approvals', label: ui('自动批准'), icon: <ShieldCheck size={17} /> },
     ] },
     { label: ui('其他'), items: [
       { id: 'system-notifications', label: ui('系统通知'), icon: <Bell size={17} /> },
@@ -8096,6 +8492,9 @@ function ThemeSettingsPanel({ token, preferences, onChange, onClose, onUnpair, c
         <div id="settings-section-codex-config" className="theme-settings-panel__section" hidden={activeSection !== 'codex-config'}>
           {activeSection === 'codex-config' ? <NativeEngineConfigCard token={token} engine="codex" onDirtyChange={setNativeConfigDirty} /> : null}
         </div>
+        <div id="settings-section-antigravity-config" className="theme-settings-panel__section" hidden={activeSection !== 'antigravity-config'}>
+          {activeSection === 'antigravity-config' ? <AntigravitySettings token={token} /> : null}
+        </div>
         <div id="settings-section-deepseek-config" className="theme-settings-panel__section" hidden={activeSection !== 'deepseek-config'}>
           {activeSection === 'deepseek-config' ? <DeepSeekSettings token={token} onDirtyChange={setNativeConfigDirty} /> : null}
         </div>
@@ -8103,6 +8502,7 @@ function ThemeSettingsPanel({ token, preferences, onChange, onClose, onUnpair, c
           {activeSection === 'claude-config' ? <NativeEngineConfigCard token={token} engine="claude" onDirtyChange={setNativeConfigDirty} /> : null}
         </div>
         <div id="settings-section-mcp-approvals" className="theme-settings-panel__section" hidden={activeSection !== 'mcp-approvals'}>
+          <ApprovalTypeSettingsCard />
           <MCPApprovalsCard token={token} />
         </div>
         <div id="settings-section-ssh-mcp" className="theme-settings-panel__section" hidden={activeSection !== 'ssh-mcp'}>
@@ -8330,7 +8730,7 @@ function ThemeSettingsPanel({ token, preferences, onChange, onClose, onUnpair, c
                   {group.shortcuts.map((shortcut) => (
                     <div className="theme-control-row sidebar-chat-shortcut-reference__row" key={shortcut.label}>
                       <span><strong>{ui(shortcut.label)}</strong><small>{ui(shortcut.description)}</small></span>
-                      <span className="sidebar-chat-shortcut-reference__keys">{shortcut.keys.map((key) => <kbd className="sidebar-chat-shortcut-key" key={key}>{key}</kbd>)}</span>
+                      <span className="sidebar-chat-shortcut-reference__keys">{shortcut.keys.map((key) => <kbd className="sidebar-chat-shortcut-key" key={key}>{ui(key)}</kbd>)}</span>
                     </div>
                   ))}
                 </section>
@@ -8476,7 +8876,7 @@ function renderMessageText(value: string, keyPrefix: string, preferWebUrlLabel: 
   return elements
 }
 
-const MessageContent = memo(function MessageContent({ text, hideStandaloneSeparators = false, preferWebUrlLabel = false }: { text: string; hideStandaloneSeparators?: boolean; preferWebUrlLabel?: boolean }) {
+export const MessageContent = memo(function MessageContent({ text, hideStandaloneSeparators = false, preferWebUrlLabel = false }: { text: string; hideStandaloneSeparators?: boolean; preferWebUrlLabel?: boolean }) {
   const claudeFormatting = useContext(ClaudeFormattingContext)
   const tableCopyEnabled = useContext(AssistantMessageContext)
   const codePattern = /```([^\n]*)\n([\s\S]*?)```/g
@@ -8585,254 +8985,6 @@ const CodeBlock = memo(function CodeBlock({ value, language }: { value: string; 
   )
 })
 
-interface NumberedDiffLine {
-  line: string
-  kind: 'added' | 'deleted' | 'hunk' | 'context'
-  oldLine: number | null
-  newLine: number | null
-}
-
-function numberDiffLines(diff: string): NumberedDiffLine[] {
-  let oldLine: number | null = null
-  let newLine: number | null = null
-  let oldRemaining = 0
-  let newRemaining = 0
-
-  return diff.split(/\r?\n/).map((line) => {
-    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
-    if (hunk) {
-      oldLine = Number(hunk[1])
-      oldRemaining = hunk[2] === undefined ? 1 : Number(hunk[2])
-      newLine = Number(hunk[3])
-      newRemaining = hunk[4] === undefined ? 1 : Number(hunk[4])
-      return { line, kind: 'hunk', oldLine: null, newLine: null }
-    }
-
-    if (line.startsWith('\\')) return { line, kind: 'context', oldLine: null, newLine: null }
-    if (oldRemaining > 0 || newRemaining > 0) {
-      if (line.startsWith(' ') && oldRemaining > 0 && newRemaining > 0) {
-        const numbered = { line, kind: 'context' as const, oldLine, newLine }
-        oldLine = (oldLine ?? 0) + 1
-        newLine = (newLine ?? 0) + 1
-        oldRemaining -= 1
-        newRemaining -= 1
-        return numbered
-      }
-      if (line.startsWith('-') && oldRemaining > 0) {
-        const numbered = { line, kind: 'deleted' as const, oldLine, newLine: null }
-        oldLine = (oldLine ?? 0) + 1
-        oldRemaining -= 1
-        return numbered
-      }
-      if (line.startsWith('+') && newRemaining > 0) {
-        const numbered = { line, kind: 'added' as const, oldLine: null, newLine }
-        newLine = (newLine ?? 0) + 1
-        newRemaining -= 1
-        return numbered
-      }
-    }
-    return { line, kind: 'context', oldLine: null, newLine: null }
-  })
-}
-
-interface FileChangeSummary {
-  files: CodexFileChange['changes'][number][]
-  additions: number
-  deletions: number
-}
-
-function summarizeFileChanges(changes: CodexFileChange[]): FileChangeSummary {
-  const files = [...changes.reduce((entries, change) => {
-    for (const item of change.changes) {
-      const previous = entries.get(item.path)
-      if (!previous) {
-        entries.set(item.path, { ...item })
-        continue
-      }
-      const diffs = [previous.diff, item.diff].filter((diff): diff is string => Boolean(diff))
-      entries.set(item.path, {
-        ...previous,
-        kind: item.kind ?? previous.kind,
-        diff: diffs.length > 0 ? diffs.join('\n\n') : undefined,
-        additions: previous.additions + item.additions,
-        deletions: previous.deletions + item.deletions,
-      })
-    }
-    return entries
-  }, new Map<string, CodexFileChange['changes'][number]>()).values()]
-  return {
-    files,
-    additions: files.reduce((total, item) => total + item.additions, 0),
-    deletions: files.reduce((total, item) => total + item.deletions, 0),
-  }
-}
-
-const FileChangeCard = memo(function FileChangeCard({ changes, onInsertPath, onOpenFile, readOnly = false }: { changes: CodexFileChange[]; onInsertPath: (path: string) => void; onOpenFile: (path: string, diff?: string) => void; readOnly?: boolean }) {
-  useUiLanguage()
-  const [expanded, setExpanded] = useState(false)
-  const [reviewing, setReviewing] = useState(false)
-  const { files, additions, deletions } = summarizeFileChanges(changes)
-  const hasLineStats = additions > 0 || deletions > 0
-  const inProgress = changes.some((change) => change.status === 'inProgress')
-  const showAll = expanded || reviewing
-  const visibleFiles = showAll ? files : files.slice(0, 1)
-  const hiddenCount = files.length - 1
-
-  function toggleFiles() {
-    if (showAll) {
-      setExpanded(false)
-      setReviewing(false)
-      return
-    }
-    setExpanded(true)
-  }
-
-  return (
-    <article className={`file-change-card${showAll ? ' file-change-card--expanded' : ''}${reviewing ? ' file-change-card--reviewing' : ''}${inProgress ? ' file-change-card--inProgress' : ''}`}>
-      <header className="file-change-card__heading">
-        <span className="file-change-card__icon"><FileText size={15} /></span>
-        <div className="file-change-card__summary">
-          <strong>{inProgress ? uiFormat("正在编辑 {0} 个文件", files.length) : uiFormat("本次已编辑 {0} 个文件", files.length)}</strong>
-          {hasLineStats ? <span className="file-change-card__stats"><i>+{additions}</i><em>-{deletions}</em></span> : null}
-        </div>
-        <button className={`file-change-card__review${reviewing ? ' file-change-card__review--active' : ''}`} type="button" aria-expanded={reviewing} onClick={() => setReviewing((current) => !current)}>
-          {reviewing ? ui('收起审核') : ui('审核')}
-        </button>
-      </header>
-      <div className="file-change-card__files">
-        {visibleFiles.map((item) => (
-          <div className="file-change-card__file" key={item.path}>
-            <div className="file-change-card__file-row">
-              {readOnly ? <span className="file-change-card__path-readonly" title={item.path}>{item.path}</span> : <><button className="file-change-card__path-mobile" type="button" onClick={() => onOpenFile(item.path, item.diff)} title={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button>
-              <button className="file-change-card__path-desktop" type="button" onClick={() => onOpenFile(item.path, item.diff)} title={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button></>}
-              {item.additions > 0 || item.deletions > 0 ? <span className="file-change-card__file-stats"><i>+{item.additions}</i><em>-{item.deletions}</em></span> : null}
-              {!readOnly ? <button className="file-change-card__insert" type="button" onClick={() => onInsertPath(item.path)} aria-label={uiFormat("插入 {0} 到对话", item.path)} title={ui("插入对话")}><MessagesSquare size={13} /><span>{ui("插入对话")}</span></button> : null}
-            </div>
-            {reviewing ? (
-              item.diff
-                ? <pre>{numberDiffLines(item.diff).map((diffLine, index) => {
-                  const lineClass = diffLine.kind === 'added'
-                    ? 'file-change-card__diff-line file-change-card__diff-line--added'
-                    : diffLine.kind === 'deleted'
-                      ? 'file-change-card__diff-line file-change-card__diff-line--deleted'
-                      : diffLine.kind === 'hunk'
-                        ? 'file-change-card__diff-line file-change-card__diff-line--hunk'
-                        : 'file-change-card__diff-line'
-                  return (
-                    <span className={lineClass} key={index}>
-                      <span className="file-change-card__line-number">{diffLine.oldLine ?? ''}</span>
-                      <span className="file-change-card__line-number">{diffLine.newLine ?? ''}</span>
-                      <span className="file-change-card__diff-code">{diffLine.line || ' '}</span>
-                    </span>
-                  )
-                })}</pre>
-                : <small>{item.kind === 'add' ? ui('新增文件') : item.kind === 'delete' ? ui('删除文件') : ui('文件已更新')}</small>
-            ) : null}
-          </div>
-        ))}
-      </div>
-      {hiddenCount > 0 ? (
-        <button className="file-change-card__more" type="button" aria-expanded={showAll} onClick={toggleFiles}>
-          {showAll ? ui('收起文件') : uiFormat("查看另外 {0} 个文件", hiddenCount)}
-          <ChevronDown size={14} />
-        </button>
-      ) : null}
-    </article>
-  )
-})
-
-const OperationLog = memo(function OperationLog({
-  operations,
-  fileChanges = [],
-  onOpenFile,
-  onOpenImage,
-  onToggleDetails,
-  title = '操作记录',
-}: {
-  operations: CodexOperation[]
-  fileChanges?: CodexFileChange[]
-  onOpenFile: (path: string, diff?: string) => void
-  onOpenImage: (path: string) => void
-  onToggleDetails?: () => void
-  title?: string
-}) {
-  useUiLanguage()
-  const [expanded, setExpanded] = useState(false)
-  const revealedTerminalOutput = useRef(false)
-  useEffect(() => {
-    if (!revealedTerminalOutput.current && operations.some((operation) => Boolean(operation.terminalOutput))) {
-      revealedTerminalOutput.current = true
-      setExpanded(true)
-    }
-  }, [operations])
-  if (operations.length === 0) return null
-  const runningCount = operations.filter((operation) => operation.status === 'running').length
-  const failedCount = operations.filter((operation) => operation.status === 'failed').length
-  const stoppedCount = operations.filter((operation) => operation.status === 'stopped').length
-  const completedCount = operations.filter((operation) => operation.status === 'completed').length
-  const statusText = runningCount > 0
-    ? `${runningCount} 项进行中`
-    : failedCount > 0 ? `${failedCount} 项失败`
-      : stoppedCount > 0 ? `${completedCount} 项完成 · ${stoppedCount} 项停止`
-        : `${completedCount} 项完成`
-
-  return (
-    <details className="operation-log" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary onClick={onToggleDetails}><ChevronDown size={13} /><span>{ui(title)}</span><small>{uiMessage(statusText)}</small></summary>
-      <ul>
-        {operations.map((operation) => {
-          const fileChange = fileChanges.find((change) => change.id === operation.id)
-          const linkedPaths = new Set([
-            ...(fileChange?.changes.map((change) => change.path) ?? []),
-            ...(operation.steps?.flatMap((step) => step.path ? [step.path] : []) ?? []),
-          ])
-          const additionalPaths = operation.paths?.filter((path) => !linkedPaths.has(path)) ?? []
-          return (
-          <li className={`operation-log__item operation-log__item--${operation.status}`} key={operation.id}>
-            <span className="operation-log__status" aria-label={operation.status === 'running' ? ui('进行中') : operation.status === 'failed' ? ui('失败') : operation.status === 'stopped' ? ui('已停止') : ui('已完成')}>
-              {operation.status === 'running' ? <LoaderCircle className="spin" size={12} /> : operation.status === 'completed' ? <Check size={12} /> : operation.status === 'failed' ? <AlertTriangle size={12} /> : <Square size={10} />}
-            </span>
-            <span className="operation-log__content">
-              <strong>{ui(operation.label)}</strong>
-              {operation.detail ? <code title={operation.detail}>{operation.detail}</code> : null}
-              {operation.terminalOutput ? <pre className="operation-log__terminal-output">{operation.terminalOutput}</pre> : null}
-              {operation.imagePath ? (
-                <span className="operation-log__actions">
-                  <button type="button" onClick={() => onOpenImage(operation.imagePath!)} title={operation.imagePath}><Eye size={12} />{ui("打开图片")}</button>
-                </span>
-              ) : null}
-              {fileChange?.changes.map((change) => (
-                <span className="operation-log__actions" key={`${operation.id}:${change.path}`}>
-                  <button type="button" onClick={() => onOpenFile(change.path, change.diff)} title={change.path}><WorkspaceFileTypeIcon path={change.path} size={13} />{ui("查看更改 ·")} {change.path.split(/[\\/]/).at(-1) || change.path}</button>
-                </span>
-              ))}
-              {additionalPaths.map((path) => (
-                <span className="operation-log__actions" key={`${operation.id}:path:${path}`}>
-                  <button type="button" onClick={() => onOpenFile(path)} title={path}><WorkspaceFileTypeIcon path={path} size={13} />{ui("打开文件 ·")} {path.split(/[\\/]/).at(-1) || path}</button>
-                </span>
-              ))}
-              {operation.steps?.length ? (
-                <span className="operation-log__steps">
-                  {operation.steps.map((step, index) => (
-                    <span className="operation-log__step" key={`${operation.id}-step-${index}`}>
-                      <i aria-hidden="true">└</i>
-                      {step.path
-                        ? <button className="operation-log__step-action" type="button" onClick={() => onOpenFile(step.path!)} title={step.path}><Eye size={11} />{ui(step.label)} · {step.detail ?? step.path}</button>
-                        : <><strong>{ui(step.label)}</strong>{step.detail ? <code title={step.detail}>{step.detail}</code> : null}</>}
-                    </span>
-                  ))}
-                </span>
-              ) : null}
-            </span>
-            <small>{operation.status === 'running' ? ui('进行中') : operation.status === 'failed' ? ui('失败') : operation.status === 'stopped' ? ui('已停止') : ui('完成')}</small>
-          </li>
-          )
-        })}
-      </ul>
-    </details>
-  )
-})
-
 function activityTimelineMatchesText(text: string, timeline: CodexActivityTimelineEntry[], messageId?: string) {
   const messageEntries = timeline.filter((entry): entry is Extract<CodexActivityTimelineEntry, { type: 'message' }> => entry.type === 'message' && entry.length > 0)
   if (messageEntries.length === 0) return true
@@ -8877,7 +9029,7 @@ const ActivityTimelineContent = memo(function ActivityTimelineContent({ text, ti
       {beforeChoiceText ? <MessageContent text={beforeChoiceText} hideStandaloneSeparators preferWebUrlLabel={preferWebUrlLabel} /> : null}
       {choiceCard}
       {afterChoiceText ? <MessageContent text={afterChoiceText} hideStandaloneSeparators preferWebUrlLabel={preferWebUrlLabel} /> : null}
-      <OperationLog operations={operations} fileChanges={fileChanges} onToggleDetails={onToggleDetails} onOpenFile={onOpenFile} onOpenImage={onOpenImage} />
+      <CollaborationOperationLog operations={operations} fileChanges={fileChanges} onToggleDetails={onToggleDetails} onOpenFile={onOpenFile} onOpenImage={onOpenImage} />
     </div>
   }
   // Keep one DOM layout throughout a live reply. Timeline lengths and text
@@ -8939,7 +9091,7 @@ const ActivityTimelineContent = memo(function ActivityTimelineContent({ text, ti
       {blocks.map((block) => block.type === 'message'
         ? <MessageContent key={block.key} text={block.text} hideStandaloneSeparators preferWebUrlLabel={preferWebUrlLabel} />
         : block.type === 'choice' ? <Fragment key={block.key}>{choiceCard}</Fragment>
-        : <OperationLog
+        : <CollaborationOperationLog
           key={block.key}
           operations={block.operations}
           fileChanges={fileChanges}
@@ -8950,54 +9102,6 @@ const ActivityTimelineContent = memo(function ActivityTimelineContent({ text, ti
         />)}
     </div>
   )
-})
-
-function operationActivityDetail(operation: CodexOperation, activity: CodexActivity | null) {
-  if (operation.kind === 'file' && operation.label === '查看文件' && operation.detail) {
-    const paths = operation.detail.match(/(?:[A-Za-z]:)?(?:\.{1,2}[\\/])?[\w@.-]+(?:[\\/][\w@.-]+)*\.[A-Za-z0-9_-]+/g)
-    const path = paths?.at(-1)
-    if (path) return path.split(/[\\/]/).at(-1)
-  }
-  return operation.kind === 'command' ? operation.detail : activity?.detail ?? operation.detail
-}
-
-const OperationActivityLine = memo(function OperationActivityLine({ className, operation, activity, iconSize }: {
-  className: string
-  operation: CodexOperation | null
-  activity: CodexActivity | null
-  iconSize: number
-}) {
-  useUiLanguage()
-  const isReadingFile = operation?.kind === 'file' && operation.label === '查看文件'
-  const label = isReadingFile
-    ? '正在读取'
-    : operation?.kind === 'command'
-      ? '正在运行'
-      : operation?.kind === 'search'
-        ? '正在搜索文件'
-        : activity?.label ?? '正在思考'
-  const detail = operation ? operationActivityDetail(operation, activity) : activity?.detail
-  const text = [ui(label), detail].filter(Boolean).join(' ')
-
-  return (
-    <span className={`operation-activity ${className}`} aria-live="polite">
-      {isReadingFile ? <BookOpen size={iconSize} /> : <LoaderCircle className="spin" size={iconSize} />}
-      <span className="operation-activity__text" title={text}>{text}</span>
-    </span>
-  )
-})
-
-const TurnElapsed = memo(function TurnElapsed({ startedAt }: { startedAt: number }) {
-  useUiLanguage()
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [startedAt])
-
-  return <time className="running-indicator__elapsed" aria-live="off">{ui("已用")} {formatTurnDuration(now - startedAt)}</time>
 })
 
 function MessageChoiceForm({ groups, replyGroups = groups, enabled, onUse, onSend }: { groups: MessageChoiceGroup[]; replyGroups?: MessageChoiceGroup[]; enabled: boolean; onUse: (reply: string, images?: CodexImageAttachment[]) => boolean; onSend: (reply: string, images?: CodexImageAttachment[]) => Promise<ChoiceReplyDelivery | false> }) {
@@ -9089,7 +9193,7 @@ function MessageChoiceForm({ groups, replyGroups = groups, enabled, onUse, onSen
 const assistantTranslationCache = new Map<string, string>()
 const assistantQuestionsTranslationCache = new Map<string, MessageChoiceGroup[]>()
 
-function AssistantTranslation({ token, text, preferences, revision, streaming, questions, choiceEnabled, onUseChoices, onSendChoices, children, renderCopyAction, onToggleDetails }: {
+function AssistantTranslation({ token, text, preferences, revision, streaming, questions, choiceEnabled, onUseChoices, onSendChoices, children, renderCopyAction, onToggleDetails, renderText }: {
   token: string
   text: string
   preferences: TranslationPreferences
@@ -9101,6 +9205,7 @@ function AssistantTranslation({ token, text, preferences, revision, streaming, q
   onSendChoices?: (reply: string, images?: CodexImageAttachment[]) => Promise<ChoiceReplyDelivery | false>
   children: ReactNode
   renderCopyAction: (text: string) => ReactNode
+  renderText?: (text: string) => ReactNode
   onToggleDetails?: () => void
 }) {
   useUiLanguage()
@@ -9214,7 +9319,7 @@ function AssistantTranslation({ token, text, preferences, revision, streaming, q
     {tooLong ? <small className="assistant-translation__status">{ui("回复超过 30000 字符，无法整条翻译。")}</small> : null}
     {eligible && translated ? <div className="assistant-translation__result">
       <div className="assistant-translation__heading"><strong>{ui("中文译文")}</strong><button type="button" onClick={() => { void copyTextToClipboard(translated).then((success) => { if (success) setCopied(true) }) }}>{copied ? ui('已复制') : ui('复制译文')}</button></div>
-      <MessageContent text={translated} hideStandaloneSeparators preferWebUrlLabel />
+      {renderText ? renderText(translated) : <MessageContent text={translated} hideStandaloneSeparators preferWebUrlLabel />}
     </div> : null}
     {eligible && !translated && !error ? <small className="assistant-translation__status"><LoaderCircle className="spin" size={14} aria-hidden="true" />{ui("回复已生成，正在翻译…")}</small> : null}
     {eligible && error ? <div className="assistant-translation__error"><span>{uiMessage(error)}</span><button type="button" onClick={() => setRetry((value) => value + 1)}>{ui("重试")}</button></div> : null}
@@ -9228,19 +9333,23 @@ function AssistantTranslation({ token, text, preferences, revision, streaming, q
   </div>
 }
 
-const MessageBubble = memo(function MessageBubble({ token, translation, translationRevision, message, originalTextOverride, assistantName, operations, fileChanges, activityTimeline, showOperations, choiceVisible, choiceEnabled, onUseChoices, onSendChoices, assistantModelOptions, copyFeedback, onCopy, onResend, resendingMessageId, canResend, onToggleDetails, onOpenFile, onOpenImage }: {
+export const MessageBubble = memo(function MessageBubble({ token, translation, translationRevision, message, originalTextOverride, assistantName, operations, fileChanges, activityTimeline, showOperations, choiceVisible, choiceEnabled, choiceGroupFilter, onUseChoices, onSendChoices, assistantModelOptions, copyFeedback, onCopy, onResend, resendingMessageId, canResend, onToggleDetails, onOpenFile, onOpenImage, assistantDisplayName, assistantEngineOverride, focusLongReply = false }: {
   token: string
   translation: TranslationPreferences
   translationRevision: number
   message: CodexMessage
   originalTextOverride?: string
   assistantName: string
+  assistantDisplayName?: string
+  assistantEngineOverride?: ChatEngine
+  focusLongReply?: boolean
   operations: CodexOperation[]
   fileChanges: CodexFileChange[]
   activityTimeline: CodexActivityTimelineEntry[]
   showOperations: boolean
   choiceVisible?: boolean
   choiceEnabled?: boolean
+  choiceGroupFilter?: (group: MessageChoiceGroup) => boolean
   onUseChoices?: (reply: string, images?: CodexImageAttachment[]) => boolean
   onSendChoices?: (reply: string, images?: CodexImageAttachment[]) => Promise<ChoiceReplyDelivery | false>
   assistantModelOptions: ComposerMenuOption[]
@@ -9264,14 +9373,18 @@ const MessageBubble = memo(function MessageBubble({ token, translation, translat
   </div> : null
   const sentAtLabel = formatMessageTimestamp(message.role === 'user' ? message.sentAt : undefined)
   const replyStartedAtLabel = formatMessageTimestamp(message.role === 'assistant' ? message.replyStartedAt : undefined)
-  const assistantEngine = assistantName === 'DeepSeek Harness' ? 'deepseek-harness' : assistantName === 'Claude Code' ? 'claude-code' : 'codex'
+  const assistantEngine = assistantEngineOverride ?? (assistantName === 'Antigravity' ? 'antigravity' : assistantName === 'DeepSeek Harness' ? 'deepseek-harness' : assistantName === 'Claude Code' ? 'claude-code' : 'codex')
   const revealedText = useStreamingTextReveal(message.text, Boolean(message.role === 'assistant' && message.streaming
     && !(translation.enabled && translation.showTranslated) && !message.questions?.length))
   const choiceText = message.streaming ? message.text.slice(0, message.completedTextLength ?? 0) : message.text
   const structuredQuestions = choiceVisible && message.questions?.length ? message.questions : null
-  const choiceContent = useMemo(() => choiceVisible && message.role === 'assistant'
-    ? structuredQuestions ? { groups: structuredQuestions, onlyChoices: false } : parseAssistantChoiceContent(choiceText)
-    : null, [choiceVisible, choiceText, message.role, structuredQuestions])
+  const choiceContent = useMemo(() => {
+    if (!choiceVisible || message.role !== 'assistant') return null
+    const content = structuredQuestions ? { groups: structuredQuestions, onlyChoices: false } : parseAssistantChoiceContent(choiceText)
+    if (!choiceGroupFilter) return content
+    const groups = content.groups.filter(choiceGroupFilter)
+    return { groups, onlyChoices: content.onlyChoices && groups.length === content.groups.length }
+  }, [choiceVisible, choiceText, message.role, structuredQuestions, choiceGroupFilter])
   const choiceGroups = choiceContent?.groups ?? []
   const choiceCard = choiceGroups.length > 0 && onUseChoices && onSendChoices
     ? <MessageChoiceForm key={JSON.stringify(choiceGroups)} groups={choiceGroups} enabled={Boolean(choiceEnabled)} onUse={onUseChoices} onSend={onSendChoices} />
@@ -9302,13 +9415,16 @@ const MessageBubble = memo(function MessageBubble({ token, translation, translat
   const preferWebUrlLabel = message.role === 'assistant'
   const beforeChoiceText = splitStructuredChoice ? message.text.slice(0, promptStart).trim() : ''
   const afterChoiceText = splitStructuredChoice ? message.text.slice(promptStart + (message.choicePromptText?.length ?? 0)).trim() : ''
+  const renderReplyText = (value: string) => focusLongReply
+    ? <GroupReplyContent text={value} render={(part) => <MessageContent text={part} hideStandaloneSeparators preferWebUrlLabel />} />
+    : <MessageContent text={value} hideStandaloneSeparators preferWebUrlLabel />
   const bodyContent = splitStructuredChoice ? <>
     {beforeChoiceText ? <MessageContent text={beforeChoiceText} hideStandaloneSeparators preferWebUrlLabel={preferWebUrlLabel} /> : null}
     {choiceCard}
     {afterChoiceText ? <MessageContent text={afterChoiceText} hideStandaloneSeparators preferWebUrlLabel={preferWebUrlLabel} /> : null}
   </> : message.role === 'assistant' && (activityTimeline.length > 0 || message.streaming || message.id.startsWith('streaming-assistant-'))
     ? <ActivityTimelineContent text={renderedText} timeline={activityTimeline} operations={showOperations ? operations : emptyOperations} fileChanges={fileChanges} onToggleDetails={onToggleDetails} onOpenFile={onOpenFile} onOpenImage={onOpenImage} preferWebUrlLabel={preferWebUrlLabel} streaming={message.streaming} messageId={message.id} choiceItemId={choiceInTimeline ? message.choiceItemId : undefined} choicePromptText={choiceInTimeline ? message.choicePromptText : undefined} choiceCard={choiceInTimeline ? choiceCard : undefined} />
-    : renderedText ? <MessageContent text={renderedText} hideStandaloneSeparators={message.role === 'assistant'} preferWebUrlLabel={preferWebUrlLabel} /> : null
+    : renderedText ? message.role === 'assistant' ? renderReplyText(renderedText) : <MessageContent text={renderedText} preferWebUrlLabel={false} /> : null
 
   return (
     <AssistantMessageContext.Provider value={message.role === 'assistant'}>
@@ -9317,7 +9433,7 @@ const MessageBubble = memo(function MessageBubble({ token, translation, translat
       <span className="chat-message__avatar">{message.role === 'user' ? ui('你') : 'C'}</span>
       <div className="chat-message__body">
         <div className="chat-message__meta">
-          {message.role === 'assistant' ? <strong className={`chat-message__assistant-name chat-message__assistant-name--${assistantEngine === 'claude-code' ? 'claude' : assistantEngine === 'deepseek-harness' ? 'deepseek' : 'codex'}`}><EngineBrandIcon engine={assistantEngine} size={14} />{assistantName}</strong> : null}
+          {message.role === 'assistant' ? <strong className={`chat-message__assistant-name chat-message__assistant-name--${assistantEngine === 'claude-code' ? 'claude' : assistantEngine === 'deepseek-harness' ? 'deepseek' : 'codex'}`}><EngineBrandIcon engine={assistantEngine} size={14} />{assistantDisplayName ?? assistantName}</strong> : null}
           {replyStartedAtLabel ? <time className="chat-message__timing" aria-live="off" dateTime={message.replyStartedAt} title={message.replyStartedAt ? new Date(message.replyStartedAt).toLocaleString(getUiLanguage()) : undefined}>{ui("开始")} {replyStartedAtLabel}</time> : null}
           {!message.streaming && message.replyDurationMs !== undefined ? <time className="chat-message__timing" aria-live="off">{ui("用时")} {formatTurnDuration(message.replyDurationMs)}</time> : null}
         </div>
@@ -9328,12 +9444,12 @@ const MessageBubble = memo(function MessageBubble({ token, translation, translat
         {message.role === 'user' && isCollaborationPrompt(message.text)
           ? <details className="chat-message__collaboration-context"><summary><UsersRound size={14} />{ui('协同上下文（点击展开）')}</summary>{bodyContent}</details>
           : message.role === 'assistant' && (translateAssistant || !message.streaming)
-          ? <AssistantTranslation token={token} text={translateAssistant ? completedAssistantText : message.text} preferences={translation} revision={translationRevision} streaming={Boolean(message.streaming)} questions={translateAssistant ? structuredQuestions ?? undefined : undefined} choiceEnabled={choiceEnabled} onUseChoices={onUseChoices} onSendChoices={onSendChoices} renderCopyAction={renderCopyAction} onToggleDetails={onToggleDetails}>{translateAssistant ? <MessageContent text={completedAssistantText} hideStandaloneSeparators preferWebUrlLabel /> : bodyContent}</AssistantTranslation>
+          ? <AssistantTranslation token={token} text={translateAssistant ? completedAssistantText : message.text} preferences={translation} revision={translationRevision} streaming={Boolean(message.streaming)} questions={translateAssistant ? structuredQuestions ?? undefined : undefined} choiceEnabled={choiceEnabled} onUseChoices={onUseChoices} onSendChoices={onSendChoices} renderCopyAction={renderCopyAction} onToggleDetails={onToggleDetails} renderText={renderReplyText}>{translateAssistant ? renderReplyText(completedAssistantText) : bodyContent}</AssistantTranslation>
           : bodyContent}
         {originalUserText ? <details className="chat-message__alternate-text"><summary>{showTranslatedUser ? ui('查看中文原文') : ui('查看英文发送内容')}</summary><MessageContent text={showTranslatedUser ? originalUserText : message.text} hideStandaloneSeparators={false} preferWebUrlLabel={false} /></details> : null}
         {message.harness ? <HarnessTurnDetails value={message.harness} streaming={message.streaming} onToggleDetails={onToggleDetails} /> : null}
         {message.replyError ? <div className="chat-message__reply-error" role="status"><AlertTriangle size={13} aria-hidden="true" /><span>{uiMessage(message.replyError)}</span></div> : null}
-        {showOperations && operations.length > 0 && !message.streaming && (translateAssistant || activityTimeline.length === 0) && (!message.id.startsWith('streaming-assistant-') || translateAssistant) ? <OperationLog operations={operations} fileChanges={fileChanges} onToggleDetails={onToggleDetails} onOpenFile={onOpenFile} onOpenImage={onOpenImage} /> : null}
+        {showOperations && operations.length > 0 && !message.streaming && (translateAssistant || activityTimeline.length === 0) && (!message.id.startsWith('streaming-assistant-') || translateAssistant) ? <CollaborationOperationLog operations={operations} fileChanges={fileChanges} onToggleDetails={onToggleDetails} onOpenFile={onOpenFile} onOpenImage={onOpenImage} /> : null}
         {!translateAssistant && !choiceInTimeline && !splitStructuredChoice ? choiceCard : null}
       </div>
       {showAssistantPreferences ? (

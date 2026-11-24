@@ -24,7 +24,7 @@ type TerminalModifier = 'ctrl' | 'alt'
 
 interface TerminalDialogProps {
   token: string
-  engine: 'codex' | 'claude-code' | 'deepseek-harness'
+  engine: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
   visible: boolean
   threadId?: string
   cwd?: string
@@ -32,6 +32,9 @@ interface TerminalDialogProps {
   onDirectoryRequestConsumed: (id: number) => void
   runRequest: { id: number; path: string } | null
   onRunRequestConsumed: (id: number) => void
+  commandRequest?: { id: number; command: string } | null
+  onCommandRequestConsumed?: (id: number) => void
+  showCloseButton?: boolean
   onClose: () => void
   onInsertText: (value: string) => void
 }
@@ -133,7 +136,7 @@ function terminalScreenText(terminal: Terminal): string {
   return lines.join('\r\n').slice(-500_000)
 }
 
-export const TerminalDialog = memo(function TerminalDialog({ token, engine, visible, threadId, cwd, directoryRequest, onDirectoryRequestConsumed, runRequest, onRunRequestConsumed, onClose, onInsertText }: TerminalDialogProps) {
+export const TerminalDialog = memo(function TerminalDialog({ token, engine, visible, threadId, cwd, directoryRequest, onDirectoryRequestConsumed, runRequest, onRunRequestConsumed, commandRequest, onCommandRequestConsumed, showCloseButton = false, onClose, onInsertText }: TerminalDialogProps) {
   useUiLanguage()
   const screen = useRef<HTMLDivElement>(null)
   const visibleRef = useRef(visible)
@@ -852,6 +855,15 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
     onRunRequestConsumed(runRequest.id)
   }, [onRunRequestConsumed, runRequest, shellName, status])
 
+  const handledCommandRequest = useRef<number | null>(null)
+  useEffect(() => {
+    if (status !== 'connected' || !shellName || !commandRequest || handledCommandRequest.current === commandRequest.id) return
+    handledCommandRequest.current = commandRequest.id
+    sendTerminalInput.current(`${commandRequest.command}\r`)
+    terminalActions.current.focus()
+    onCommandRequestConsumed?.(commandRequest.id)
+  }, [commandRequest, onCommandRequestConsumed, shellName, status])
+
   const statusLabel = ui({
     connecting: '正在启动',
     connected: '已连接',
@@ -866,7 +878,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
       backdropLabel={ui("关闭本机终端")}
       onClose={onClose}
       hidden={!visible}
-      showCloseButton={false}
+      showCloseButton={showCloseButton}
       className="terminal-dialog"
       onPanelPointerDown={(event) => {
         if (!(event.target as HTMLElement).closest('.terminal-context-menu')) setContextMenu(null)

@@ -355,7 +355,8 @@ class CodexHistoryStore:
             # running desktop process may temporarily hold an index lock.
             logger.warning("Could not remove deleted thread %s from %s", thread_id, path, exc_info=True)
 
-    def read_thread(self, thread_id: str, *, tail_turns: int | None = None, compact: bool = False) -> dict[str, Any] | None:
+    def read_thread(self, thread_id: str, *, tail_turns: int | None = None, compact: bool = False,
+                    include_activity: bool = False) -> dict[str, Any] | None:
         path = self._load_path_index().get(thread_id)
         if path is None:
             return None
@@ -370,7 +371,8 @@ class CodexHistoryStore:
         projected = None
         if tail_turns is not None or compact:
             with self._projection_lock:
-                projected = self._read_projected_tail(thread_id, path, index_entry, tail_turns, compact=compact)
+                projected = self._read_projected_tail(thread_id, path, index_entry, tail_turns, compact=compact,
+                                                     include_activity=include_activity)
         offset = projected.pop("_rolloutOffset") if projected is not None else 0
         if projected is not None and offset == source_stat.st_size:
             return {**projected, "historyRevision": source_revision}
@@ -469,7 +471,7 @@ class CodexHistoryStore:
                     normalised = _normalise_item(item)
                     normalised.setdefault("createdAt", timestamp)
                     if compact:
-                        if normalised.get("type") in {"reasoning", "plan"}:
+                        if not include_activity and normalised.get("type") in {"reasoning", "plan"}:
                             continue
                         normalised = browser_item(normalised)
                     item_id = normalised.get("id")
@@ -574,6 +576,7 @@ class CodexHistoryStore:
         limit: int | None,
         *,
         compact: bool = False,
+        include_activity: bool = False,
     ) -> dict[str, Any] | None:
         """Read a bounded history window from Codex's own rollout projection.
 
@@ -621,10 +624,10 @@ class CodexHistoryStore:
                 turn_ids = [row["turn_id"] for row in turn_rows]
                 items_by_turn: dict[str, list[dict[str, Any]]] = {turn_id: [] for turn_id in turn_ids}
                 if turn_ids:
-                    compact_filter = "AND lower(item_type) NOT IN ('reasoning', 'plan')" if compact else ""
+                    compact_filter = "AND lower(item_type) NOT IN ('reasoning', 'plan')" if compact and not include_activity else ""
                     payload_column = "" if compact else ", item_json"
                     item_rows = list(connection.execute(
-                        f"""SELECT rowid, turn_id, item_id, created_at_ms, updated_at_ordinal {payload_column}
+                        f"""SELECT rowid, turn_id, item_id, item_type, created_at_ms, updated_at_ordinal {payload_column}
                             FROM thread_items
                             WHERE thread_id = ? AND turn_id IN (
                                 SELECT turn_id FROM thread_turns WHERE thread_id = ?
@@ -637,7 +640,8 @@ class CodexHistoryStore:
                     # cache still avoids reading large JSON blobs entirely.
                     for start in range(0, len(item_rows), 400):
                         batch = item_rows[start:start + 400]
-                        missing = [row["rowid"] for row in batch if compact and (
+                        missing = [row["rowid"] for row in batch if compact
+                                   and str(row['item_type']).lower() not in {'reasoning', 'plan'} and (
                             thread_id, row["turn_id"], row["item_id"], row["updated_at_ordinal"]
                         ) not in self._browser_items]
                         payloads = dict(connection.execute(
@@ -645,6 +649,10 @@ class CodexHistoryStore:
                             missing,
                         )) if missing else {}
                         for row in batch:
+                            if compact and str(row['item_type']).lower() in {'reasoning', 'plan'}:
+                                items_by_turn[row['turn_id']].append({'id': row['item_id'],
+                                    'type': str(row['item_type']).lower(), 'createdAt': _iso_time(row['created_at_ms'])})
+                                continue
                             key = (thread_id, row["turn_id"], row["item_id"], row["updated_at_ordinal"])
                             cached = self._browser_items.get(key) if compact else None
                             if cached is not None:

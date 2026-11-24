@@ -16,6 +16,21 @@ from devwisp.browser_payload import browser_event, browser_item, browser_thread,
 
 
 class BrowserPayloadTests(unittest.TestCase):
+    def test_speed_subscription_only_forwards_new_deltas_from_selected_members(self):
+        event = {'type': 'notification', 'method': 'item/agentMessage/delta', 'params': {
+            'threadId': 'member', 'turnId': 'turn', 'itemId': 'reply', 'delta': 'live text', 'private': 'discard',
+        }}
+        projected = browser_event(event, thread_id='main', filter_thread=True, speed_thread_ids={'member'})
+        self.assertEqual(projected, {'type': 'notification', 'method': 'usage/speed/delta', 'params': {
+            'threadId': 'member', 'turnId': 'turn', 'itemId': 'reply', 'delta': 'live text', 'kind': 'body',
+        }})
+        self.assertIsNone(browser_event(event, thread_id='main', filter_thread=True, speed_thread_ids={'other'}))
+        self.assertEqual(browser_event(event, thread_id='member', filter_thread=True, speed_thread_ids={'member'})['method'],
+                         'item/agentMessage/delta', 'Selected chat must not receive a second copy')
+        for method in ('item/completed', 'item/started'):
+            snapshot = {**event, 'method': method}
+            self.assertIsNone(browser_event(snapshot, thread_id='main', filter_thread=True, speed_thread_ids={'member'}))
+
     def test_usage_updates_reach_global_dashboard_without_exporting_extra_fields(self):
         event = {'type': 'notification', 'method': 'usage/local/updated', 'params': {
             'threadId': 'owned-thread', 'engine': 'claude-code', 'revision': 12,
@@ -24,6 +39,33 @@ class BrowserPayloadTests(unittest.TestCase):
         projected = browser_event(event, thread_id='another-thread', filter_thread=True)
         self.assertEqual(projected['params'], {'threadId': 'owned-thread', 'engine': 'claude-code', 'revision': 12,
                                                'totals': {'turns': 1, 'totalTokens': 50}})
+
+    def test_native_reasoning_deltas_survive_selected_and_group_speed_projection(self):
+        for method, kind in [('reasoning/summaryTextDelta', 'summary'),
+                             ('item/reasoning/summaryTextDelta', 'summary'), ('item/reasoning/textDelta', 'reasoning')]:
+            event = {'type': 'notification', 'method': method, 'params': {
+                'threadId': 'member', 'turnId': 'turn', 'itemId': 'thought', 'delta': 'live thought',
+                'summaryIndex': 1, 'contentIndex': 0, 'private': 'discard',
+            }}
+            selected = browser_event(event, thread_id='member', filter_thread=True)
+            self.assertEqual(selected['params']['delta'], 'live thought')
+            self.assertEqual(selected['params']['summaryIndex'], 1)
+            self.assertNotIn('private', selected['params'])
+            group = browser_event(event, thread_id='group', filter_thread=True, speed_thread_ids={'member'})
+            self.assertEqual(group['method'], 'usage/speed/delta')
+            self.assertEqual(group['params'], {**selected['params'], 'kind': kind})
+            self.assertIsNone(browser_event(event, thread_id='other', filter_thread=True))
+
+    def test_background_phases_export_no_tool_or_historical_reasoning_text(self):
+        for kind, phase in [('reasoning', 'thinking'), ('commandExecution', 'tools'), ('mcpToolCall', 'tools')]:
+            event = {'type': 'notification', 'method': 'item/started', 'params': {
+                'threadId': 'member', 'turnId': 'turn', 'item': {
+                    'id': 'operation', 'type': kind, 'text': 'historical', 'summary': ['snapshot'], 'arguments': 'secret'},
+            }}
+            out = browser_event(event, thread_id='group', filter_thread=True, speed_thread_ids={'member'})
+            self.assertEqual(out, {'type': 'notification', 'method': 'usage/speed/phase', 'params': {
+                'threadId': 'member', 'turnId': 'turn', 'itemId': 'operation', 'phase': phase, 'status': 'started',
+            }})
 
     def test_async_questions_survive_history_and_live_projection(self) -> None:
         questions = [
@@ -118,6 +160,64 @@ class BrowserPayloadTests(unittest.TestCase):
 
 
 class BrowserEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_speed_subscriptions_follow_members_without_unfiltering_chat(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {'DEVWISP_AUTH_FILE': str(Path(directory) / 'auth.json')}):
+                app = create_app(Path(directory))
+            server = app.state.codex
+            server.connect = AsyncMock(return_value={'connected': True})
+            incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+
+            class Socket:
+                async def accept(self): pass
+                async def close(self, **kwargs): pass
+                async def send_json(self, event): await outgoing.put(event)
+                async def receive_json(self):
+                    event = await incoming.get()
+                    if event is None: raise WebSocketDisconnect()
+                    return event
+
+            endpoint = next(route.endpoint for route in app.routes if getattr(route, 'path', '') == '/api/v1/codex/ws')
+            await incoming.put({'type': 'codex.client.hello', 'protocol_version': 1, 'token': 'test', 'thread_id': 'selected'})
+            with patch.object(app.state.auth, 'accepts', return_value=True):
+                task = asyncio.create_task(endpoint(Socket()))
+                try:
+                    self.assertTrue((await asyncio.wait_for(outgoing.get(), 1))['outputSpeedSubscriptions'])
+                    await incoming.put({'type': 'usage.speed.subscribe', 'thread_ids': ['member']})
+                    await incoming.put({'type': 'ping', 'id': 'subscribed'})
+                    self.assertEqual((await outgoing.get())['id'], 'subscribed')
+                    delta = {'type': 'notification', 'method': 'item/agentMessage/delta', 'params': {
+                        'threadId': 'member', 'turnId': 'turn', 'itemId': 'reply', 'delta': 'still streaming',
+                    }}
+                    await server._emit(delta)
+                    self.assertEqual((await asyncio.wait_for(outgoing.get(), 1))['method'], 'usage/speed/delta')
+                    # Invalid subscriptions cannot erase the valid subscription.
+                    await incoming.put({'type': 'usage.speed.subscribe', 'thread_ids': ['bad'] * 257})
+                    await incoming.put({'type': 'thread.subscribe', 'thread_id': 'another'})
+                    await incoming.put({'type': 'ping', 'id': 'unchanged'})
+                    await outgoing.get()
+                    await server._emit(delta)
+                    self.assertEqual((await asyncio.wait_for(outgoing.get(), 1))['method'], 'usage/speed/delta')
+                    await incoming.put({'type': 'usage.speed.subscribe', 'thread_ids': []})
+                    await incoming.put({'type': 'ping', 'id': 'cleared'})
+                    await outgoing.get()
+                    await server._emit(delta)
+                    await server._emit({'type': 'notification', 'method': 'turn/completed', 'params': {
+                        'threadId': 'member', 'turnId': 'turn', 'turn': {'id': 'turn', 'status': 'completed'},
+                    }})
+                    self.assertEqual((await asyncio.wait_for(outgoing.get(), 1))['method'], 'turn/completed')
+                    self.assertTrue(outgoing.empty(), 'Unsubscribed text must not be exported')
+                    await incoming.put(None)
+                    await asyncio.wait_for(task, 1)
+                    self.assertEqual(0, len(server._subscribers))
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    app.state.shared_state.close()
+                    app.state.local_usage.close()
+                    await app.state.claude_code.close()
+                    await app.state.deepseek.close()
+
     async def test_selected_thread_history_notification_is_lightweight_and_deduplicated(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"DEVWISP_AUTH_FILE": str(Path(directory) / 'auth.json')}):

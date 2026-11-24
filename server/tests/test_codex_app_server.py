@@ -739,6 +739,24 @@ class CodexAppServerSandboxPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history, await app_server.read_thread("chat", compact=True))
         app_server._history.read_thread.assert_called_once_with("chat", tail_turns=None, compact=True)
         app_server.request.assert_not_awaited()
+        app_server._history.read_thread.reset_mock()
+        await app_server.read_thread("chat", tail_turns=1, compact=True, include_activity=True)
+        app_server._history.read_thread.assert_called_once_with("chat", tail_turns=1, compact=True, include_activity=True)
+        app_server.request.assert_not_awaited()
+
+    async def test_activity_snapshot_includes_live_tools_before_rollout_updates(self) -> None:
+        app_server = CodexAppServer("codex", Path.cwd())
+        app_server._active_turn_ids["worker"] = "live"
+        native = {"id": "worker", "turns": [{"id": "live", "status": "inProgress", "items": []}]}
+        app_server._history.read_thread = Mock(return_value=native)
+        app_server.request = AsyncMock(side_effect=AssertionError("No full native snapshot needed"))
+        await app_server._emit({"type": "notification", "method": "item/started", "params": {
+            "threadId": "worker", "turnId": "live", "item": {"id": "tool", "type": "commandExecution", "command": "pnpm test"}}})
+        activity = await app_server.read_thread("worker", tail_turns=1, compact=True, include_activity=True)
+        self.assertEqual(activity["turns"][0]["items"][0]["status"], "inProgress")
+        normal = await app_server.read_thread("worker", tail_turns=1, compact=True)
+        self.assertEqual(normal["turns"][0]["items"], [])
+        app_server.request.assert_not_awaited()
 
     async def test_status_only_read_uses_live_idle_status_over_stale_history(self) -> None:
         app_server = CodexAppServer("codex", Path.cwd())
@@ -929,6 +947,29 @@ class CodexAppServerSandboxPolicyTests(unittest.IsolatedAsyncioTestCase):
             [call.args[0] for call in app_server.request.await_args_list],
             ["thread/start", "turn/start"],
         )
+
+    async def test_preparing_a_fresh_turn_skips_resume_and_preserves_first_turn_workspace_rebinding(self) -> None:
+        app_server = CodexAppServer('codex', Path.cwd())
+        app_server.request = AsyncMock(side_effect=[
+            {'thread': {'id': 'fresh-thread', 'cwd': str(Path.cwd())}},
+            {'turn': {'id': 'first-turn'}},
+        ])
+        app_server.resume_thread = AsyncMock(side_effect=CodexRuntimeError('no rollout found'))
+        app_server._start_workspace_change_watch = AsyncMock()
+        await app_server.start_thread(cwd=Path.cwd())
+        rebound = Path.cwd() / 'different-workspace'
+        await app_server.prepare_thread_for_turn('fresh-thread', cwd=rebound)
+        await app_server.start_turn('fresh-thread', 'hello', cwd=rebound, sandbox_policy={'type': 'workspaceWrite'})
+        app_server.resume_thread.assert_not_awaited()
+        self.assertEqual(app_server.request.await_args.args[1]['cwd'], str(rebound))
+        self.assertEqual(app_server.request.await_args.args[1]['sandboxPolicy'], {'type': 'workspaceWrite'})
+        self.assertNotIn('fresh-thread', app_server._fresh_thread_cwds)
+
+    async def test_preparing_a_historical_turn_still_resumes_the_same_thread_and_workspace(self) -> None:
+        app_server = CodexAppServer('codex', Path.cwd())
+        app_server.resume_thread = AsyncMock()
+        await app_server.prepare_thread_for_turn('historical-thread', cwd=Path.cwd())
+        app_server.resume_thread.assert_awaited_once_with('historical-thread', cwd=Path.cwd())
 
     async def test_interrupt_prefers_the_server_active_turn_over_a_stale_client_turn(self) -> None:
         app_server = CodexAppServer("codex", Path.cwd())

@@ -1,0 +1,15 @@
+.collaboration-round-status { min-width: 0; max-width: var(--chat-content-max-width); margin: 12px 0; padding: 10px 0; color: inherit; font-size: max(12px, calc(12px + var(--mobile-font-offset))); line-height: 1.6; overflow-wrap: anywhere; }
+.collaboration-round-status__heading { display: flex; align-items: center; gap: 7px; }
+.collaboration-round-status__heading > svg { flex: 0 0 auto; }
+.collaboration-round-status p { margin: 5px 0; }
+.collaboration-round-status__progress { font-variant-numeric: tabular-nums; }
+.collaboration-round-status__tasks > summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 40px; max-width: 100%; list-style: none; cursor: pointer; }
+.collaboration-round-status__tasks > summary::-webkit-details-marker { display: none; }
+.collaboration-round-status__tasks > summary > svg { flex: 0 0 auto; }
+.collaboration-round-status__tasks[open] > summary > svg { transform: rotate(180deg); }
+.collaboration-round-status__tasks > ul { display: grid; gap: 8px; margin: 4px 0 8px; padding-left: 20px; }
+.collaboration-round-status__tasks li { min-width: 0; }
+.collaboration-round-status__tasks li > span { margin-inline-start: 10px; }
+.collaboration-round-status__tasks li > p { opacity: .8; }
+.collaboration-round-status .collaboration-notice { margin-bottom: 0; }
+@media (pointer: coarse) { .collaboration-round-status__tasks > summary { min-height: 44px; } }

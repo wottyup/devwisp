@@ -24,6 +24,7 @@ from typing import Any, Literal
 from watchfiles import Change, DefaultFilter, awatch
 from websockets.asyncio.client import connect as websocket_connect
 from .codex_history import CodexHistoryStore
+from .thread_activity import LiveThreadActivity
 from .mcp_approvals import MCPApprovalError, MCPApprovalStore, mcp_tool_confirmation
 from .ssh_mcp_settings import SSH_MCP_SERVER_NAME, SshMcpSettingsError, SshMcpSettingsStore
 from .terminal_handoff import TerminalHandoffBroker
@@ -322,6 +323,7 @@ class CodexAppServer:
         self._pending: dict[str | int, asyncio.Future[dict[str, Any]]] = {}
         self._server_requests: dict[str | int, dict[str, Any]] = {}
         self._active_turn_ids: dict[str, str] = {}
+        self._live_activity = LiveThreadActivity()
         self._mcp_approval_store: MCPApprovalStore | None = None
         self._terminal_handoff: TerminalHandoffBroker | None = None
         self._ssh_mcp_settings: SshMcpSettingsStore | None = None
@@ -568,6 +570,7 @@ class CodexAppServer:
         tail_turns: int | None = None,
         compact: bool = False,
         prefer_runtime: bool = False,
+        include_activity: bool = False,
     ) -> dict[str, Any]:
         active_before = self._active_turn_ids.get(thread_id)
         history_thread = None
@@ -578,6 +581,7 @@ class CodexAppServer:
                 thread_id,
                 tail_turns=history_limit,
                 **({"compact": True} if compact else {}),
+                **({"include_activity": True} if include_activity else {}),
             )
         runtime_turn_id = self._active_turn_ids.get(thread_id)
         thread: dict[str, Any] | None = None
@@ -636,6 +640,8 @@ class CodexAppServer:
             if read_error is not None:
                 raise read_error
             raise CodexRuntimeError("Codex 没有返回该对话内容")
+        if include_activity:
+            thread = self._live_activity.overlay(thread)
         turns = thread.get("turns")
         status = thread.get("status")
         status_type = status.get("type") if isinstance(status, dict) else None
@@ -750,6 +756,7 @@ class CodexAppServer:
         await self.notify_threads_changed()
 
     def _forget_thread_runtime_state(self, thread_id: str) -> None:
+        self._live_activity.threads.pop(thread_id, None)
         self._active_turn_ids.pop(thread_id, None)
         self._fresh_thread_cwds.pop(thread_id, None)
         self._loaded_thread_workspaces.pop(thread_id, None)
@@ -857,6 +864,12 @@ class CodexAppServer:
         self._fresh_thread_cwds[thread["id"]] = Path(thread_cwd)
         self._loaded_thread_workspaces[thread["id"]] = Path(thread_cwd).expanduser().resolve()
         return {**thread, "cwd": thread_cwd}
+
+    async def prepare_thread_for_turn(self, thread_id: str, cwd: Path | None = None) -> None:
+        # thread/start keeps an empty session in memory. Its rollout only
+        # exists after the first turn; thread/resume cannot load it yet.
+        if thread_id not in self._fresh_thread_cwds:
+            await self.resume_thread(thread_id, cwd=cwd)
 
     async def resume_thread(self, thread_id: str, cwd: Path | None = None) -> dict[str, Any]:
         await self._prepare_runtime_thread(thread_id)
@@ -1265,6 +1278,7 @@ class CodexAppServer:
         self._initialized = False
         self._server_requests.clear()
         self._active_turn_ids.clear()
+        self._live_activity.threads.clear()
         self._fresh_thread_cwds.clear()
         self._loaded_thread_workspaces.clear()
         self._finish_pending_turn_starts()
@@ -2100,6 +2114,8 @@ class CodexAppServer:
             await self._emit({"type": "notification", "method": method, "params": params})
 
     async def _emit(self, event: dict[str, Any]) -> None:
+        params = event.get('params') or {}
+        self._live_activity.observe(event, self._active_turn_ids.get(params.get('threadId')) if isinstance(params, dict) else None)
         for queue in tuple(self._subscribers):
             queue.put_nowait(event)
 
@@ -2143,6 +2159,7 @@ class CodexAppServer:
         self._fresh_thread_cwds.clear()
         self._loaded_thread_workspaces.clear()
         self._last_completed_turn_ids.clear()
+        self._live_activity.threads.clear()
         self._finish_pending_turn_starts()
         await self._clear_workspace_change_watches()
         if websocket is not None and websocket_server_owned:

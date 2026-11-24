@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .codex_app_server import CodexAppServer, CodexRuntimeError
-from .claude_code import ClaudeCodeServer, is_claude_thread_id
+from .claude_code import ClaudeCodeError, ClaudeCodeServer, is_claude_thread_id
 from .deepseek_harness import is_deepseek_thread_id
+from .antigravity import is_antigravity_thread_id
 
 logger = logging.getLogger(__name__)
 EDIT_LEASE_SECONDS = 600
@@ -557,6 +558,7 @@ class SharedStateStore:
                 "translated_user_messages",
             ):
                 self.connection.execute(f"DELETE FROM {table} WHERE thread_id = ?", (thread_id,))
+            self.delete_metadata(f"continuation-handled:{thread_id}")
 
     def translated_user_messages(self, thread_id: str) -> list[dict[str, str]]:
         rows = self.connection.execute(
@@ -594,9 +596,10 @@ class SharedQueueService:
         send: Callable[[str, dict[str, Any], bool], Awaitable[str | None]],
         claude: ClaudeCodeServer | None = None,
         translate: Callable[[str, str, str, str, str, str | None], Awaitable[str]] | None = None,
-        *, deepseek: ClaudeCodeServer | None = None,
+        *, deepseek: ClaudeCodeServer | None = None, antigravity: ClaudeCodeServer | None = None,
     ) -> None:
         self.deepseek = deepseek
+        self.antigravity = antigravity
         self.collaboration_engine = None
         self.store = store
         self.codex = codex
@@ -606,6 +609,7 @@ class SharedQueueService:
         self._wake = asyncio.Event()
         self._locks: dict[str, asyncio.Lock] = {}
         self._translation_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._advance_tasks: dict[str, asyncio.Task[None]] = {}
         self._runner: asyncio.Task[None] | None = None
         self._listener: asyncio.Task[None] | None = None
         self._closed = False
@@ -613,6 +617,8 @@ class SharedQueueService:
     def _local_engine(self, thread_id: str) -> ClaudeCodeServer | None:
         if thread_id.startswith('collaboration:') and self.collaboration_engine is not None:
             return self.collaboration_engine
+        if is_antigravity_thread_id(thread_id):
+            return self.antigravity
         if is_deepseek_thread_id(thread_id):
             return self.deepseek
         return self.claude if is_claude_thread_id(thread_id) else None
@@ -765,13 +771,57 @@ class SharedQueueService:
             await self.changed(thread_id)
             return PauseThreadResult(interrupted, stale)
 
-    async def continue_paused(self, thread_id: str, payload: dict[str, Any] | None = None) -> str:
+    def _handled_continuations(self, thread_id: str) -> list[str]:
+        raw = self.store.get_metadata(f"continuation-handled:{thread_id}")
+        return json.loads(raw) if raw else []
+
+    def _mark_continuation_handled(self, thread_id: str, turn_id: str) -> None:
+        handled = self._handled_continuations(thread_id)
+        self.store.set_metadata(
+            f"continuation-handled:{thread_id}", json.dumps([*handled, turn_id][-64:]),
+        )
+
+    def continuation_turn_id(self, thread_id: str, thread: dict[str, Any]) -> str | None:
+        """Offer recovery only for the latest explicitly interrupted reply."""
+        turns = thread.get("turns")
+        latest = turns[-1] if isinstance(turns, list) and turns else None
+        paused = self.store.is_paused(thread_id)
+        active_statuses = {"active", "inprogress", "running", "started"}
+        if not isinstance(latest, dict):
+            return None
+        latest_status = _turn_status(latest)
+        # A confirmed manual pause can outlive a stale inProgress disk tail.
+        # The continuation endpoint still verifies that the runtime is idle.
+        if latest_status not in {"interrupted", "stopped", "cancelled", "canceled"} and not (paused and latest_status in active_statuses):
+            return None
+        status = thread.get("status")
+        if not paused and isinstance(status, dict) and _turn_status({"status": status.get("type")}) in active_statuses:
+            return None
+        turn_id = latest.get("id")
+        if not isinstance(turn_id, str) or not turn_id or turn_id in self._handled_continuations(thread_id):
+            return None
+        return turn_id
+
+    async def continue_paused(
+        self, thread_id: str, payload: dict[str, Any] | None = None, *, interrupted_turn_id: str | None = None,
+    ) -> str:
         async with self._lock(thread_id):
-            if not self.store.is_paused(thread_id):
+            if not self.store.is_paused(thread_id) and not interrupted_turn_id:
                 raise QueueConflictError("当前回复未处于暂停状态。")
             if await self._active_turn_id(thread_id):
                 raise QueueConflictError("上一条回复仍在停止中，请稍后再继续。")
             await self._resume_thread(thread_id)
+            if interrupted_turn_id:
+                history = await self._read_thread(thread_id)
+                if self.continuation_turn_id(thread_id, history) != interrupted_turn_id:
+                    raise QueueConflictError("中断的回复已变化或已经续接，请刷新对话。")
+                # A runtime reattached after restart may own a newer live turn
+                # that is not yet reflected in the on-disk history.
+                live = await self._read_thread(thread_id, include_turns=False)
+                live_status = live.get("status")
+                if (await self._active_turn_id(thread_id) or isinstance(live_status, dict)
+                        and _turn_status({"status": live_status.get("type")}) in {"active", "inprogress", "running", "started"}):
+                    raise QueueConflictError("当前对话已有正在运行的回复，请刷新对话。")
             if self._local_engine(thread_id) is not None:
                 if not payload or not payload.get("requestText", "").strip():
                     raise QueueConflictError("Claude 续接需要提供内容。")
@@ -784,6 +834,8 @@ class SharedQueueService:
                 turn_id = turn.get("id") if isinstance(turn, dict) else None
             if not turn_id:
                 raise RuntimeError("对话引擎未确认续接的回复轮次")
+            if interrupted_turn_id:
+                self._mark_continuation_handled(thread_id, interrupted_turn_id)
             self.store.set_barrier(thread_id, turn_id)
             self.store.set_paused(thread_id, False)
             self.store.set_block(thread_id, None)
@@ -799,6 +851,13 @@ class SharedQueueService:
                     await self._local_engine(thread_id).interrupt(thread_id, active_turn)
                 else:
                     await self.codex.interrupt(thread_id, active_turn)
+            interrupted_turn_id = active_turn
+            if not interrupted_turn_id:
+                with suppress(CodexRuntimeError, ClaudeCodeError):
+                    history = await self._read_thread(thread_id)
+                    interrupted_turn_id = self.continuation_turn_id(thread_id, history)
+            if interrupted_turn_id:
+                self._mark_continuation_handled(thread_id, interrupted_turn_id)
             self.store.set_paused(thread_id, False)
             await self.changed(thread_id)
 
@@ -809,12 +868,13 @@ class SharedQueueService:
     async def close(self) -> None:
         self._closed = True
         self._wake.set()
-        tasks = tuple(task for task in (self._runner, self._listener, *self._translation_tasks.values()) if task is not None)
+        tasks = tuple(task for task in (self._runner, self._listener, *self._translation_tasks.values(), *self._advance_tasks.values()) if task is not None)
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._translation_tasks.clear()
+        self._advance_tasks.clear()
 
     async def _listen(self) -> None:
         events = await self.codex.subscribe()
@@ -834,17 +894,11 @@ class SharedQueueService:
             for thread_id in self.store.expire_stale_edits():
                 await self.changed(thread_id)
             for thread_id in self.store.thread_ids():
-                try:
-                    self._schedule_pending_translations(thread_id)
-                    await self.advance(thread_id)
-                except asyncio.CancelledError:
-                    raise
-                except CodexRuntimeError as error:
-                    # A disconnected App Server must not lose or double-send
-                    # the queue; the next wake or periodic check retries.
-                    logger.debug("Queue waits for Codex thread %s: %s", thread_id, error)
-                except Exception:
-                    logger.exception("Could not advance queued thread %s", thread_id)
+                pending = self._advance_tasks.get(thread_id)
+                if pending is None or pending.done():
+                    # Each conversation keeps its own lock and FIFO. A slow
+                    # history read or delivery must not stall other windows.
+                    self._advance_tasks[thread_id] = asyncio.create_task(self._advance_thread(thread_id))
             try:
                 timeout = 15.0
                 scheduled_delay = self.store.next_scheduled_delay()
@@ -853,6 +907,20 @@ class SharedQueueService:
                 await asyncio.wait_for(self._wake.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
+
+    async def _advance_thread(self, thread_id: str) -> None:
+        try:
+            self._schedule_pending_translations(thread_id)
+            await self.advance(thread_id)
+        except asyncio.CancelledError:
+            raise
+        except CodexRuntimeError as error:
+            logger.debug("Queue waits for Codex thread %s: %s", thread_id, error)
+        except Exception:
+            logger.exception("Could not advance queued thread %s", thread_id)
+        finally:
+            if self._advance_tasks.get(thread_id) is asyncio.current_task():
+                self._advance_tasks.pop(thread_id, None)
 
     async def advance(self, thread_id: str) -> None:
         async with self._lock(thread_id):
@@ -1039,7 +1107,7 @@ class SharedQueueService:
                     return False
         # Claude queues explicit sends while busy; Harness and group adapters
         # retain their own steering and round-boundary checks below.
-        if (active_turn or busy) and (not allow_steer or is_claude_thread_id(thread_id)):
+        if (active_turn or busy) and (not allow_steer or is_claude_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
             return False
         if busy and not active_turn:
             await self._block(thread_id, "正在确认当前回复，暂时无法立即发送；确认后可重试")

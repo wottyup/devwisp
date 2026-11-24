@@ -10,9 +10,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from .collaboration import CollaborationError, CollaborationService, CollaborationStore
+from .collaboration_groups import CollaborationDispatchNotStarted
 from .claude_code import ClaudeCodeError, is_claude_thread_id
 from .codex_app_server import CodexRuntimeError
 from .deepseek_harness import is_deepseek_thread_id
+from .collaboration_workspace_binding import install_group_workspace_binding, prepare_group_member_workspace
 
 
 class MemberInput(BaseModel):
@@ -111,6 +113,7 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
         return thread['id']
 
     async def send(member, prompt, readonly):
+        await prepare_group_member_workspace(service, member, engine(member), shared_queue.store)
         if 'groupInput' in member and send_group_member is not None:
             return await send_group_member(member, prompt, member['groupInput'], False, member['groupCwd'], readonly=readonly)
         native = engine(member)
@@ -121,7 +124,10 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
             # Resume the same native ID, then apply the role policy per turn.
             task_id = service.store.owner(thread_id)
             cwd = Path(service.store.get(task_id)['cwd']) if task_id else None
-            await native.resume_thread(thread_id, cwd=cwd)
+            try:
+                await native.prepare_thread_for_turn(thread_id, cwd=cwd)
+            except CodexRuntimeError as error:
+                raise CollaborationDispatchNotStarted('成员会话初始化失败，消息尚未发送；检查成员会话后可以继续重试。') from error
             result = await native.start_turn(thread_id, prompt, model=model, approval_policy='untrusted',
                                              cwd=cwd,
                                              sandbox_policy={'type': 'readOnly'} if readonly else {'type': 'workspaceWrite'})
@@ -135,7 +141,13 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
         return await native.start_turn(thread_id, prompt, **options)
 
     async def read(member):
-        return await engine(member).read_thread(member['threadId'], tail_turns=1)
+        # Group records identify an accepted turn, which may precede a newer
+        # human follow-up. The latest turn cannot prove that task has stopped.
+        thread = await engine(member).read_thread(member['threadId'])
+        statuses = {'stopped': 'interrupted', 'canceled': 'cancelled'}
+        return {**thread, 'turns': [
+            {**turn, 'status': statuses.get(turn.get('status'), turn.get('status'))}
+            for turn in thread.get('turns', [])]}
 
     async def interrupt(member, turn_id):
         await engine(member).interrupt(member['threadId'], turn_id)
@@ -175,7 +187,8 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
         latest = turns[-1] if turns else None
         if latest:
             statuses.append(latest.get('status'))
-        terminal = {'idle', 'notloaded', 'completed', 'complete', 'success', 'failed', 'interrupted', 'cancelled', 'error', 'stopped'}
+        stopped = {'completed', 'complete', 'success', 'failed', 'interrupted', 'cancelled', 'canceled', 'error', 'stopped'}
+        terminal = {'idle', 'notloaded'} | stopped
         if active or any(str(value.get('type', '') if isinstance(value, dict) else value).lower() not in terminal
                          for value in statuses if value is not None):
             raise CollaborationError('所选对话仍在回复或等待审批，请处理完成后再加入。')
@@ -187,7 +200,9 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
                 except (ClaudeCodeError, CodexRuntimeError) as error:
                     raise CollaborationError('无法核实所选对话上次发送的结果，请先在单聊中检查。') from error
             waited = next((turn for turn in thread.get('turns', []) if turn.get('id') == barrier), None)
-            if not waited or str(waited.get('status')).lower() not in {'completed', 'complete', 'success'}:
+            # Joining needs proof that the previous reply stopped, not that
+            # it succeeded. Keep its barrier for the single-chat queue policy.
+            if not waited or str(waited.get('status')).lower() not in stopped:
                 raise CollaborationError('所选对话上次发送的结果尚未确认，请先在单聊中核实。')
 
         return member_cwd
@@ -335,10 +350,13 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
     @router.post('/tasks/{task_id}/control/{action}')
     async def control_task(task_id: UUID, action: Literal['pause', 'resume']):
         try:
-            result = await (service.pause(str(task_id)) if action == 'pause' else service.resume(str(task_id)))
-            if result.get('kind') == 'group':
-                shared_queue.store.set_paused('collaboration:' + str(task_id), action == 'pause')
-                await shared_queue.changed('collaboration:' + str(task_id))
+            queue_id = 'collaboration:' + str(task_id)
+            async with shared_queue.delivery_lock(queue_id):
+                result = await (service.pause(str(task_id)) if action == 'pause'
+                                else service.resume(str(task_id), request_development=True))
+                if result.get('kind') == 'group':
+                    shared_queue.store.set_paused(queue_id, action == 'pause')
+                    await shared_queue.changed(queue_id)
             return result
         except KeyError:
             raise HTTPException(404, '协同任务不存在') from None
@@ -354,5 +372,6 @@ def install_collaboration(app, connection, codex, claude, deepseek, resolve_work
         except CollaborationError as error:
             raise HTTPException(409, str(error)) from error
 
+    install_group_workspace_binding(router, service, codex, resolve_workspace, shared_queue)
     app.include_router(router)
     return service

@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 from devwisp.harness_observability import HarnessObservability
 from devwisp.local_usage import LocalUsageStore
 from devwisp.deepseek_harness import harness_failure_message
+from devwisp.browser_payload import browser_event
 from test_deepseek_harness import _HarnessFixture, _ModelEndpoint
 
 
@@ -102,12 +103,35 @@ class NativeContinuityTests(_HarnessFixture):
         self.addCleanup(ledger.close)
         self.server._usage_store = ledger
         self.http.reasoning_enabled = self.http.usage_enabled = True
+        self.http.reasoning_received, self.http.reasoning_release = threading.Event(), threading.Event()
         thread = await self.server.create_thread()
-        history = await self.turn(thread['id'], 'Reason')
+        try:
+            await self.server.start_turn(thread['id'], 'Reason')
+            self.assertTrue(await asyncio.to_thread(self.http.reasoning_received.wait, 5))
+            for _ in range(200):
+                if any(event.get('method') == 'item/reasoning/textDelta' for event in self.events):
+                    break
+                await asyncio.sleep(.025)
+            self.assertTrue(any(event.get('method') == 'item/reasoning/textDelta' for event in self.events),
+                            'Thinking must reach the browser while the real model stream is still open')
+            self.assertFalse(any(event.get('method') in {'item/agentMessage/delta', 'turn/completed'} for event in self.events))
+        finally:
+            self.http.reasoning_release.set()
+        await asyncio.wait_for(asyncio.gather(*tuple(self.server._tasks.values())), 35)
+        history = await self.server.read_thread(thread['id'])
         telemetry = next(item for item in history['turns'][-1]['items'] if item['type'] == 'harnessTelemetry')
         self.assertEqual(telemetry['reasoning'], 'Fixture reasoning.')
         self.assertEqual(telemetry['usage']['totalTokens'], 15)
         self.assertEqual(telemetry['usage']['outputTokens'], 5)
+        thoughts = [event for event in self.events if event.get('method') == 'item/reasoning/textDelta']
+        self.assertEqual(''.join(event['params']['delta'] for event in thoughts), 'Fixture reasoning.')
+        self.assertTrue(all(event['params']['threadId'] == thread['id'] for event in thoughts))
+        projected = browser_event(thoughts[0], thread_id='group', filter_thread=True, speed_thread_ids={thread['id']})
+        self.assertEqual(projected['params']['kind'], 'reasoning')
+        self.assertEqual(projected['params']['delta'], 'Fixture reasoning.')
+        first_thought = self.events.index(thoughts[0])
+        first_reply = next(i for i, event in enumerate(self.events) if event.get('method') == 'item/agentMessage/delta')
+        self.assertLess(first_thought, first_reply, 'Real Harness must forward reasoning before the reply')
         old = self.server._runtimes[thread['id']]
         await self.turn(thread['id'], 'Another turn')
         self.assertIs(self.server._runtimes[thread['id']], old)
@@ -144,6 +168,7 @@ class NativeContinuityTests(_HarnessFixture):
     async def test_native_subagent_activity_is_separate_and_completes(self):
         # Local model fixture, no real external inference or delegated work.
         self.http.tool_enabled = True
+        self.http.reasoning_enabled = True
         self.http.tool_name = 'subagent'
         self.http.exclude_tool_prompt = 'CHILD_FIXTURE_ONLY'
         self.http.tool_arguments = {'name': 'fixture', 'description': 'Local child fixture', 'prompt': 'CHILD_FIXTURE_ONLY return the fixture response'}
@@ -156,6 +181,11 @@ class NativeContinuityTests(_HarnessFixture):
         self.assertIn('Hello Harness', child['text'])
         self.assertTrue(any(event.get('method') == 'deepseek/turn/telemetry' and event['params']['telemetry']['children'] for event in self.events))
         self.assertNotIn(child['id'], next(item['text'] for item in history['turns'][-1]['items'] if item['type'] == 'agentMessage'))
+        thoughts = [event['params'] for event in self.events if event.get('method') == 'item/reasoning/textDelta']
+        self.assertEqual(''.join(event['delta'] for event in thoughts), telemetry['reasoning'])
+        self.assertTrue(child['reasoning'])
+        self.assertGreaterEqual(len(thoughts), 2)
+        self.assertEqual(len({event['itemId'] for event in thoughts}), len(thoughts), 'Root model attempts need separate counter keys')
 
     async def test_reused_runtime_questions_bind_to_the_current_turn(self):
         self.http.tool_enabled = self.http.tools_each_turn = True

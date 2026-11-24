@@ -1,19 +1,24 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { devwispClient } from '../lib/devwispClient'
-import { subscribeLocalUsage, type LocalUsageResponse, type UsageEngine } from '../lib/localUsage'
+import { subscribeLocalUsage, type LocalUsageResponse, type UsageConversation, type UsageEngine } from '../lib/localUsage'
+import { uniqueUsageConversations, usageConversationKey } from '../lib/conversationUsage'
 import { getUiLanguage, ui, useUiLanguage } from '../lib/uiLanguage'
 import './ComposerUsageDetails.css'
 
 /** Fetch the ledger's complete model aggregation only while details are visible. */
-export function ComposerUsageDetails({ token, engine, threadId, label, description, children }: {
+export function ComposerUsageDetails({ token, engine, threadId, conversations, range = 'all', label, description, children }: {
   token: string
   engine: UsageEngine | ''
   threadId?: string
+  conversations?: UsageConversation[]
+  range?: 'all' | 'today'
   label: string
   description: string
   children: ReactNode
 }) {
   useUiLanguage()
+  const sourcesKey = conversations ? JSON.stringify(uniqueUsageConversations(conversations)) : ''
+  const sources = useMemo<UsageConversation[] | undefined>(() => sourcesKey ? JSON.parse(sourcesKey) : undefined, [sourcesKey])
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
@@ -93,13 +98,14 @@ export function ComposerUsageDetails({ token, engine, threadId, label, descripti
   useEffect(() => {
     if (!open || !token) return
     let active = true, refreshAgain = false, minimumRevision = 0
+    const sourceKeys = new Set(sources?.map(usageConversationKey))
     let pending: AbortController | undefined, updateTimer: number | undefined
     const load = async () => {
       if (pending) { refreshAgain = true; return }
       const controller = new AbortController()
       pending = controller
       try {
-        const response = await devwispClient.localUsage(token, { range: 'all', engine, model: '', offset: 0, threadId }, controller.signal)
+        const response = await devwispClient.localUsage(token, { range, engine, model: '', offset: 0, threadId, conversations: sources }, controller.signal)
         if (threadId && response.threadId !== threadId) throw new Error('Conversation usage filtering is unavailable')
         if (active && !controller.signal.aborted && (response.revision ?? 0) >= minimumRevision) {
           setData((previous) => (previous?.revision ?? -1) > (response.revision ?? 0) ? previous : response)
@@ -113,7 +119,7 @@ export function ComposerUsageDetails({ token, engine, threadId, label, descripti
       }
     }
     const unsubscribe = subscribeLocalUsage(token, (update) => {
-      if (update && threadId && (update.threadId !== threadId || update.engine !== engine)) return
+      if (update && threadId && (sources ? !sourceKeys.has(usageConversationKey(update)) : update.threadId !== threadId || update.engine !== engine)) return
       if (update) minimumRevision = Math.max(minimumRevision, update.revision)
       if (document.visibilityState !== 'visible' || updateTimer !== undefined) return
       updateTimer = window.setTimeout(() => { updateTimer = undefined; void load() }, 100)
@@ -130,7 +136,7 @@ export function ComposerUsageDetails({ token, engine, threadId, label, descripti
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [open, token, engine, threadId, retry])
+  }, [open, token, engine, threadId, sources, range, retry])
 
   const count = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString(getUiLanguage())
   // Closing a top-layer popup can synthesize pointer entry; only movement reopens it.
@@ -151,7 +157,7 @@ export function ComposerUsageDetails({ token, engine, threadId, label, descripti
       className={`composer-menu__popover composer-menu__popover--floating composer-usage-details${open ? ' composer-usage-details--open' : ''}`}
       onToggle={(event) => { if (supported) setOpen(event.currentTarget.matches(':popover-open')) }}
       onPointerEnter={cancelClose} onPointerLeave={scheduleClose}>
-      <div className="composer-usage-details__heading"><strong>{threadId ? ui('当前对话 Token') : ui('总用量')} · {ui('按模型统计')}</strong></div>
+      <div className="composer-usage-details__heading"><strong>{range === 'today' ? ui('今日用量') : threadId ? ui('当前对话 Token') : ui('总用量')} · {ui('按模型统计')}</strong></div>
       {failed ? <p className="composer-usage-details__status" role="status">{ui('暂时无法读取用量，将自动重试。')} <button type="button" onClick={() => setRetry((value) => value + 1)}>{ui('重试')}</button></p> : null}
       {!data && !failed ? <p className="composer-usage-details__status" role="status">{ui('正在读取统计…')}</p> : null}
       {data && !data.models.length ? <p className="composer-usage-details__status">{ui('尚无已记录用量；仅统计功能启用后本项目发起的聊天。')}</p> : null}

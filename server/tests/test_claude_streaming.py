@@ -122,6 +122,29 @@ class ClaudeStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["turns"][-1]["status"], "inProgress")
         self.assertNotIn("completedAt", history["turns"][-1])
 
+    async def test_thinking_stream_is_live_and_excludes_snapshots_children_and_signatures(self) -> None:
+        await self.event({'type': 'message_start', 'message': {'id': 'root-1'}})
+        await self.event({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'thinking', 'thinking': ''}})
+        for text in ['Thinking ', 'before answering.']:
+            await self.event({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'thinking_delta', 'thinking': text}})
+        thoughts = lambda: [event['params'] for event in self.events if event.get('method') == 'item/reasoning/textDelta']
+        self.assertEqual(''.join(event['delta'] for event in thoughts()), 'Thinking before answering.')
+        self.assertIsNone(self.process.returncode, 'Thinking must be observable before CLI exit/result')
+        first_id = thoughts()[0]['itemId']
+        self.assertEqual(thoughts()[0]['threadId'], self.thread['id'])
+        await self.process.stdout.send({'type': 'stream_event', 'parent_tool_use_id': 'child', 'event': {
+            'type': 'message_start', 'message': {'id': 'child-1'}}})
+        await self.process.stdout.send({'type': 'stream_event', 'parent_tool_use_id': 'child', 'event': {
+            'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'thinking_delta', 'thinking': 'Child thinking'}}})
+        await self.event({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'signature_delta', 'signature': 'private'}})
+        await self.process.stdout.send({'type': 'assistant', 'message': {'id': 'root-1', 'content': [
+            {'type': 'thinking', 'thinking': 'Thinking before answering.'}]}})
+        self.assertEqual(len(thoughts()), 2)
+        self.assertEqual(self.visible_text(), '')
+        await self.event({'type': 'message_start', 'message': {'id': 'root-2'}})
+        await self.event({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'thinking_delta', 'thinking': 'Next attempt'}})
+        self.assertNotEqual(thoughts()[-1]['itemId'], first_id)
+
     async def test_cli_usage_is_persisted_before_result_without_browser(self) -> None:
         await self.process.stdout.send({'type': 'assistant', 'message': {
             'id': 'billable', 'model': 'actual-model', 'content': [{'type': 'text', 'text': 'Answer'}],

@@ -4,22 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sqlite3
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "server"))
-
-from devwisp.codex_history import CodexHistoryStore  # noqa: E402
-
-
-ACTIVE_STATUSES = {"active", "inProgress", "running", "started"}
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
 CLAUDE_DATABASES = tuple(CODEX_HOME / directory / filename
     for directory in ("devwisp", "codex-remote")
@@ -34,15 +28,56 @@ def service_pid(unit: str) -> int:
     return int(result.stdout.strip() or "0")
 
 
+def reverse_records(path: Path):
+    """Read complete JSONL records backwards without projecting conversation text."""
+    with path.open("rb") as source:
+        position = source.seek(0, os.SEEK_END)
+        carry = b""
+        skip_tail = True
+        while position:
+            size = min(position, 65536)
+            position -= size
+            source.seek(position)
+            parts = (source.read(size) + carry).split(b"\n")
+            carry = parts[0]
+            for record in reversed(parts[1:]):
+                if skip_tail:
+                    # Discard the unfinished EOF record, or the empty segment
+                    # after a newline. Never trust a partial completion.
+                    skip_tail = False
+                else:
+                    yield record
+        if carry and not skip_tail:
+            yield carry
+
+
+def rollout_active(path: Path) -> bool:
+    completed = set()
+    for raw in reverse_records(path):
+        if not any(event in raw for event in (b'task_started', b'task_complete', b'turn_aborted', b'turn_failed')):
+            continue
+        envelope = json.loads(raw)
+        payload = envelope.get("payload", {})
+        if envelope.get("type") != "event_msg" or not isinstance(payload, dict):
+            continue
+        event, turn_id = payload.get("type"), payload.get("turn_id")
+        if not turn_id:
+            continue
+        if event in {"task_complete", "turn_aborted", "turn_failed"}:
+            completed.add(turn_id)
+        elif event == "task_started":
+            return turn_id not in completed
+    return False
+
+
 def active_turns() -> list[str]:
-    history = CodexHistoryStore(CODEX_HOME)
     with sqlite3.connect(f"file:{(CODEX_HOME / 'state_5.sqlite').as_posix()}?mode=ro", uri=True, timeout=5) as database:
-        thread_ids = [row[0] for row in database.execute("SELECT id FROM threads")]
+        threads = list(database.execute("SELECT id, rollout_path FROM threads"))
     active = []
-    for thread_id in thread_ids:
-        thread = history.read_thread(thread_id, tail_turns=1)
-        status = thread.get("status") if isinstance(thread, dict) else None
-        if isinstance(status, dict) and status.get("type") in ACTIVE_STATUSES:
+    for thread_id, rollout_path in threads:
+        path = Path(rollout_path) if rollout_path else None
+        # Missing history is not evidence that a native task has finished.
+        if path is None or not path.is_file() or rollout_active(path):
             active.append(thread_id)
     for path in dict.fromkeys(path.resolve() for path in CLAUDE_DATABASES if path.is_file()):
         with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5) as database:
@@ -58,34 +93,65 @@ def main() -> None:
     parser.add_argument("--expected-pid", type=int, required=True)
     parser.add_argument("--wait-seconds", type=int, default=1800)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--report-path", type=Path)
+    parser.add_argument("--expected-version", default=json.loads((PROJECT_ROOT / "package.json").read_text())["version"])
     args = parser.parse_args()
+
+    def report(status: str, **values) -> None:
+        if args.report_path is None:
+            return
+        data = json.loads(args.report_path.read_text()) if args.report_path.exists() else {}
+        data["activation"] = {"status": status, "expectedVersion": args.expected_version,
+                              "expectedPid": args.expected_pid, "unit": args.unit,
+                              "updatedAt": time.time(), **values}
+        temporary = args.report_path.with_name(args.report_path.name + ".activation.tmp")
+        temporary.write_text(json.dumps(data, indent=2))
+        temporary.replace(args.report_path)
 
     if args.check_only:
         print(f"active_turn_count={len(active_turns())}")
         return
 
     deadline = time.monotonic() + args.wait_seconds
+    last_count = None
     while time.monotonic() < deadline:
         if service_pid(args.unit) != args.expected_pid:
+            report("service_changed", actualPid=service_pid(args.unit))
             print("Service changed before activation; skipping restart.")
             return
-        if not active_turns():
+        active_count = len(active_turns())
+        if active_count != last_count:
+            report("waiting_for_idle", activeTurnCount=active_count)
+            last_count = active_count
+        if not active_count:
             time.sleep(2)
             if service_pid(args.unit) == args.expected_pid and not active_turns():
-                subprocess.run(["systemctl", "restart", args.unit], check=True, timeout=90)
+                report("restarting", activeTurnCount=0)
+                try:
+                    subprocess.run(["systemctl", "restart", args.unit], check=True, timeout=90)
+                except (OSError, subprocess.SubprocessError) as error:
+                    report("restart_failed", errorType=type(error).__name__)
+                    raise
                 for attempt in range(30):
                     try:
                         with urllib.request.urlopen("http://127.0.0.1:18766/health", timeout=3) as response:
-                            if response.status == 200:
-                                break
+                            healthy = response.status == 200 and json.load(response).get("status") == "ready"
+                        with urllib.request.urlopen("http://127.0.0.1:18766/openapi.json", timeout=3) as response:
+                            version = json.load(response).get("info", {}).get("version")
+                        if healthy and version == args.expected_version:
+                            break
                     except OSError:
                         pass
                     time.sleep(1)
                 else:
+                    report("health_check_failed")
                     raise RuntimeError("Backend did not become healthy after restart")
-                print("Backend update activated after all turns completed.")
+                report("activated", actualPid=service_pid(args.unit), actualVersion=version,
+                       healthVerifiedAfterRestart=True)
+                print(f"Backend update {args.expected_version} activated and verified after all turns completed.", flush=True)
                 return
-        time.sleep(3)
+        time.sleep(0.5)
+    report("waiting_timeout", activeTurnCount=last_count)
     raise TimeoutError("A turn remained active; backend was not restarted.")
 
 

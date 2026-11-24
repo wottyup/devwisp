@@ -56,13 +56,48 @@ class CollaborationQueueEngine:
         try:
             group = self.service.group(thread_id.removeprefix(PREFIX))
             payload_recipients(group, payload)
-            if steer and (payload.get('collaborationRecipientIds') or mention_recipients(group, payload.get('originalText') or payload['text'])):
-                return '点名消息会在本轮结束后单独发送给指定成员。'
-            if steer and (group.get('run') or {}).get('version') == 2:
-                return '消息会在本轮讨论与开发结束后发送。'
+            if steer:
+                targets = self.steering_targets(group, payload)
+                if (not targets or any(not active.get('id') for active in targets)) and not self.needs_paused_reply(group, payload):
+                    return '被指定的成员当前没有可追加的回复，消息保留在队列中；成员开始回复后可重试插队。'
+                original = (group.get('run') or {}).get('input', {})
+                if any(len(original.get(key, [])) + len(payload.get(key, [])) > 8 for key in ('images', 'documents')):
+                    return '本轮附件已达到上限，请等本轮结束后再发送。'
         except CollaborationError as error:
             return str(error)
         return None
+
+    @staticmethod
+    def steering_targets(group, payload):
+        recipients = payload_recipients(group, payload)
+        run = group.get('run') or {}
+        active = (list(group.get('activeTurns', {}).values()) if run.get('version') == 2
+                  else [group['activeTurn']] if group.get('activeTurn') else [])
+        # A worker that completed without the completion protocol is retained
+        # in the blocked job, not activeTurns. Explicit input must be able to
+        # resume that same isolated worker instead of requiring a live reply.
+        if group['status'] in {'paused', 'failed'} and run.get('stage') == 'developing':
+            for key, job in run.get('jobs', {}).items():
+                previous = run.get('turns', {}).get('job:' + key)
+                if (job['status'] == 'blocked' and previous and previous.get('status') == 'completed'
+                        and not any(entry['id'] == previous['id'] and entry['role'] == previous['role'] for entry in active)):
+                    active.append(previous)
+        return [entry for entry in active if entry['role'] in recipients]
+
+    @classmethod
+    def needs_paused_reply(cls, group, payload):
+        run = group.get('run') or {}
+        # Every settled pause needs to consider this message's intent and
+        # recipients, even when the former jobs happened to cover the roster.
+        return (run.get('version') == 2 and group['status'] in {'paused', 'failed'}
+                and not group.get('activeTurns'))
+
+    async def steer_members(self, targets, payload, cwd):
+        for active in targets:
+            member = active['member']
+            turn_id = await self.send_member(member, payload['requestText'], payload, True, member.get('cwd') or cwd)
+            if turn_id != active['id']:
+                raise CollaborationError('群成员回合已变化，请先核对追加消息是否送达。')
 
     async def deliver(self, thread_id, payload, steer):
         group_id = thread_id.removeprefix(PREFIX)
@@ -72,25 +107,40 @@ class CollaborationQueueEngine:
         if steer:
             async with self.service._lock(group_id):
                 group = self.service.group(group_id)
-                active = group.get('activeTurn')
-                if not group.get('run') or group['status'] not in {'running', 'waiting'} or not active or not active.get('id'):
+                reason = self.delivery_block_reason(thread_id, payload, True)
+                if reason:
+                    raise CollaborationError(reason)
+                if not group.get('run') or group['status'] not in {'running', 'waiting', 'paused', 'failed'}:
                     raise CollaborationError('当前群回复尚未就绪，消息已保留，请稍后核对。')
-                member = group['members'][active['role']]
-                original = group['run'].get('input', {})
-                if (len(original.get('images', [])) + len(payload.get('images', [])) > 8
-                        or len(original.get('documents', [])) + len(payload.get('documents', [])) > 8):
-                    raise CollaborationError('本轮附件已达到上限，请等本轮结束后再发送。')
-                turn_id = await self.send_member(member, payload['requestText'], payload, True, group['cwd'])
-                group = self.service.group(group_id)
-                if group.get('run') is None or group.get('activeTurn') != active or turn_id != active['id']:
-                    raise CollaborationError('群成员回合已变化，请先核对追加消息是否送达。')
+                targets = [{**active, 'member': active.get('member') or group['members'][active['role']]} for active in self.steering_targets(group, payload)]
+                request_id = group['run']['requestId']
+                paused = group['status'] in {'paused', 'failed'}
+                reply = self.needs_paused_reply(group, payload)
+                # Persist the addition before resuming: a restarted worker must
+                # receive it in its initial prompt, with the same attachments.
+                # Keep the running round's model and permission settings.
                 group['run']['text'] += '\n\n用户追加：\n' + payload['requestText']
                 # Later members receive the new request and the same attachments.
                 original = group['run'].setdefault('input', {})
                 original['images'] = [*original.get('images', []), *payload.get('images', [])]
                 original['documents'] = [*original.get('documents', []), *payload.get('documents', [])]
+                if reply:
+                    group['run']['followup'] = {'id': payload['id'], 'text': payload['requestText'],
+                        'intentText': payload.get('originalText') or payload['text'], 'input': payload.copy(),
+                        'recipients': payload_recipients(group, payload), 'status': 'pending'}
                 self.service.store.event(group_id, 'human', payload.get('originalText') or payload['text'], payload)
                 self.service.store.save(group)
-                return group['run']['requestId']
+                if not paused:
+                    await self.steer_members(targets, payload, group['cwd'])
+                    return request_id
+            # resume owns the group lock. The queue delivery lock serializes
+            # explicit pause/resume with this send across HTTP requests.
+            await self.service.resume(group_id, restart_completed_roles=None if reply else {target['role'] for target in targets})
+            async with self.service._lock(group_id):
+                group = self.service.group(group_id)
+                current = self.steering_targets(group, payload)
+                retained = [target for target in targets if any(entry['id'] == target['id'] and entry['role'] == target['role'] for entry in current)]
+                await self.steer_members(retained, payload, group['cwd'])
+            return request_id
         await self.service.group_message(group_id, payload['id'], payload['requestText'], payload)
         return payload['id']

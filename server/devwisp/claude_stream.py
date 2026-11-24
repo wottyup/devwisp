@@ -6,6 +6,42 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class ClaudeThinkingStream:
+    """Only expose live root thinking deltas, never completed snapshots."""
+
+    def __init__(self) -> None:
+        self._message_id = "anonymous-0"
+        self._sequence = 0
+
+    def consume(self, record: dict[str, Any]) -> tuple[str, str | None] | None:
+        if record.get('parent_tool_use_id') or record.get('type') != 'stream_event':
+            return None
+        event = record.get('event')
+        if not isinstance(event, dict):
+            return None
+        if event.get('type') == 'message_start':
+            self._sequence += 1
+            message = event.get('message')
+            message_id = message.get('id') if isinstance(message, dict) else None
+            self._message_id = message_id if isinstance(message_id, str) and message_id else f'anonymous-{self._sequence}'
+            return (self._message_id, None)
+        index = event.get('index', 0)
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            return None
+        item_id = f'{self._message_id}:{index}'
+        if event.get('type') == 'content_block_start':
+            block = event.get('content_block')
+            if isinstance(block, dict) and block.get('type') == 'thinking':
+                return (item_id, None)
+        if event.get('type') == 'content_block_delta':
+            delta = event.get('delta')
+            if isinstance(delta, dict) and delta.get('type') == 'thinking_delta':
+                text = delta.get('thinking')
+                if isinstance(text, str) and text:
+                    return (item_id, text)
+        return None
+
+
 @dataclass
 class _MessageText:
     blocks: dict[int, str] = field(default_factory=dict)

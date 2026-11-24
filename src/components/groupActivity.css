@@ -1,0 +1,8 @@
+.group-live-activity { min-width: 0; color: inherit; }
+.group-live-activity__member { margin: 12px 0; min-width: 0; }
+.group-live-activity__member .running-indicator__row { flex-wrap: wrap; gap: 8px; }
+.group-live-activity__member .running-indicator__row > strong { flex: 0 0 auto; font-size: 12px; }
+.group-live-activity__member .operation-log { margin-top: 8px; }
+.group-live-activity__error { font-size: 12px; color: var(--muted); }
+.group-live-activity__error button { margin-left: 8px; border: 0; background: transparent; color: inherit; text-decoration: underline; }
+.group-chat-message > .file-change-card { margin: 8px 0 16px; }

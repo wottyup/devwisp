@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { CircleCheck, CircleX, LoaderCircle, PlugZap, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
-import { devwispClient, type DeepSeekConfig, type DeepSeekProfile, type DeepSeekProfileInput, type NativeEngineConnectionResult, type NativeEngineProtocol } from '../lib/devwispClient'
+import { devwispClient, type DeepSeekConfig, type DeepSeekModel, type DeepSeekProfile, type DeepSeekProfileInput, type NativeEngineConnectionResult, type NativeEngineProtocol } from '../lib/devwispClient'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { TranslationSelect } from './TranslationSelect'
 import { HarnessSetupCard } from './HarnessSetupCard'
 
-type Draft = Omit<DeepSeekProfileInput, 'profileId' | 'expectedRevision' | 'apply'>
+type Draft = Omit<DeepSeekProfileInput, 'profileId' | 'expectedRevision' | 'apply'> & { models: DeepSeekModel[] }
 function draftFor(profile?: DeepSeekProfile): Draft {
-  return { name: profile?.name ?? '', model: profile?.model ?? 'deepseek-v4-flash', baseUrl: profile?.baseUrl ?? 'https://api.deepseek.com', protocol: profile?.protocol ?? 'anthropic', apiKey: '', clearKey: false }
+  const model = profile?.model ?? 'deepseek-v4-flash'
+  return { name: profile?.name ?? '', model, models: (profile?.models ?? [{ model, displayName: model.slice(0, 80) }]).map((entry) => ({ ...entry })), baseUrl: profile?.baseUrl ?? 'https://api.deepseek.com', protocol: profile?.protocol ?? 'anthropic', apiKey: '', clearKey: false }
 }
 export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDirtyChange: (dirty: boolean) => void }) {
   useUiLanguage()
@@ -43,6 +44,15 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
     return () => onDirtyChange(false)
   }, [dirty, busy, onDirtyChange])
   function edit(change: Partial<Draft>) { setDraft((current) => ({ ...current, ...change })); setMessage(null); setResult(null) }
+  function editModel(index: number, change: Partial<DeepSeekModel>) {
+    const entry = draft.models[index]
+    edit({ models: draft.models.map((model, i) => i === index ? { ...model, ...change } : model),
+      ...(change.model !== undefined && draft.model === entry.model ? { model: change.model } : {}) })
+  }
+  function removeModel(index: number) {
+    const models = draft.models.filter((_, i) => i !== index)
+    edit({ models, ...(draft.model === draft.models[index].model ? { model: models[0].model } : {}) })
+  }
   function choose(id: string) {
     if (disabled || id === profileId) return
     if (dirty && !window.confirm(ui('当前修改还没保存，放弃修改并切换配置吗？'))) return
@@ -64,7 +74,7 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
       if (!mounted.current) return
       receive(value.config, value.profileId)
       setMessage({ text: apply ? '已保存，下一次发送时生效。' : '配置已保存，可随时选择并应用。', error: false })
-      if (value.applied) window.dispatchEvent(new CustomEvent('devwisp:deepseek-config-changed', { detail: { model: value.config.model } }))
+      if (value.applied) window.dispatchEvent(new CustomEvent('devwisp:deepseek-config-changed', { detail: value.config }))
     })
   }
   function refresh() {
@@ -100,6 +110,7 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
     </div></div>
     <div className="native-config__body">
       <HarnessSetupCard token={token} />
+      <p className="native-config__hint">保存并应用后，下一轮使用所选配置。要让独立 Harness 也显示此模型，请在“本机 Harness 会话”中同步当前模型。</p>
       <div className="native-config__profiles">
         <TranslationSelect label={ui('已保存配置')} value={profileId || '__new'} disabled={disabled} onChange={(value) => choose(value === '__new' ? '' : value)} options={[
           ...(config?.profiles ?? []).map((p) => ({ value: p.id, label: `${p.name}${p.id === config?.activeProfileId ? ui(' · 当前使用') : ''}` })),
@@ -122,7 +133,17 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
           <label className="native-config__hint deepseek-key-clear"><input type="checkbox" checked={draft.clearKey} onChange={(e) => edit({ clearKey: e.target.checked, apiKey: '' })} disabled={disabled || !selected?.hasKey} />{ui('移除已保存的密钥')}</label>
         </section>
         <section className="native-config__group" aria-label={ui('模型配置')}><h3>{ui('模型配置')}</h3>
-          <label className="native-config__field"><span>{ui('默认模型')}</span><input value={draft.model} onChange={(e) => edit({ model: e.target.value })} maxLength={200} required disabled={disabled} autoCapitalize="none" autoCorrect="off" spellCheck={false} /></label>
+          <p className="native-config__hint">{ui('同一接口可添加多个模型，默认模型用于新对话，聊天时可随时切换。')}</p>
+          <div className="native-config__mappings">
+            <div className="native-config__model-header deepseek-model-header" aria-hidden="true"><span>{ui('默认模型')}</span><span>{ui('显示名称')}</span><span>{ui('实际请求模型')}</span><span /></div>
+            {draft.models.map((entry, index) => <div className="native-config__model-row deepseek-model-row" key={index}>
+              <label className="deepseek-model-default"><input type="radio" name="deepseek-default-model" checked={draft.model === entry.model} onChange={() => edit({ model: entry.model })} disabled={disabled} aria-label={uiFormat('设为默认模型：{0}', entry.displayName || entry.model || String(index + 1))} /><span>{ui('默认')}</span></label>
+              <label className="native-config__field"><span className="native-config__mobile-label">{ui('显示名称')}</span><input value={entry.displayName} onChange={(e) => editModel(index, { displayName: e.target.value })} placeholder={ui('留空使用模型 ID')} maxLength={80} disabled={disabled} aria-label={uiFormat('模型 {0} 显示名称', String(index + 1))} /></label>
+              <label className="native-config__field"><span className="native-config__mobile-label">{ui('实际请求模型')}</span><input value={entry.model} onChange={(e) => editModel(index, { model: e.target.value })} maxLength={200} required disabled={disabled} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label={uiFormat('模型 {0} 实际请求模型', String(index + 1))} /></label>
+              <button className="theme-notification-toggle deepseek-model-remove" type="button" onClick={() => removeModel(index)} disabled={disabled || draft.models.length <= 1} title={ui(draft.models.length <= 1 ? '至少保留一个模型' : '删除模型')} aria-label={uiFormat('删除模型 {0}', String(index + 1))}><Trash2 size={15} /></button>
+            </div>)}
+          </div>
+          <div className="native-config__actions"><button className="theme-notification-toggle" type="button" disabled={disabled} onClick={() => edit({ models: [...draft.models, { model: '', displayName: '' }] })}><Plus size={15} />{ui('添加模型')}</button></div>
         </section>
         <div className="native-config__actions">
           <button className="theme-notification-toggle" type="submit" value="apply" disabled={disabled}><Save size={15} />{busy === 'apply' ? ui('保存中…') : ui('保存并应用')}</button>
@@ -140,7 +161,7 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
           {entry.ok ? <CircleCheck size={17} /> : <CircleX size={17} />}<div><strong>{entry.model}</strong><p>{uiMessage(entry.message)}</p></div><small>{(entry.latencyMs / 1000).toFixed(1)} {ui('秒')}</small>
         </div>)}
       </div> : null}
-      <div className="native-config__footnote"><p className="native-config__hint">{ui('测试使用当前表单发起简短请求，可能产生少量 API 费用；不修改正在使用的配置。')}</p><p className="native-config__hint">{ui('第三方接口使用此处保存的密钥，也可使用后台 DEEPSEEK_API_KEY 环境变量；留空保留已保存密钥。')}</p></div>
+      <div className="native-config__footnote"><p className="native-config__hint">{ui('测试会向当前表单中的每个模型发起简短请求，可能产生少量 API 费用；不会保存或应用修改。')}</p><p className="native-config__hint">{ui('第三方接口使用此处保存的密钥，也可使用后台 DEEPSEEK_API_KEY 环境变量；留空保留已保存密钥。')}</p></div>
     </div>
   </section>
 }

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { localEngineOrigin, readLocalEndpoint } from './local-endpoints.mjs'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Existing installed services invoke this file without flags. Keep their
@@ -11,7 +12,7 @@ const serverRoot = join(projectRoot, 'server')
 const localViteEntrypoint = join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js')
 const workspaceViteEntrypoint = join(projectRoot, '..', 'node_modules', 'vite', 'bin', 'vite.js')
 const viteEntrypoint = existsSync(localViteEntrypoint) ? localViteEntrypoint : workspaceViteEntrypoint
-const webOrigin = process.env.DEVWISP_WEB_ORIGIN || process.env.CODEX_REMOTE_WEB_ORIGIN || 'http://127.0.0.1:26546'
+const webOrigin = process.env.DEVWISP_WEB_ORIGIN || process.env.CODEX_REMOTE_WEB_ORIGIN || `${process.env.DEVWISP_TLS === '1' ? 'https' : 'http'}://127.0.0.1:26546`
 const isWindows = process.platform === 'win32'
 const configuredPython = process.env.DEVWISP_PYTHON
 const configuredCodex = process.env.DEVWISP_COMMAND
@@ -73,7 +74,7 @@ function cleanCodexEnvironment() {
 
 async function engineReady() {
   try {
-    const response = await fetch('http://127.0.0.1:18766/health')
+    const response = await readLocalEndpoint(`${localEngineOrigin()}/health`)
     return response.ok
   } catch {
     return false
@@ -82,9 +83,9 @@ async function engineReady() {
 
 async function webReady() {
   try {
-    const response = await fetch(webOrigin, { signal: AbortSignal.timeout(1_500) })
+    const response = await readLocalEndpoint(webOrigin)
     if (!response.ok) return false
-    const html = await response.text()
+    const html = response.text
     return ['Dev Wisp', 'DevWisp', 'Code Remote'].some((title) => html.includes(`<title>${title}</title>`))
   } catch {
     return false
@@ -282,6 +283,7 @@ async function main() {
 
 process.on('SIGINT', () => void shutdown(130))
 process.on('SIGTERM', () => void shutdown(143))
+if (isWindows) process.on('SIGBREAK', () => void shutdown(130))
 
 main().catch(async (error) => {
   console.error(error instanceof Error ? error.message : error)

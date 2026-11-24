@@ -3,7 +3,7 @@
 <p align="center"><img src="public/devwisp-robot.svg" alt="DevWisp robot logo" width="96"></p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/web%20version-0.143.0--dev.1-orange?style=flat-square" alt="Web version 0.143.0-dev.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/web%20version-0.159.0--dev.1-orange?style=flat-square" alt="Web version 0.159.0-dev.1"></a>
   <a href="https://github.com/wottyup/devwisp/stargazers"><img src="https://img.shields.io/github/stars/wottyup/devwisp?style=flat-square" alt="GitHub stars"></a>
   <a href="https://github.com/wottyup/devwisp/forks"><img src="https://img.shields.io/github/forks/wottyup/devwisp?style=flat-square" alt="GitHub forks"></a>
   <a href="https://github.com/wottyup/devwisp/issues"><img src="https://img.shields.io/github/issues/wottyup/devwisp?style=flat-square" alt="Open issues"></a>
@@ -19,6 +19,49 @@
 
 Remotely view and control Codex and Claude Code running on your development computer from a mobile browser or native Android app. Supports session history, real-time message exchange, model selection, attachments, workspace files, and a terminal; the coding assistants run on the development computer.
 
+## Workspace file browser
+
+Use the list/grid controls at the top of the file browser to change the layout.
+On desktop, choose **Open file browser in a window** to drag, resize or maximize
+the browser; **Dock to right sidebar** restores the sidebar. Grid columns adapt
+to the available width, and overflowing rows scroll. The layout preference and
+window position/size are remembered locally. Opening a folder in grid view
+navigates into it; **Up** returns to its parent. Search, file actions and unsaved
+editor drafts remain available when docking or undocking. Mobile uses the
+existing drawer with list/grid controls.
+
+## Antigravity (Web Preview)
+
+Install the official Linux CLI with the installer at
+https://antigravity.google/cli/install.sh. Dev Wisp discovers `agy` on `PATH`
+or in `~/.local/bin`; set `DEVWISP_ANTIGRAVITY_COMMAND` for another executable.
+Open **Settings → Antigravity → Open login terminal** to run `agy acp --login`.
+Complete Google authorization in your browser, paste the returned code into the
+terminal, then click **Check connection**. Credentials stay in the official
+CLI's local store. Do not paste credentials into a chat.
+
+Choose **Settings → Antigravity → View quota** to see the account plan and
+remaining/used five-hour and weekly allowance by model group, with local reset
+times and a manual refresh. The backend reads the official CLI's saved login
+and queries the official quota service; credentials stay on the host. Missing
+values remain unknown, and a failed refresh marks the last successful result
+as stale. Account allowance percentages are separate from chat-token counts.
+
+The fourth chat mode uses the official ACP interface for native sessions,
+streaming replies, account-provided model/thinking selectors, tool activity,
+web permission decisions, attachments, workspace changes and cancellation.
+This preview supports individual and concurrent chats. Group membership,
+in-turn steering, Dev Wisp SSH/terminal tools and plugin management are not
+integrated. Native Antigravity permissions and installed native tools still
+apply. A web approval grants one operation; it does not create a permanent rule.
+ACP context-window usage is not an exact per-request token count; missing token
+measurements remain unknown in Dev Wisp's usage ledger.
+
+Some QEMU CPU configurations omit `pclmul`, which the current official Linux
+CLI requires. If the CLI reports this error, enable host CPU passthrough in
+your virtual-machine configuration before logging in. Dev Wisp displays this
+startup error instead of reporting the CLI as ready.
+
 ## Team Chats (Web Preview)
 
 Chat and Teamwork share the same conversation sidebar, settings, usage views and workspace panel. Click **New team chat** to create an empty group immediately. Add Codex, Claude or DeepSeek with **+** inside the group; the same engine can join more than once. There are no required roles or setup form. The engines must already be installed and configured.
@@ -27,7 +70,9 @@ To bring an existing conversation with its context, right-click it in the left s
 
 The group uses the same composer as single chats: paste or upload images and documents, translate input, select model and permission settings, schedule messages, and edit or reorder the queue. Drafts, attachments and queues are isolated by group. In mixed groups, choose the engine above the composer to edit that engine’s settings; each message keeps its own settings snapshot. You do not need to create a single chat first.
 
-Write a message in the group as you would in a single chat. Members discuss in parallel using the same snapshot of the conversation, with native read-only permissions. Start with **@** to choose who responds (for example, `@Codex 2` or multiple leading mentions). `@Codex`, `@Claude` and `@DeepSeek` work when the engine has one member; use numbered names when there are several. Without a mention, or with `@all` / `@所有人`, everyone participates. Responses stay in the group, and the next round includes all participants’ previous results; very long replies are excerpted without dropping a participant, while the complete messages stay in the history.
+Concurrent individual and team chats share one input area below all open windows. Select a window to compose for that conversation. Opening or closing a concurrent team chat preserves the existing individual-chat input and its attachments; each group retains its own drafts, settings and queued-message edits.
+
+Write a message in the group as you would in a single chat. Explicit operational requests such as building, running tests or restarting go directly to one executor, with optional read-only verification by another member. Leading mentions select the eligible executor; otherwise the group manager (or first member in older groups) handles the operation. The executor retains your selected engine permissions and approval settings. Completed operations have their own status and do not count as code-review approval. Interrupted operations check their native history before an explicit retry, and uncertain submissions are never automatically replayed. On Linux with systemd, restarting Dev Wisp itself uses an independent restart job with a durable receipt and checks the new service instance; scheduling alone does not count as success. Other installations report that limitation instead of killing the current service. Members discuss in parallel using the same snapshot of the conversation, with native read-only permissions. Start with **@** to choose who responds (for example, `@Codex 2` or multiple leading mentions). `@Codex`, `@Claude` and `@DeepSeek` work when the engine has one member; use numbered names when there are several. Without a mention, or with `@all` / `@所有人`, everyone participates. Responses stay in the group, and the next round includes all participants’ previous results; very long replies are excerpted without dropping a participant, while the complete messages stay in the history.
 
 When the current request calls for implementation and the discussion yields a workable proposal, a read-only planning pass assigns specific files, owners and dependencies. Independent tasks run in separate development snapshots; overlapping files, dependencies and a member’s own tasks are serialized. Each snapshot includes the project’s existing uncommitted changes. The backend integrates only assigned files after checking that the source has not changed. Incomplete work, out-of-scope changes or integration conflicts pause development and retain the isolated work for inspection. Successful temporary workspaces are cleaned, and a final read-only pass checks and summarizes the integrated result. No mode switch or extra page is needed; ordinary discussion stops after its replies, and uncertain plans stay in discussion rather than writing files.
 
@@ -115,6 +160,8 @@ pnpm --filter devwisp start
 
 On Linux/macOS the chat terminal keeps sessions alive with tmux; on Linux run `sudo apt-get install tmux`, on macOS run `brew install tmux`. When using systemd, also install `devwisp-tmux.service` above so the tmux shell can reconnect after the Python service restarts. Sessions are cleaned up after a computer reboot, when the tmux service is stopped manually, when you type `exit`, when a session is idle for 30 minutes, or when there are more than 10 unattached sessions. Native Windows terminals keep temporary-shell behavior.
 
+If an API works in your terminal but fails from the systemd service, check the service's proxy environment. Shell proxy settings are not inherited automatically. Set `HTTP_PROXY` and `HTTPS_PROXY` to your existing HTTP proxy in a service environment file or systemd drop-in, and set `NO_PROXY` to include localhost and the LAN addresses you use. For Node.js 24 runtimes using built-in fetch, also set `NODE_USE_ENV_PROXY=1`. Apply the environment with a service restart when other conversations are idle; keep TLS certificate verification enabled. A provider's country or region restriction can return HTTP 403 even when the API key is valid.
+
 ## SSH MCP Remote Servers
 
 In the web UI, go to Settings → SSH MCP Servers and enter the server IP or hostname, port, username, and password; you can add multiple hosts. SSH passwords are stored on the computer running DevWisp, and the settings page never echoes saved passwords. After saving, new or reopened Codex conversations use the latest settings; running conversations are unaffected. SSH MCP currently connects only to Codex; Claude Code's command approval cannot yet be forwarded to the web UI.
@@ -153,7 +200,7 @@ Build output goes to `devwisp/dist`. `pnpm start` builds automatically and serve
 
 ### Local DeepSeek Harness
 
-Install the pinned Python dependencies with `.venv/bin/python -m pip install -r server/requirements.txt` (Windows: `.venv\Scripts\python`). This includes the official Harness SDK and its native `dsh` runtime; no system Node.js is required for ordinary SDK operation. Click the **DeepSeek Harness** logo among the three engine buttons in the chat header, then configure the protocol, model, API URL and API key under **Settings → DeepSeek API**. Third-party APIs support **OpenAI Responses**, **Anthropic Messages** and **OpenAI Chat Completions** through Harness’s native drivers, including streaming and tool calls. Enter the API base URL (optionally ending in `/v1`), without `/responses`, `/messages` or `/chat/completions`; version suffixes are normalized for each driver. Use the model identifier supplied by your provider. Save multiple named profiles for primary and backup providers. **Save configuration** stores an edit without changing the active provider; **Save and apply** switches it for the next turn and updates the active DeepSeek chat model without losing session history. **Test connection** sends a small real request using the current form and the selected profile’s saved key when the key field is blank; it does not save or apply changes. It may incur a small API charge. Existing single-provider settings are imported automatically.
+Install the pinned Python dependencies with `.venv/bin/python -m pip install -r server/requirements.txt` (Windows: `.venv\Scripts\python`). This includes the official Harness SDK and its native `dsh` runtime; no system Node.js is required for ordinary SDK operation. Click the **DeepSeek Harness** logo among the three engine buttons in the chat header, then configure the protocol, model, API URL and API key under **Settings → DeepSeek API**. Third-party APIs support **OpenAI Responses**, **Anthropic Messages** and **OpenAI Chat Completions** through Harness’s native drivers, including streaming and tool calls. Enter the API base URL (optionally ending in `/v1`), without `/responses`, `/messages` or `/chat/completions`; version suffixes are normalized for each driver. Use the model identifier supplied by your provider. Save multiple named profiles for primary and backup providers. Each profile can contain multiple model IDs with optional display names and a default model. Add or remove models under **Model configuration**, then switch them directly from the chat model selector; normal and group chats use the same applied model list. Existing single-model profiles are imported automatically. **Save configuration** stores an edit without changing the active provider; **Save and apply** switches it for the next turn and updates the active DeepSeek chat model without losing session history. **Test connection** sends a small real request to each configured model using the current form and the selected profile’s saved key when the key field is blank; it does not save or apply changes. It may incur a small API charge. Existing single-provider settings are imported automatically.
 
 The backend also accepts `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL`. Native Harness credentials continue to work for the official DeepSeek route; third-party routes use the saved key or `DEEPSEEK_API_KEY` and do not fall back to unrelated OpenAI/Anthropic credentials. Keys are stored only in the private backend configuration and are never returned to the browser.
 
@@ -165,7 +212,7 @@ The SDK is pinned to `0.2.2rc2`, a developer preview. Its Linux x64 flock addon 
 
 ### Chat token usage
 
-The web composer displays a compact **Chat tokens** total beneath the input. It follows the selected conversation and updates through the existing paired chat connection as soon as the engine returns usage; incomplete reporting is labeled explicitly. The project dashboard also refreshes on usage events. Initial loads, reconnects and returning to the page recover the latest saved counts; a 30-second fallback supports older connections. If an engine reports usage only at request completion, counters update then rather than estimating consumption from generated text.
+The web composer displays compact **Chat tokens**, **Today** and **Total tokens** counters beneath the input. **Today** covers all conversations and engines, grouped by turn start date in the current device’s time zone, and rolls over at local midnight. The chat counter follows the selected conversation; all three counters update through the existing paired chat connection as soon as an engine returns usage. Hover over or tap a counter to view model usage and reporting coverage for its scope. The project dashboard also refreshes on usage events. Initial loads, reconnects and returning to the page recover the latest saved counts; a 30-second fallback supports older connections. If an engine reports usage only at request completion, counters update then rather than estimating consumption from generated text.
 
 Open **Token usage → Project usage** to see usage returned by Codex, Claude Code and DeepSeek Harness for chats started through Dev Wisp, including third-party API providers. Filter by date, engine or model, view daily trends and open individual turns. Counters are stored locally in `chat-usage.sqlite3` alongside shared state and survive service restarts; no prompts, replies or API keys are stored in the ledger.
 

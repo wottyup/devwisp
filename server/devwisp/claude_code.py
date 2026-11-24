@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 from .claude_errors import api_error_message, is_known_persisted_api_error, stream_error_state
 from .browser_payload import browser_item
 from .claude_native_history import scan_native_sessions
-from .claude_stream import ClaudeReplyText
+from .claude_stream import ClaudeReplyText, ClaudeThinkingStream
 from .local_usage import ClaudeUsage, LocalUsageStore, track
 from .codex_app_server import WorkspaceSnapshot, snapshot_workspace, workspace_change_entries, workspace_snapshot_changes
 from .permission_prompt import MCP_SERVER_NAME, MCP_TOOL_FULL_NAME, PermissionPromptBroker
@@ -929,6 +929,7 @@ class ClaudeCodeServer:
         pending_stream_records: list[dict[str, Any]] = []
         suppress_api_error_stream = False
         reply_text = ClaudeReplyText()
+        thinking_stream = ClaudeThinkingStream()
         tool_items: dict[str, dict[str, Any]] = {}
         result_error: str | None = None
         completed_at = _now()
@@ -1113,6 +1114,19 @@ class ClaudeCodeServer:
                 if not isinstance(record, dict):
                     continue
                 await usage.observe(record)
+                thinking = thinking_stream.consume(record)
+                if thinking is not None:
+                    thinking_id, thinking_delta = thinking
+                    if thinking_delta is None:
+                        await self.emit({'type': 'notification', 'method': 'item/started', 'params': {
+                            'threadId': thread_id, 'turnId': turn_id,
+                            'item': {'id': f'thinking-{turn_id}-{thinking_id}', 'type': 'reasoning'},
+                        }})
+                    else:
+                        await self.emit({'type': 'notification', 'method': 'item/reasoning/textDelta', 'params': {
+                            'threadId': thread_id, 'turnId': turn_id,
+                            'itemId': f'thinking-{turn_id}-{thinking_id}', 'delta': thinking_delta,
+                        }})
                 record_type = record.get("type")
                 if record_type == "system" and record.get("subtype") == "init":
                     received_init = True

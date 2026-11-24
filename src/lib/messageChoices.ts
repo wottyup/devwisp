@@ -9,6 +9,14 @@ export interface MessageChoiceContent {
   onlyChoices: boolean
 }
 
+/** Routine workflow transitions are handled by the group scheduler. */
+export function isGroupWorkflowChoice(group: MessageChoiceGroup): boolean {
+  const labels = group.options.map((option) => option.replace(/[*_`]/g, '').replace(/[（(][^）)]*[）)]/g, '').trim())
+  const start = /^(?:(?:现在|直接|立即)?(?:开始|进入|继续|恢复)(?:开发|实施|编码|执行(?:任务)?|当前任务|原任务)|(?:start|begin|continue|resume) (?:development|implementation|coding|the task))\s*[。.!！]?$/i
+  const defer = /^(?:(?:先|继续|仅)?(?:讨论|聊聊)|暂不(?:开发|开始)?|稍后(?:再说|开发)?|取消|结束|停止|(?:discuss|wait|later|cancel|stop|finish)(?: for now)?)\s*[。.!！]?$/i
+  return labels.some((label) => start.test(label)) && labels.every((label) => start.test(label) || defer.test(label))
+}
+
 const optionLine = /^\s*([-*+]|\d{1,2}[.)、])\s+(.+?)\s*$/u
 const fenceLine = /^\s{0,3}(?:```|~~~)/u
 

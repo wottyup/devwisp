@@ -198,14 +198,22 @@ def browser_thread(thread: dict[str, Any]) -> dict[str, Any]:
 
 
 _GLOBAL_NOTIFICATIONS = {"thread/name/updated", "thread/deleted", "turn/started", "turn/completed", "nativeConfig/changed", "usage/local/updated"}
+_SPEED_DELTAS = {
+    "item/agentMessage/delta": "body",
+    "reasoning/summaryTextDelta": "summary",
+    "item/reasoning/summaryTextDelta": "summary",
+    "item/reasoning/textDelta": "reasoning",
+}
+_SPEED_TOOL_TYPES = {"commandexecution", "filechange", "mcptoolcall", "dynamictoolcall", "collabagenttoolcall", "websearch"}
 _DETAIL_NOTIFICATIONS = {
     "item/started", "item/completed", "item/agentMessage/delta",
     "item/fileChange/patchUpdated", "turn/workspaceChanges", "turn/plan/updated",
-    "reasoning/summaryTextDelta",
+    *_SPEED_DELTAS,
 }
 
 
-def browser_event(event: dict[str, Any], *, thread_id: str | None = None, filter_thread: bool = False) -> dict[str, Any] | None:
+def browser_event(event: dict[str, Any], *, thread_id: str | None = None, filter_thread: bool = False,
+                  speed_thread_ids: set[str] | None = None) -> dict[str, Any] | None:
     if event.get("type") != "notification":
         # Approval requests and delivery receipts must retain their full data.
         return event
@@ -218,6 +226,21 @@ def browser_event(event: dict[str, Any], *, thread_id: str | None = None, filter
     turn = params.get("turn")
     event_thread_id = params.get("threadId") or (turn.get("threadId") if isinstance(turn, dict) else None)
     if filter_thread and method in _DETAIL_NOTIFICATIONS and event_thread_id and event_thread_id != thread_id:
+        if event_thread_id in (speed_thread_ids or ()):
+            if method in _SPEED_DELTAS:
+                return {'type': 'notification', 'method': 'usage/speed/delta', 'params': {
+                    **_pick(params, ('threadId', 'turnId', 'itemId', 'delta', 'summaryIndex', 'contentIndex')),
+                    'kind': _SPEED_DELTAS[method],
+                }}
+            item = params.get('item')
+            if method in {'item/started', 'item/completed'} and isinstance(item, dict):
+                kind = str(item.get('type', '')).replace('_', '').replace('-', '').lower()
+                if kind in _SPEED_TOOL_TYPES or kind == 'reasoning' and method == 'item/started':
+                    return {'type': 'notification', 'method': 'usage/speed/phase', 'params': {
+                        **_pick(params, ('threadId', 'turnId')), 'itemId': item.get('id'),
+                        'phase': 'thinking' if kind == 'reasoning' else 'tools',
+                        'status': 'started' if method == 'item/started' else 'completed',
+                    }}
         return None
     result = _pick(params, ("threadId", "turnId", "itemId"))
     if method in {"turn/started", "turn/completed"} and isinstance(turn, dict):
@@ -226,8 +249,8 @@ def browser_event(event: dict[str, Any], *, thread_id: str | None = None, filter
             result["stale"] = True
     elif method in {"item/started", "item/completed"} and isinstance(params.get("item"), dict):
         result["item"] = browser_item(params["item"])
-    elif method == "item/agentMessage/delta":
-        result.update(_pick(params, ("delta",)))
+    elif method in _SPEED_DELTAS:
+        result.update(_pick(params, ("delta", "summaryIndex", "contentIndex")))
     elif method in {"item/fileChange/patchUpdated", "turn/workspaceChanges"}:
         result["changes"] = browser_changes(params.get("changes", []))
     elif method == "thread/name/updated":

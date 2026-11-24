@@ -1220,6 +1220,8 @@ class MainActivity : Activity() {
     private lateinit var composerSurface: LinearLayout
     private lateinit var composerFileChanges: LinearLayout
     private var expandedComposerFileChangesTurnId: String? = null
+    private var composerFileChangesCleanup: (() -> Unit)? = null
+    private var composerFileChangesDetails: ScrollView? = null
     private lateinit var composerGlowDrawable: ComposerGlowDrawable
     private var composerGlowAnimator: ValueAnimator? = null
     private var composerGlowRunning = false
@@ -1481,6 +1483,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        composerFileChangesCleanup?.invoke()
+        composerFileChangesCleanup = null
         preferencePopup?.dismiss()
         updateCheckDialog?.let(::dismissUpdateCheckDialog)
         dismissUpdateDownloadDialog()
@@ -2112,6 +2116,8 @@ class MainActivity : Activity() {
     }
 
     private fun renderHome() {
+        composerFileChangesCleanup?.invoke()
+        composerFileChangesCleanup = null
         preferencePopup?.dismiss()
         closeWebPreview()
         root = ChatRootLayout(this).apply { isFocusableInTouchMode = true }
@@ -2393,8 +2399,13 @@ class MainActivity : Activity() {
         composerFileChanges = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            background = rounded(OPAQUE_PANEL, dp(10), BORDER, dp(1))
+            elevation = dp(2).toFloat()
         }
-        composerDock.addView(composerFileChanges, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(3) })
+        root.addView(composerFileChanges, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(12)
+            rightMargin = dp(12)
+        })
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11) + systemInsetLeft, dp(8), dp(11) + systemInsetRight, dp(6))
@@ -2661,6 +2672,18 @@ class MainActivity : Activity() {
         composer.addView(footer, LinearLayout.LayoutParams(MATCH, dp(footerHeight)))
         composerDock.addView(composer, LinearLayout.LayoutParams(MATCH, WRAP))
         page.addView(composerDock, LinearLayout.LayoutParams(MATCH, WRAP))
+        val overlayRoot = root
+        val overlayDock = composerDock
+        val overlayFiles = composerFileChanges
+        val positionFiles = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionComposerFileChanges() }
+        overlayRoot.addOnLayoutChangeListener(positionFiles)
+        overlayDock.addOnLayoutChangeListener(positionFiles)
+        overlayFiles.addOnLayoutChangeListener(positionFiles)
+        composerFileChangesCleanup = {
+            overlayRoot.removeOnLayoutChangeListener(positionFiles)
+            overlayDock.removeOnLayoutChangeListener(positionFiles)
+            overlayFiles.removeOnLayoutChangeListener(positionFiles)
+        }
         if (queueEditItem != null) {
             queueEditBar.visibility = View.VISIBLE
             composerInput.hint = tr("编辑排队消息…")
@@ -9021,8 +9044,47 @@ class MainActivity : Activity() {
         return historyRunningId ?: liveId
     }
 
+    private fun positionComposerFileChanges() {
+        if (!::composerFileChanges.isInitialized || composerFileChanges.visibility != View.VISIBLE ||
+            !::composerDock.isInitialized || root.height == 0) return
+        val rootLocation = IntArray(2)
+        val dockLocation = IntArray(2)
+        root.getLocationInWindow(rootLocation)
+        composerDock.getLocationInWindow(dockLocation)
+        val bottom = dockLocation[1] - rootLocation[1] - dp(3)
+        val headerLocation = IntArray(2)
+        headerView.getLocationInWindow(headerLocation)
+        val top = (headerLocation[1] - rootLocation[1] + headerView.height + dp(8)).coerceAtLeast(systemInsetTop + dp(8))
+        val available = (bottom - top).coerceAtLeast(0)
+        val width = (root.width - dp(24)).coerceAtLeast(0)
+        composerFileChanges.getChildAt(0)?.let { heading ->
+            heading.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST))
+            composerFileChangesDetails?.takeIf { it.visibility == View.VISIBLE }?.let { details ->
+                val limit = min(dp(110), (available - heading.measuredHeight).coerceAtLeast(0))
+                details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST))
+                if (details.layoutParams.height != details.measuredHeight) {
+                    details.layoutParams = details.layoutParams.apply { height = details.measuredHeight }
+                }
+            }
+        }
+        composerFileChanges.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST),
+        )
+        val height = composerFileChanges.measuredHeight
+        val params = composerFileChanges.layoutParams as FrameLayout.LayoutParams
+        if (params.height != height) {
+            params.height = height
+            composerFileChanges.layoutParams = params
+        }
+        composerFileChanges.translationY = (bottom - height).coerceAtLeast(top).toFloat()
+    }
+
     private fun updateComposerFileChanges() {
         if (!::composerFileChanges.isInitialized) return
+        composerFileChangesDetails = null
         composerFileChanges.removeAllViews()
         val turns = activeThread?.optJSONArray("turns") ?: JSONArray()
         val turn = turns.optJSONObject(turns.length() - 1)
@@ -9030,7 +9092,10 @@ class MainActivity : Activity() {
         val activeTurn = turn?.takeIf { it.optString("id") == turnId }
         val entries = if (turnId.isNotBlank()) fileChangesForTurn(turnId, activeTurn, activeThread) else emptyList()
         composerFileChanges.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
-        if (entries.isEmpty()) return
+        if (entries.isEmpty()) {
+            expandedComposerFileChangesTurnId = null
+            return
+        }
         val additions = entries.sumOf { it.additions }
         val deletions = entries.sumOf { it.deletions }
         val heading = LinearLayout(this).apply {
@@ -9063,11 +9128,14 @@ class MainActivity : Activity() {
             addView(details, FrameLayout.LayoutParams(MATCH, WRAP))
         }
         composerFileChanges.addView(detailsScroll, LinearLayout.LayoutParams(MATCH, if (entries.size > 3) dp(110) else WRAP))
+        composerFileChangesDetails = detailsScroll
         heading.setOnClickListener {
             expandedComposerFileChangesTurnId = if (expandedComposerFileChangesTurnId == turnId) null else turnId
             detailsScroll.visibility = if (expandedComposerFileChangesTurnId == turnId) View.VISIBLE else View.GONE
             chevron.setPixelAwareImageResource(iconResource(if (detailsScroll.visibility == View.VISIBLE) "chevron_up" else "chevron_down"))
+            positionComposerFileChanges()
         }
+        positionComposerFileChanges()
     }
 
     private fun addFileChangeSummary(turnId: String, entries: List<FileChangeEntry>) {

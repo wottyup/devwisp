@@ -1,0 +1,13 @@
+/* Group conversations share the native message UI, including custom themes. */
+.group-chat-message { min-width: 0; }
+.group-chat-message .chat-message { margin-bottom: 20px; }
+.group-chat-message .group-reply-focus { font-size: var(--chat-font-size); }
+.group-member-details { min-width: 0; margin: 12px 0; font-size: 12px; color: inherit; }
+.group-member-details summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; gap: 6px; }
+.group-member-details summary::before { content: '▸'; }
+.group-member-details[open] > summary::before, .group-member-details details[open] > summary::before { content: '▾'; }
+.group-member-details > details { margin-left: 8px; }
+.group-member-history { min-width: 0; padding: 8px; border-left: 1px solid var(--line); }
+.group-history-more, .group-scroll-bottom { display: block; margin: 4px auto 12px; padding: 8px 12px; min-height: 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--thread-row-panel-surface); color: inherit; cursor: pointer; font: inherit; font-size: 12px; }
+.group-scroll-bottom { flex: 0 0 auto; margin-bottom: 4px; }
+@media (pointer: coarse) { .group-member-details summary, .group-history-more, .group-scroll-bottom { min-height: 44px; } }

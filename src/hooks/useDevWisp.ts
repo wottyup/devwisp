@@ -40,8 +40,11 @@ import { eventTimestamp, latestTurnState, resolveTurnStartedAt } from '../lib/tu
 import { canAutomaticallyAdvanceQueue, completionReleasesQueueBarrier, reconcileQueueRecoveryBarrier, restoreQueueRecoveryBarriers, type QueueRecoveryBarrier, type QueueRecoveryBarriers } from '../lib/queueRecovery'
 import { mergePendingQueuedMessages, visibleQueuedMessages } from '../lib/sharedQueueVisibility'
 import { parseStructuredAssistantQuestions } from '../lib/messageChoices'
+import { approvalThreadId, resolveApproval, upsertApproval } from '../lib/memberRequests'
+import { codexApprovalAttemptKey, codexApprovalType, markApprovalAttempt, permissionApprovalAttemptKey, permissionApprovalType, rememberApprovalType } from '../lib/approvalTypeMemory'
+import { useAutomaticApprovals } from './useAutomaticApprovals'
 
-interface ApprovalRequest {
+export interface ApprovalRequest {
   requestId: string | number
   method: string
   params: Record<string, unknown>
@@ -80,7 +83,7 @@ export type CodexActivityTimelineEntry =
 export interface CodexThreadCompletion {
   threadId: string
   completedAt: number
-  engine: 'codex' | 'claude-code' | 'deepseek-harness'
+  engine: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
 }
 
 export interface SelectThreadOptions {
@@ -144,6 +147,7 @@ interface SendMessageInput {
   translationStatus?: 'pending' | 'failed'
   translationError?: string
   continuePaused?: boolean
+  interruptedTurnId?: string
   sendImmediately?: boolean
   sendDirectly?: boolean
   onDeliveryStatus?: (status: 'sent' | 'queued' | 'unverified') => void
@@ -255,7 +259,7 @@ interface ActiveThreadSelection {
 }
 
 function engineOfThread(thread: CodexThread): ChatEngine {
-  return thread.engine ?? (thread.id.startsWith('deepseek:') ? 'deepseek-harness' : thread.id.startsWith('claude:') ? 'claude-code' : 'codex')
+  return thread.engine ?? (thread.id.startsWith('antigravity:') ? 'antigravity' : thread.id.startsWith('deepseek:') ? 'deepseek-harness' : thread.id.startsWith('claude:') ? 'claude-code' : 'codex')
 }
 
 function updateActiveThreadSelection(current: ActiveThreadSelection, action: SetStateAction<CodexThread | null>): ActiveThreadSelection {
@@ -891,6 +895,7 @@ function sameActiveThread(left: CodexThread | null, right: CodexThread) {
     && left.createdAt === right.createdAt
     && left.status?.type === right.status?.type
     && left.canInterrupt === right.canInterrupt
+    && left.continuationTurnId === right.continuationTurnId
     && left.deepseekAgentPreset === right.deepseekAgentPreset
     && left.deepseekAgentPresetLocked === right.deepseekAgentPresetLocked
 }
@@ -1103,7 +1108,7 @@ function workspaceChangesForTurn(value: unknown, turnId: string): CodexFileChang
   return workspaceFileChange(turnId, workspaceChanges[turnId])
 }
 
-function fileChangesFromThread(thread: { turns?: unknown[] }) {
+export function fileChangesFromThread(thread: { turns?: unknown[] }) {
   const turns = Array.isArray(thread.turns) ? thread.turns : []
   const workspaceChanges = (thread as Record<string, unknown>).devwispWorkspaceChanges
   return turns.reduce<FileChangesByTurn>((groups, turnValue, index) => {
@@ -1131,7 +1136,7 @@ function reconcileFileChangesFromThread(
     : historical
 }
 
-function activityForItem(value: unknown): CodexActivity {
+export function activityForItem(value: unknown): CodexActivity {
   if (!value || typeof value !== 'object') return { label: '正在处理' }
   const item = value as Record<string, unknown>
   const toolName = [item.namespace, item.tool]
@@ -1372,7 +1377,7 @@ function mergeOperationsByTurn(current: OperationsByTurn, incoming: OperationsBy
     : merged
 }
 
-function operationsFromThread(thread: { turns?: unknown[] }): OperationsByTurn {
+export function operationsFromThread(thread: { turns?: unknown[] }): OperationsByTurn {
   const turns = Array.isArray(thread.turns) ? thread.turns.slice(-maxOperationHistoryTurns) : []
   return turns.reduce<OperationsByTurn>((groups, turnValue, index) => {
     if (!turnValue || typeof turnValue !== 'object') return groups
@@ -1481,7 +1486,7 @@ function mergeActivityTimelineByTurn(incoming: ActivityTimelineByTurn, current: 
     : merged
 }
 
-function activityTimelineFromThread(thread: { turns?: unknown[] }): ActivityTimelineByTurn {
+export function activityTimelineFromThread(thread: { turns?: unknown[] }): ActivityTimelineByTurn {
   const turns = Array.isArray(thread.turns) ? thread.turns.slice(-maxOperationHistoryTurns) : []
   return turns.reduce<ActivityTimelineByTurn>((groups, turnValue, turnIndex) => {
     if (!turnValue || typeof turnValue !== 'object') return groups
@@ -1570,7 +1575,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const [updatingApprovalPolicy, setUpdatingApprovalPolicy] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(() => initialActiveThreadId !== null)
   const [error, setError] = useState<string | null>(null)
-  const [approval, setApproval] = useState<ApprovalRequest | null>(null)
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
+  const approval = approvals[0] ?? null
   const [deepseekQuestions, setDeepseekQuestions] = useState<HarnessQuestionRequest[]>([])
   const deepseekQuestionRevision = useRef(0)
   const refreshingDeepseekQuestions = useRef(false)
@@ -1675,13 +1681,21 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const pendingTurnDeliveries = useRef(new Map<string, PendingTurnDelivery>())
   const editingQueuedMessageByThread = useRef<Record<string, string>>({})
   const editingQueuedMessageThreadById = useRef(new Map<string, string>())
+  const queuedEditLeases = useRef(new Map<string, symbol>())
   const deferredQueueAdvanceAfterEdit = useRef(new Set<string>())
 
   useEffect(() => {
     if (!sharedQueueAuthoritative) return
     const timer = window.setInterval(() => {
       for (const [messageId, threadId] of editingQueuedMessageThreadById.current) {
-        void devwispClient.renewQueuedEdit(token, threadId, messageId, queueControllerId.current).catch(() => {})
+        const lease = queuedEditLeases.current.get(messageId)
+        void devwispClient.renewQueuedEdit(token, threadId, messageId, queueControllerId.current).catch((reason) => {
+          if (queuedEditLeases.current.get(messageId) !== lease) return
+          if (reason instanceof RemoteApiError && reason.status === 409) {
+            editingQueuedMessageThreadById.current.delete(messageId)
+            queuedEditLeases.current.delete(messageId)
+          }
+        })
       }
     }, 60_000)
     return () => window.clearInterval(timer)
@@ -2364,7 +2378,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     writerConflictRef.current = false
     setWriterConflict(false)
     activityItemId.current = null
-    setApproval(null)
+    setApprovals((current) => current.filter((request) => approvalThreadId(request) !== threadId))
     setLoadingHistory(false)
     setError(null)
   }, [clearThreadCompletion, clearTurnTimer, persistActiveThread, resetStreamingAssistant, setActiveTurnId, updateQueuedMessages])
@@ -3365,14 +3379,20 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const threadId = activeThreadId.current
     if (!threadId) return false
     const began = await sharedQueueAction(threadId, 'edit/begin', messageId)
-    if (began) editingQueuedMessageThreadById.current.set(messageId, threadId)
+    if (began) {
+      editingQueuedMessageThreadById.current.set(messageId, threadId)
+      queuedEditLeases.current.set(messageId, Symbol())
+    }
     return began
   }, [sharedQueueAction])
 
   const sharedUpdateQueuedMessage = useCallback(async (messageId: string, input: Pick<SendMessageInput, 'prompt' | 'originalText' | 'translation' | 'translationStatus' | 'translationError' | 'images' | 'documents' | 'model' | 'effort' | 'claudeModel' | 'claudeEffort'>) => {
-    const threadId = editingQueuedMessageThreadById.current.get(messageId)
-    const previous = threadId ? serverQueuedMessagesByThreadRef.current[threadId]?.find((message) => message.id === messageId) : undefined
-    if (!threadId || !previous) return false
+    const threadId = editingQueuedMessageThreadById.current.get(messageId) ?? activeThreadId.current
+    if (!threadId || !await sharedQueueAction(threadId, 'edit/begin', messageId)) return false
+    editingQueuedMessageThreadById.current.set(messageId, threadId)
+    queuedEditLeases.current.set(messageId, Symbol())
+    const previous = serverQueuedMessagesByThreadRef.current[threadId]?.find((message) => message.id === messageId)
+    if (!previous) return false
     const text = input.prompt.trim()
     const documents = input.documents ?? []
     try {
@@ -3402,7 +3422,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       void refreshServerQueue(threadId)
       return false
     }
-  }, [applyServerQueueResponse, onUnauthorized, refreshServerQueue, token])
+  }, [applyServerQueueResponse, onUnauthorized, refreshServerQueue, sharedQueueAction, token])
 
   const retryQueuedTranslation = useCallback(async (messageId: string) => {
     const threadId = activeThreadId.current
@@ -3423,9 +3443,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const sharedEndQueuedEdit = useCallback(async (messageId: string) => {
     const threadId = editingQueuedMessageThreadById.current.get(messageId) ?? activeThreadId.current
     if (!threadId) return false
-    const ended = await sharedQueueAction(threadId, 'edit/end', messageId)
-    if (ended) editingQueuedMessageThreadById.current.delete(messageId)
-    return ended
+    editingQueuedMessageThreadById.current.delete(messageId)
+    queuedEditLeases.current.delete(messageId)
+    return sharedQueueAction(threadId, 'edit/end', messageId)
   }, [sharedQueueAction])
 
   const sharedRemoveQueuedMessage = useCallback(async (messageId: string) => {
@@ -3723,7 +3743,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     }
     if (event.type === 'server_request.resolved') {
       const requestId = event.request_id
-      setApproval((current) => current && current.requestId === requestId ? null : current)
+      if (typeof requestId === 'string' || typeof requestId === 'number') {
+        setApprovals((current) => resolveApproval(current, requestId))
+      }
       return
     }
     if (event.type === 'turn.delivery') {
@@ -3747,7 +3769,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         || requestMethod === 'execCommandApproval'
         || requestMethod === 'applyPatchApproval'
       if (supportedApproval && (typeof event.request_id === 'string' || typeof event.request_id === 'number')) {
-        setApproval({ requestId: event.request_id, method: requestMethod, params: event.params ?? {}, approvalScope: event.approvalScope })
+        const request = { requestId: event.request_id, method: requestMethod, params: event.params ?? {}, approvalScope: event.approvalScope }
+        setApprovals((current) => upsertApproval(current, request))
       }
       return
     }
@@ -4140,7 +4163,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       setActivity({ label: '正在整理执行计划' })
       return
     }
-    if (event.method === 'reasoning/summaryTextDelta') {
+    if (['reasoning/summaryTextDelta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta'].includes(event.method ?? '')) {
       setActivity({ label: '正在思考' })
       return
     }
@@ -4277,6 +4300,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       }
       const currentGeneration = ++socketGeneration
       socketRef.current?.close()
+      // A new socket replays pending requests. Resolved requests from an old
+      // connection must not survive into that snapshot.
+      setApprovals([])
       socketRef.current = devwispClient.connect(token, (event) => {
         if (!disposed && currentGeneration === socketGeneration) handleEventRef.current(event)
       }, (nextState) => {
@@ -4722,6 +4748,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       try {
         const result = await devwispClient.continuePausedThread(
           token, threadId, activeEngine !== 'codex' ? queuedPayloadFromInput(input) : undefined,
+          input.interruptedTurnId,
         )
         applyServerQueueResponse(threadId, result.queue)
         if (!result.continued) throw new Error('Codex 没有接受续接请求')
@@ -4941,7 +4968,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         let queue = result.queue
         let sent = result.sent
         let immediateAttemptUnverified = false
-        if (!sent && !delivery.acknowledged && input.sendImmediately && activeEngine !== 'claude-code') {
+        if (!sent && !delivery.acknowledged && input.sendImmediately && !['claude-code', 'antigravity'].includes(activeEngine)) {
           try {
             const immediate = await devwispClient.queueAction(token, thread.id, 'send-now', payload.id)
             queue = immediate.queue
@@ -5018,7 +5045,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       setError(null)
       // A failed automatic start leaves the queue intact. A later normal
       // submission is a useful retry that still preserves message order.
-      if (threadIsReplying && input.sendImmediately && activeEngine !== 'claude-code') void sendQueuedMessageNow(payload.id)
+      if (threadIsReplying && input.sendImmediately && !['claude-code', 'antigravity'].includes(activeEngine)) void sendQueuedMessageNow(payload.id)
       else if (!threadIsReplying) void startNextQueuedMessage(thread.id)
       input.onDeliveryStatus?.('queued')
       return true
@@ -5176,7 +5203,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       interruptRequestedThreadId.current = null
       interruptRequestedTurnId.current = null
       interruptInFlightThreadId.current = null
-      setApproval(null)
+      setApprovals([])
       setHandoffState(true)
       setRuntime((current) => ({ ...current, connected: false, handedOff: true, error: null }))
       setConnectionState('disconnected')
@@ -5216,20 +5243,37 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     }
   }, [handoffInProgress, onUnauthorized, refreshModels, refreshThreads, restoreActiveThread, setConnectionState, setHandoffState, token])
 
-  const respondToApproval = useCallback((response: 'accept' | 'decline' | 'cancel' | Record<string, unknown>, remember?: 'tool' | 'server') => {
-    if (!approval) return false
-    const sent = socketRef.current?.respondToApproval(approval.requestId, response, remember) ?? false
-    if (!sent) setError('连接断开，审批没有送达')
-    return sent
-  }, [approval])
-
-  const respondToClaudePermission = useCallback(async (allow: boolean) => {
-    const request = claudePermissions[0]
+  const respondToApproval = useCallback((response: 'accept' | 'decline' | 'cancel' | Record<string, unknown>, remember?: 'tool' | 'server' | 'type', requestId = approval?.requestId) => {
+    const request = approvals.find((item) => item.requestId === requestId)
     if (!request) return false
+    markApprovalAttempt(codexApprovalAttemptKey(request))
+    if (remember === 'type') {
+      const type = codexApprovalType(request)
+      if (!type || response !== 'accept') { setError('这项请求不支持始终允许'); return false }
+      try { rememberApprovalType(type) }
+      catch { setError('无法保存自动批准规则；本次请求尚未批准。'); return false }
+    }
+    const sent = socketRef.current?.respondToApproval(request.requestId, response, remember === 'type' ? undefined : remember) ?? false
+    if (!sent) setError('连接断开，审批没有送达')
+    else setError(null)
+    return sent
+  }, [approval, approvals])
+
+  const respondToClaudePermission = useCallback(async (allow: boolean, permissionId = claudePermissions[0]?.permissionId, rememberType = false) => {
+    const request = claudePermissions.find((item) => item.permissionId === permissionId)
+    if (!request) return false
+    markApprovalAttempt(permissionApprovalAttemptKey(request))
+    if (rememberType) {
+      const type = permissionApprovalType(request)
+      if (!allow || !type) { setError('这项请求不支持始终允许'); return false }
+      try { rememberApprovalType(type) }
+      catch { setError('无法保存自动批准规则；本次请求尚未批准。'); return false }
+    }
     try {
       await devwispClient.claudePermissionDecision(token, request.threadId, request.permissionId, allow)
       claudePermissionRevision.current += 1
       setClaudePermissions((current) => current.filter((item) => item.permissionId !== request.permissionId))
+      setError(null)
       return true
     } catch (reason) {
       if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
@@ -5237,6 +5281,10 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       return false
     }
   }, [claudePermissions, token, onUnauthorized])
+
+  // The primary controller receives all chats' approval events. Secondary
+  // panes retain manual decisions without submitting duplicate auto-decisions.
+  const { automaticApprovalPending, automaticApprovalFailures } = useAutomaticApprovals(enabled && persistActiveThread, { connection, approvals, claudePermissions, respondToApproval, respondToClaudePermission })
 
   const respondToDeepseekQuestion = useCallback(async (questionId: string, response: HarnessQuestionResponse) => {
     const request = deepseekQuestions.find((item) => item.questionId === questionId)
@@ -5316,7 +5364,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     error,
     updatingApprovalPolicy,
     approval,
+    approvals,
     claudePermission,
+    claudePermissions,
     deepseekQuestions,
     deepseekQuestion,
     respondToDeepseekQuestion,
@@ -5345,6 +5395,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     reclaimForRemote,
     respondToApproval,
     respondToClaudePermission,
+    automaticApprovalPending,
+    automaticApprovalFailures,
     clearThreadCompletion,
     refreshActiveThread,
     updateApprovalPolicy,
@@ -5353,7 +5405,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     queuedMessages, queueRevision, pinRevision, isRunning, runningTurnId,
     isInterrupting, turnStartedAt, activity, fileChangesByTurn, operationsByTurn,
     activityTimelineByTurn, writerConflict, handedOff, handoffInProgress,
-    loadingHistory, error, updatingApprovalPolicy, approval, claudePermission, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
+    loadingHistory, error, updatingApprovalPolicy, approval, approvals, claudePermission, claudePermissions, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
     latestThreadCompletion, refreshThreads, upsertThread, removeDeletedThread,
     renameThread, bindThreadWorkspace, refreshModels, selectThread, createThread,
     sendMessage, stopInterruptedThread, uploadPdfAttachment,
@@ -5362,7 +5414,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     beginEditQueuedMessage, sharedUpdateQueuedMessage, updateQueuedMessage,
     sharedEndQueuedEdit, endEditQueuedMessage, sharedRemoveQueuedMessage,
     removeQueuedMessage, sharedMoveQueuedMessage, interrupt, handoffToLocalCodex, reclaimForRemote,
-    respondToApproval, respondToClaudePermission, clearThreadCompletion, refreshActiveThread, updateApprovalPolicy,
+    respondToApproval, respondToClaudePermission, automaticApprovalPending, automaticApprovalFailures, clearThreadCompletion, refreshActiveThread, updateApprovalPolicy,
   ])
 }
 

@@ -18,6 +18,8 @@ def protocol_result(text: str) -> tuple[str, set[str]]:
     for line in text.splitlines():
         if line.lstrip().startswith(('```', '~~~')):
             fenced = not fenced
+        if not fenced and line.strip().startswith('<devwisp:operation-result>') and line.strip().endswith('</devwisp:operation-result>'):
+            continue
         if not fenced and line.strip() in {DEVELOP_REQUEST, TASK_COMPLETE}:
             markers.add(line.strip())
         else:
@@ -40,7 +42,7 @@ def file_path(value: str) -> str:
     return str(path)
 
 
-def parse_plan(text: str, members: list[str]) -> dict:
+def parse_plan(text: str, members: list[str], *, allow_resume: bool = False) -> dict:
     raw = text.strip()
     if raw.startswith('```') and raw.endswith('```'):
         raw = '\n'.join(raw.splitlines()[1:-1])
@@ -48,13 +50,19 @@ def parse_plan(text: str, members: list[str]) -> dict:
         plan = json.loads(raw)
     except (ValueError, TypeError) as error:
         raise CollaborationError('尚未形成可执行的分工，继续讨论后再开发。') from error
-    if not isinstance(plan, dict) or not isinstance(plan.get('action'), str) or plan['action'] not in {'discuss', 'develop'}:
+    actions = {'discuss', 'develop', 'execute', 'resume'} if allow_resume else {'discuss', 'develop', 'execute'}
+    if not isinstance(plan, dict) or not isinstance(plan.get('action'), str) or plan['action'] not in actions:
         raise CollaborationError('尚未形成可执行的分工，继续讨论后再开发。')
     summary = plan.get('summary')
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 8000:
         raise CollaborationError('分工缺少明确的方案说明，请继续讨论。')
     result = {'action': plan['action'], 'summary': summary.strip(), 'tasks': []}
-    if plan['action'] == 'discuss':
+    if plan['action'] == 'execute':
+        if not isinstance(plan.get('member'), str) or plan['member'] not in members:
+            raise CollaborationError('操作必须分配给本次指定的一名有效成员。')
+        result['member'] = plan['member']
+        return result
+    if plan['action'] != 'develop':
         return result
     tasks = plan.get('tasks')
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 12:
@@ -90,10 +98,11 @@ def parse_plan(text: str, members: list[str]) -> dict:
     return result
 
 
-def next_batch(tasks: list[dict], completed: set[str]) -> list[dict]:
+def next_batch(tasks: list[dict], completed: set[str], unavailable: set[str] | None = None) -> list[dict]:
     """Topological order; overlapping files and a member's own tasks serialize."""
     pending = [task for task in tasks if task['id'] not in completed]
-    ready = [task for task in pending if set(task['dependsOn']) <= completed]
+    ready = [task for task in pending if set(task['dependsOn']) <= completed
+             and task['id'] not in (unavailable or ())]
     selected, occupied, members = [], set(), set()
     for task in ready:
         files = set(task['files'])

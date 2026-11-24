@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import unittest
 import uuid
@@ -24,13 +25,24 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         self.turns = {}
         self.outputs = []
         self.sent = []
+        self.planned = []
         self.create_member = AsyncMock(side_effect=lambda member, cwd, title: f'{member["engine"]}-{title}')
         self.interrupt = AsyncMock()
 
         async def send(member, prompt, readonly):
-            turn_id = f'turn-{len(self.sent)}'
-            self.sent.append((member.copy(), prompt, readonly))
-            status, text = self.outputs.pop(0)
+            owner = self.store.owner(member['threadId'])
+            run = (self.store.get(owner).get('run') or {}) if owner else {}
+            # These lifecycle tests supply ordinary discussion replies. Model
+            # the additional read-only decision without consuming user replies.
+            if run.get('stage') == 'planning':
+                self.assertTrue(readonly)
+                turn_id = f'plan-{len(self.planned)}'
+                self.planned.append((member.copy(), prompt, readonly))
+                status, text = 'completed', json.dumps({'action': 'discuss', 'summary': 'Discussion complete'})
+            else:
+                turn_id = f'turn-{len(self.sent)}'
+                self.sent.append((member.copy(), prompt, readonly))
+                status, text = self.outputs.pop(0)
             self.turns[member['threadId']] = {'turns': [{'id': turn_id, 'status': status, 'items': [{'type': 'agentMessage', 'text': text}]}]}
             return turn_id
 
@@ -344,7 +356,8 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         self.create_member.assert_awaited_once()
         self.assertEqual(len(self.sent), 2)
         self.assertIn('First ordinary reply', self.sent[1][1])
-        self.assertEqual([event['role'] for event in self.store.events(group['id'])], ['human', key, 'human', key])
+        self.assertEqual([event['role'] for event in self.store.events(group['id'])], ['human', key, 'system', 'human', key, 'system'])
+        self.assertEqual(len(self.planned), 2)
 
     async def test_saved_legacy_group_round_resumes_in_original_sequential_order(self):
         group = self.empty_group()
@@ -380,7 +393,8 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(entry[2] for entry in self.sent))
         await self.service.group_message(group['id'], message_id, 'Work together')
         self.assertEqual(len(self.sent), 3)
-        self.assertEqual(len(result['events']), 4)
+        self.assertEqual(len(result['events']), 5)
+        self.assertEqual(len(self.planned), 1)
         with self.assertRaises(CollaborationError):
             await self.service.group_message(group['id'], message_id, 'Other text')
 
@@ -403,6 +417,84 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CollaborationError):
             self.service.add_group_member(group['id'], member_id, {**member, 'model': 'different'})
 
+    async def test_running_member_removal_settles_round_releases_only_departing_member_and_can_chat_again(self):
+        group = self.empty_group()
+        for key in ('first', 'second'):
+            self.service.add_group_member(group['id'], key, {'engine': 'codex', 'model': '', 'threadId': key})
+        self.outputs = [('inProgress', ''), ('inProgress', '')]
+        await self.service.group_message(group['id'], str(uuid.uuid4()), 'Start work')
+        while len(self.sent) < 2:
+            await asyncio.sleep(.01)
+
+        async def stopped(member, turn_id):
+            self.turns[member['threadId']]['turns'][0]['status'] = 'interrupted'
+        self.interrupt.side_effect = stopped
+        self.service._pending_inputs['old-question'] = group['id']
+        result = await self.service.remove_group_member(group['id'], 'first')
+        self.assertEqual(result['status'], 'idle')
+        self.assertEqual(set(result['members']), {'second'})
+        self.assertIsNone(result['run'])
+        self.assertIsNone(self.store.owner('first'))
+        self.assertEqual(self.store.owner('second'), group['id'])
+        self.assertEqual(self.interrupt.await_count, 2)
+        self.assertNotIn('old-question', self.service._pending_inputs)
+        before = self.store.events(group['id'])
+        await self.service.remove_group_member(group['id'], 'first')
+        self.assertEqual(self.store.events(group['id']), before)
+        self.outputs = [('completed', 'Remaining member reply')]
+        await self.service.group_message(group['id'], str(uuid.uuid4()), 'Continue chatting')
+        await self.service._workers[group['id']]
+        self.assertEqual(self.sent[-1][0]['threadId'], 'second')
+        self.assertEqual(self.store.get(group['id'])['status'], 'idle')
+
+    async def test_unconfirmed_interrupt_retains_member_ownership_and_retry_can_remove_last_member(self):
+        group = self.empty_group()
+        self.service.add_group_member(group['id'], 'only', {'engine': 'codex', 'model': '', 'threadId': 'only'})
+        self.outputs = [('inProgress', '')]
+        await self.service.group_message(group['id'], str(uuid.uuid4()), 'Work')
+        while not self.sent:
+            await asyncio.sleep(.01)
+        self.interrupt.side_effect = RuntimeError('Connection unavailable')
+        with self.assertRaisesRegex(CollaborationError, '停止尚未确认'):
+            await self.service.remove_group_member(group['id'], 'only')
+        paused = self.store.get(group['id'])
+        self.assertEqual(paused['status'], 'paused')
+        self.assertTrue(paused['run'])
+        self.assertEqual(self.store.owner('only'), group['id'])
+        self.turns['only']['turns'][0].update(status='completed', items=[{'type': 'agentMessage', 'text': 'Preserved late reply'}])
+        result = await self.service.remove_group_member(group['id'], 'only')
+        self.assertEqual(result['members'], {})
+        self.assertEqual(result['status'], 'idle')
+        self.assertIsNone(self.store.owner('only'))
+        self.assertEqual([entry['text'] for entry in result['events']].count('Preserved late reply'), 1)
+        with self.assertRaisesRegex(CollaborationError, '添加'):
+            await self.service.group_message(group['id'], str(uuid.uuid4()), 'No recipient')
+
+    async def test_member_removal_waits_for_inflight_dispatch_and_retry_keeps_native_reply(self):
+        group = self.empty_group()
+        self.service.add_group_member(group['id'], 'only', {'engine': 'codex', 'model': '', 'threadId': 'only'})
+        self.outputs = [('completed', 'Reply finished during removal')]
+        entered, release = asyncio.Event(), asyncio.Event()
+        send = self.service.send
+
+        async def slow_send(*args):
+            entered.set()
+            await release.wait()
+            return await send(*args)
+        self.service.send = slow_send
+        await self.service.group_message(group['id'], str(uuid.uuid4()), 'Work')
+        await asyncio.wait_for(entered.wait(), 2)
+        with patch('devwisp.collaboration_members.MEMBER_CHANGE_TIMEOUT', .01):
+            with self.assertRaisesRegex(CollaborationError, '在途'):
+                await self.service.remove_group_member(group['id'], 'only')
+        self.assertEqual(self.store.owner('only'), group['id'])
+        release.set()
+        await self.service._workers[group['id']]
+        result = await self.service.remove_group_member(group['id'], 'only')
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual([entry['text'] for entry in result['events']].count('Reply finished during removal'), 1)
+        self.assertFalse(result['members'])
+
     async def test_group_unknown_dispatch_is_not_replayed_and_active_roster_cannot_change(self):
         group = self.empty_group()
         member_id = str(uuid.uuid4())
@@ -419,6 +511,36 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CollaborationError):
             await self.service.remove_group_member(group['id'], member_id)
         self.service.send.assert_awaited_once()
+
+    async def test_resume_while_previous_worker_is_finishing_starts_one_replacement(self):
+        group = self.empty_group()
+        self.service.add_group_member(group['id'], 'member', {'engine': 'codex', 'model': ''})
+        self.outputs = [('failed', 'First reply failed'), ('completed', 'Continued successfully')]
+        finishing, release = asyncio.Event(), asyncio.Event()
+        callbacks = 0
+
+        async def changed(group_id):
+            nonlocal callbacks
+            callbacks += 1
+            if callbacks == 1:
+                finishing.set()
+                await release.wait()
+
+        self.service.on_group_changed = changed
+        await self.service.group_message(group['id'], str(uuid.uuid4()), 'Recover')
+        await asyncio.wait_for(finishing.wait(), 2)
+        previous = self.service._workers[group['id']]
+        self.assertEqual(self.store.get(group['id'])['status'], 'paused')
+        await self.service.resume(group['id'])
+        release.set()
+        await previous
+
+        async def finished():
+            while self.store.get(group['id'])['status'] != 'idle':
+                await asyncio.sleep(.01)
+        await asyncio.wait_for(finished(), 2)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual([e['text'] for e in self.store.events(group['id'])].count('Continued successfully'), 1)
 
     async def test_group_pause_resume_consumes_completed_member_without_duplicate_dispatch(self):
         group = self.empty_group()
@@ -450,7 +572,8 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
         result = self.store.detail(group['id'])
         self.assertEqual(result['status'], 'idle')
         self.assertEqual(len(self.sent), 2)
-        self.assertEqual([event['role'] for event in result['events']], ['human', 'system', 'system', first, second])
+        self.assertEqual([event['role'] for event in result['events']], ['human', 'system', 'system', first, second, 'system'])
+        self.assertEqual(len(self.planned), 1)
 
     async def test_completed_turn_without_handoff_does_not_trigger_reviewer(self):
         self.outputs = [('completed', 'Need a directory decision before editing')]

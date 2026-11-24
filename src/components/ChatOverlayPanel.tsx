@@ -8,7 +8,8 @@ const heightStorageKey = 'devwisp:chat-overlay-height'
 const minimumPanelHeight = 180
 
 interface ChatOverlayPanelProps {
-  layoutKey: 'file-preview' | 'terminal'
+  layoutKey: 'file-preview' | 'terminal' | 'workspace-explorer'
+  docked?: boolean
   ariaLabel: string
   backdropLabel: string
   header: ReactNode
@@ -112,6 +113,7 @@ function panelMinimumHeight(maximum: number) {
 
 export function ChatOverlayPanel({
   layoutKey,
+  docked = false,
   ariaLabel,
   backdropLabel,
   header,
@@ -146,21 +148,21 @@ export function ChatOverlayPanel({
   escapeHandler.current = onEscape ?? onClose
 
   useLayoutEffect(() => {
-    if (hidden) return
+    if (hidden || docked) return
     const registration = registerOverlayEscape(() => escapeHandler.current(), (top) => setLayer(top ? 1 : 0))
     escapeEntry.current = registration.entry
     return () => {
       escapeEntry.current = null
       registration.unregister()
     }
-  }, [hidden])
+  }, [hidden, docked])
 
   useLayoutEffect(() => {
     finishFloatingGesture()
     setInteraction(null)
     resizeStart.current = null
     setResizing(false)
-  }, [desktop, hidden, storageKey, bounds.width, bounds.height])
+  }, [desktop, docked, hidden, storageKey, bounds.width, bounds.height])
 
   useLayoutEffect(() => () => {
     cancelGestureFrame()
@@ -179,7 +181,8 @@ export function ChatOverlayPanel({
   useLayoutEffect(() => {
     // A terminal recovery boundary adds an unpositioned wrapper. Measure the
     // actual containing block instead of that wrapper's content height.
-    const host = backdrop.current?.offsetParent
+    const host = (layoutKey === 'workspace-explorer' ? backdrop.current : null)
+      ?? backdrop.current?.offsetParent
       ?? backdrop.current?.closest('.conversation-pane, .remote-pane-grid')
       ?? backdrop.current?.parentElement
     if (!host) return
@@ -233,11 +236,11 @@ export function ChatOverlayPanel({
   }
 
   function activateWindow() {
-    if (desktop && escapeEntry.current) activateOverlayEscape(escapeEntry.current)
+    if (desktop && !docked && escapeEntry.current) activateOverlayEscape(escapeEntry.current)
   }
 
   function beginFloating(event: ReactPointerEvent<HTMLElement>, kind: 'move' | 'size' | 'height') {
-    if (!desktop || maximized || !event.isPrimary || (event.button !== 0 && event.pointerType !== 'touch')) return
+    if (docked || !desktop || maximized || !event.isPrimary || (event.button !== 0 && event.pointerType !== 'touch')) return
     const target = event.target as HTMLElement
     if (kind === 'move' && target.closest('button, a, input, textarea, select, [contenteditable="true"]')
       && !target.closest('.chat-overlay-panel__move')) return
@@ -384,15 +387,15 @@ export function ChatOverlayPanel({
   }
 
   return (
-    <div ref={backdrop} className={`chat-overlay-backdrop${resizing ? ' chat-overlay-backdrop--resizing' : ''}${desktop ? ' chat-overlay-backdrop--floating' : ''}${interaction ? ` chat-overlay-backdrop--${interaction}` : ''}`} hidden={hidden} style={{ ...(hidden ? { display: 'none' } : {}), ...(desktop ? { zIndex: 31 + layer } : {}) }}>
+    <div ref={backdrop} data-layout-key={layoutKey} className={`chat-overlay-backdrop${docked ? ' chat-overlay-backdrop--docked' : ''}${resizing ? ' chat-overlay-backdrop--resizing' : ''}${desktop && !docked ? ' chat-overlay-backdrop--floating' : ''}${interaction ? ` chat-overlay-backdrop--${interaction}` : ''}`} hidden={hidden} style={{ ...(hidden ? { display: 'none' } : {}), ...(desktop && !docked ? { zIndex: 31 + layer } : {}) }}>
       <button className="chat-overlay-backdrop__dismiss" type="button" aria-label={backdropLabel} tabIndex={-1} onClick={onClose} />
       <section
         ref={panel}
-        className={`chat-overlay-panel${className ? ` ${className}` : ''}${desktop ? ' chat-overlay-panel--floating' : ''}${desktop && maximized ? ' chat-overlay-panel--maximized' : ''}`}
-        style={(desktop ? { left: displayedRect.x, top: displayedRect.y, width: displayedRect.width, height: displayedRect.height } : { '--chat-overlay-height': height === null ? '100%' : `${currentHeight}px` }) as CSSProperties}
-        role="dialog"
-        aria-modal={desktop ? undefined : ariaModal}
-        aria-label={ariaLabel}
+        className={`chat-overlay-panel${className ? ` ${className}` : ''}${desktop && !docked ? ' chat-overlay-panel--floating' : ''}${desktop && !docked && layer > 0 ? ' chat-overlay-panel--active' : ''}${desktop && !docked && maximized ? ' chat-overlay-panel--maximized' : ''}`}
+        style={(docked ? undefined : desktop ? { left: displayedRect.x, top: displayedRect.y, width: displayedRect.width, height: displayedRect.height } : { '--chat-overlay-height': height === null ? '100%' : `${currentHeight}px` }) as CSSProperties}
+        role={docked ? undefined : 'dialog'}
+        aria-modal={docked || desktop ? undefined : ariaModal}
+        aria-label={docked ? undefined : ariaLabel}
         onKeyDown={onKeyDown}
         onPointerDown={onPanelPointerDown}
         onPointerDownCapture={activateWindow}
@@ -425,7 +428,7 @@ export function ChatOverlayPanel({
           aria-valuenow={Math.round(desktop ? displayedRect.height : currentHeight)}
           aria-valuetext={uiFormat("{0} 像素", Math.round(desktop ? displayedRect.height : currentHeight))}
           aria-disabled={desktop && maximized || undefined}
-          tabIndex={desktop && maximized ? -1 : 0}
+          tabIndex={docked || desktop && maximized ? -1 : 0}
           onPointerDown={(event) => desktop ? beginFloating(event, 'height') : beginResize(event)}
           onPointerMove={(event) => desktop ? moveFloating(event) : moveResize(event)}
           onPointerUp={(event) => desktop ? finishFloating(event) : finishResize(event)}

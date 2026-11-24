@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, promises as fs } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, promises as fs } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Agent as HttpsAgent } from 'node:https'
 import { resolve } from 'node:path'
+import { localEngineOrigin, localTlsCertDirectory } from './scripts/local-endpoints.mjs'
 
 const androidPackageName = /^devwisp-android-(\d+)\.(\d+)\.(\d+)(?:-(dev|beta)\.(\d+))?-debug\.apk$/
 
@@ -140,11 +142,21 @@ function androidUpdateMiddleware(artifacts: string) {
   }
 }
 
+const tlsEnabled = process.env.DEVWISP_TLS === '1'
+const tlsCertDir = localTlsCertDirectory()
 const engineProxy = {
-  target: 'http://127.0.0.1:18766',
+  target: localEngineOrigin(),
   changeOrigin: true,
   ws: true,
+  ...(tlsEnabled ? { agent: new HttpsAgent({ ca: readFileSync(resolve(tlsCertDir, 'ca.crt')) }) } : {}),
 }
+
+const previewHttps = tlsEnabled
+  ? {
+      key: readFileSync(resolve(tlsCertDir, 'server.key')),
+      cert: readFileSync(resolve(tlsCertDir, 'server.crt')),
+    }
+  : undefined
 
 export default defineConfig({
   plugins: [react(), {
@@ -176,6 +188,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 26546,
     strictPort: true,
+    ...(previewHttps ? { https: previewHttps } : {}),
     watch: {
       // These are not served by Vite. Android builds in particular create
       // enough directories to exhaust the host's inotify watcher limit.
@@ -196,6 +209,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 26546,
     strictPort: true,
+    ...(previewHttps ? { https: previewHttps } : {}),
     proxy: { '/api': engineProxy },
   },
 })

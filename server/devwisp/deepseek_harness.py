@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 import sys
+import shutil
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from contextlib import suppress
@@ -26,6 +27,7 @@ from .harness_setup import HarnessSetup
 from .harness_observability import HarnessObservability
 from .local_usage import normalize_usage, track
 from .native_engine_config import NativeEngineConfigError, NativeEngineConfigStore
+from .native_engine_connection import REGION_ACCESS_MESSAGE, region_access_blocked
 
 from .claude_code import ClaudeCodeError, ClaudeCodeServer, ClaudeThreadBusyError, _now
 
@@ -52,6 +54,13 @@ def harness_failure_message(reason: Any) -> str:
         error = {}
     message = error.get('message') if isinstance(error.get('message'), str) else ''
     code = error.get('code') if isinstance(error.get('code'), str) else None
+    lower = message.lower()
+    if any(marker in lower for marker in ('eperm', 'eacces', 'permissionerror', 'winerror 5', 'access is denied')):
+        return 'Harness 无法访问本机配置或会话目录，请检查运行服务的 Windows 用户及文件写入权限；无需重填 API 密钥。'
+    if 'session' in lower and 'not found' in lower:
+        return 'Harness 找不到这条对话的原生会话，网页记录仍保留；请核对 Harness 数据目录和运行用户，不要删除已有会话。'
+    if region_access_blocked(message):
+        return REGION_ACCESS_MESSAGE
     if 'koffi.node' in message.lower() and any(term in message.lower() for term in ('module', 'snapshot')):
         return 'DeepSeek Harness 的 Windows 原生组件加载失败，请重启服务以加载运行目录修复。'
     match = re.match(r'^(?:HTTP\s+)?([45][0-9]{2})\b', message)
@@ -59,6 +68,16 @@ def harness_failure_message(reason: Any) -> str:
     if (status in {400, 422} or code == 'INVALID_REQUEST') and any(
             field in message.lower() for field in ('reasoning_effort', 'reasoning.effort', 'reasoning effort')):
         return 'DeepSeek API 不支持所选思考等级，请切换到默认或此模型支持的等级后重试。'
+    # Native PI_AI_ERROR can contain the provider's refusal without an HTTP
+    # status. A 403 content-policy response also differs from failed API auth.
+    if (code or '').lower() in {'content_filter', 'content_filtered', 'content_policy_violation', 'safety_refusal', 'refusal'} or any(
+            phrase in message.lower() for phrase in (
+                'potentially dangerous or harmful content',
+                'violates our content policy',
+                'blocked by content filter',
+                'not able to get into the details of how i was built',
+            )):
+        return 'DeepSeek 接入的模型或服务商拒绝了本次请求，请检查请求内容；已有对话记录已保留。'
     if status in {401, 403} or code in {'AUTHENTICATION_ERROR', 'PERMISSION_DENIED'}:
         return 'DeepSeek API 认证失败或无访问权限，请检查此配置的 API 密钥和模型权限。'
     if status == 404:
@@ -76,6 +95,26 @@ def harness_failure_message(reason: Any) -> str:
     if status in {400, 422} or code == 'INVALID_REQUEST':
         return 'DeepSeek API 拒绝了请求参数，请检查此模型支持的思考等级、接口协议和消息类型。'
     return 'DeepSeek 执行失败，请检查 API 配置、模型和权限。'
+
+
+def harness_exception_message(failure: Exception, stage: str) -> str:
+    # SDK errors may include tokens, request bodies and stderr. Inspect locally
+    # but expose only fixed diagnostic categories to the browser.
+    message = str(failure)
+    classified = harness_failure_message({'error': {'message': message}})
+    if classified != 'DeepSeek 执行失败，请检查 API 配置、模型和权限。':
+        return classified
+    lower = message.lower()
+    if isinstance(failure, (TimeoutError,)) or 'timed out' in lower:
+        return 'Harness 等待响应超时，已有记录保留；请检查运行组件与接口连通性。'
+    if 'stdout closed' in lower or 'transportclosed' in type(failure).__name__.lower():
+        return 'Harness 运行进程意外退出，请先在设置中检查 Harness 启动；已有记录保留。'
+    return {
+        'startup': 'Harness 启动失败，请在设置中检查运行组件及本机目录权限。',
+        'resume': 'Harness 会话恢复失败，已有记录保留；请核对运行用户、数据目录与组件版本。',
+        'prepare': 'Harness 初始化工作目录或权限模式失败，请检查运行组件和聊天目录。',
+        'request': 'Harness 请求执行失败，请分别检查运行组件启动和 API 连通性；已有记录保留。',
+    }.get(stage, 'Harness 执行异常，已有记录保留；请检查运行组件和 API 连通性。')
 
 
 # The same agent-plane rows disabled by Harness's native Web composition, plus
@@ -108,7 +147,7 @@ def provider_base_url(base_url: str, protocol: str) -> str:
 
 def is_deepseek_thread_id(thread_id: str) -> bool:
     try:
-        return thread_id.startswith("deepseek:") and bool(uuid.UUID(thread_id.removeprefix("deepseek:")))
+        return thread_id.startswith("deepseek:") and bool(uuid.UUID(thread_id.removeprefix("deepseek:").removeprefix("session-")))
     except (ValueError, AttributeError):
         return False
 
@@ -133,12 +172,101 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         self.home = Path(os.environ.get("DSH_HOME") or Path.home() / '.dsh').expanduser().resolve()
         super().__init__("dsh", workspace, database_path, emit)
         self._agent_selection_lock = asyncio.Lock()
+        self._native_import_lock = asyncio.Lock()
         columns = {r['name'] for r in self._connection.execute('PRAGMA table_info(claude_threads)')}
         with self._connection:
             if 'agent_preset' not in columns:
                 self._connection.execute('ALTER TABLE claude_threads ADD COLUMN agent_preset TEXT')
                 # An old SDK session must retain its original global composition.
                 self._connection.execute("UPDATE claude_threads SET agent_preset = 'legacy' WHERE started = 1 OR messages_json != '[]'")
+            self._connection.execute('CREATE TABLE IF NOT EXISTS harness_handoffs (thread_id TEXT PRIMARY KEY)')
+
+    def _is_thread(self, thread_id: str) -> bool:
+        return is_deepseek_thread_id(thread_id)
+
+    def bridge_status(self, thread_id: str) -> dict[str, Any]:
+        row = self._row(thread_id)
+        native_exists = any((self.home / 'sessions').glob('*/' + row['session_id'] + '/session*.jsonl*'))
+        return {'handedOff': self._connection.execute('SELECT 1 FROM harness_handoffs WHERE thread_id=?', (thread_id,)).fetchone() is not None,
+                'nativeExists': native_exists,
+                'running': bool(row['running_turn_id']), 'sessionId': row['session_id'], 'home': str(self.home),
+                'workspace': row['cwd'], 'providerNote': '网页接口配置不会自动同步到桌面；桌面续聊前请选择其可用模型。'}
+
+    def publish_desktop_provider(self) -> dict[str, Any]:
+        from .harness_desktop import publish_provider
+        settings = self._settings()
+        protocol = settings.get('protocol') or 'anthropic'
+        model = settings.get('model') or 'deepseek-v4-flash'
+        provider = {'displayName': 'DevWisp · ' + model, 'apiKeyEnv': 'DEVWISP_HARNESS_API_KEY',
+            'api': PROTOCOL_APIS[protocol],
+            'baseURL': provider_base_url(settings.get('baseUrl') or 'https://api.deepseek.com', protocol),
+            'models': [{'id': model, 'input': ['text'], 'reasoningEfforts': {
+                ('minimal' if effort == 'instant' else effort): effort
+                for effort in reasoning_efforts(model, protocol) if effort != 'default'}}]}
+        return publish_provider(self.home, provider, settings.get('apiKey') or os.environ.get('DEEPSEEK_API_KEY') or '')
+
+    async def handoff_native(self, thread_id: str, handed_off: bool) -> dict[str, Any]:
+        async with self._agent_selection_lock:
+            row = self._row(thread_id)
+            task = self._tasks.get(thread_id)
+            if row['running_turn_id'] or (task and not task.done()):
+                raise ClaudeThreadBusyError('请先等待任务结束，再切换会话持有端。')
+            if handed_off:
+                if not self.bridge_status(thread_id)['nativeExists']:
+                    raise ClaudeCodeError('这条空对话尚未生成 Harness 原生记录，请先在网页完成一次发送。')
+                await self._release_runtime(thread_id)
+                self._connection.execute('INSERT OR IGNORE INTO harness_handoffs VALUES (?)', (thread_id,))
+            else:
+                # Pull desktop changes while it is still a handed-off mirror.
+                # A live/incomplete native turn is excluded by the scanner.
+                await self.import_native()
+                # Actual resume occurs on send: native write locks remain the
+                # authority. Do not force-close or rebuild a desktop session.
+                self._connection.execute('DELETE FROM harness_handoffs WHERE thread_id=?', (thread_id,))
+            self._connection.commit()
+        await self._notify_threads_changed()
+        return self.bridge_status(thread_id)
+
+    async def import_native(self) -> dict[str, Any]:
+        async with self._native_import_lock:
+            node = shutil.which('node')
+            if not node:
+                raise ClaudeCodeError('原生会话发现需要 Node.js 22.15+；聊天运行不受影响。')
+            process = await asyncio.create_subprocess_exec(node, str(Path(__file__).with_name('harness_native_scan.cjs')), str(self.home),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                output, _ = await asyncio.wait_for(process.communicate(), 30)
+            finally:
+                if process.returncode is None:
+                    process.kill(); await process.wait()
+            if process.returncode:
+                raise ClaudeCodeError('读取原生会话失败；请检查 Node 版本与 Harness 数据目录。')
+            sessions = json.loads(output)
+            imported = 0
+            async with self._lock:
+                for session in sessions:
+                    thread_id = 'deepseek:' + session['id']
+                    if not self._is_thread(thread_id):
+                        continue
+                    previous = self._connection.execute('SELECT thread_id,running_turn_id FROM claude_threads WHERE thread_id=?', (thread_id,)).fetchone()
+                    if previous:
+                        # Refresh only explicitly handed-off, inactive mirrors.
+                        # Preserve the web journal for all web-owned sessions.
+                        handed_off = self._connection.execute('SELECT 1 FROM harness_handoffs WHERE thread_id=?', (thread_id,)).fetchone()
+                        if handed_off and not previous['running_turn_id'] and thread_id not in self._tasks:
+                            self._connection.execute('UPDATE claude_threads SET messages_json=?,updated_at=?,agent_preset=? WHERE thread_id=?',
+                                (json.dumps(session['messages'], ensure_ascii=False), session['updatedAt'], session['preset'], thread_id))
+                        continue
+                    messages = session['messages']
+                    title = next((m['text'] for m in messages if m['role'] == 'user'), 'Harness 对话')
+                    self._connection.execute('INSERT INTO claude_threads (thread_id,session_id,name,preview,cwd,created_at,updated_at,started,messages_json,agent_preset) VALUES (?,?,?,?,?,?,?,1,?,?)',
+                        (thread_id, session['id'], ' '.join(title.split())[:72], ' '.join(messages[-1]['text'].split())[:400],
+                         session['cwd'], session['createdAt'], session['updatedAt'], json.dumps(messages, ensure_ascii=False), session['preset']))
+                    self._connection.execute('INSERT OR IGNORE INTO harness_handoffs VALUES (?)', (thread_id,))
+                    imported += 1
+                self._connection.commit()
+            await self._notify_threads_changed()
+            return {'imported': imported, 'home': str(self.home)}
 
     def _library(self) -> tuple[bytes | None, dict]:
         raw = NativeEngineConfigStore._read_bytes(self.settings_path)
@@ -155,17 +283,49 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                         raise ValueError()
                     if profile['id'] in ids or not isinstance(profile.get('apiKey', ''), str) or profile.get('protocol', 'anthropic') not in PROTOCOL_APIS:
                         raise ValueError()
+                    self._validated_models(profile['model'], profile.get('models'))
                     ids.add(profile['id'])
                 if value.get('activeProfileId') not in ids:
                     raise ValueError()
+                self._validated_models(value['active'].get('model') or 'deepseek-v4-flash', value['active'].get('models'))
                 return raw, value
             # Import lazily: reading settings must not overwrite an existing install.
             profile = {'id': 'local', 'name': '本机当前配置',
                        'model': 'deepseek-v4-flash',
                        'baseUrl': os.environ.get('DEEPSEEK_BASE_URL') or 'https://api.deepseek.com', **value}
             return raw, {'version': 1, 'activeProfileId': 'local', 'active': value, 'profiles': [profile]}
-        except (ValueError, TypeError, UnicodeError):
+        except (ValueError, TypeError, UnicodeError, ClaudeCodeError):
             raise NativeEngineConfigError('已保存的 DeepSeek 配置格式无效，请在本机修复后重试。') from None
+
+    @staticmethod
+    def _validated_models(default: str, models: list[dict] | None) -> list[dict[str, str]]:
+        if models is None:
+            return [{'model': default, 'displayName': default[:80]}]
+        if not isinstance(models, list) or not models:
+            raise ClaudeCodeError('请至少添加一个模型。')
+        catalog = []
+        ids = set()
+        for entry in models:
+            if not isinstance(entry, dict) or set(entry) - {'model', 'displayName'}:
+                raise ClaudeCodeError('模型配置格式无效。')
+            model = entry.get('model')
+            label = entry.get('displayName', '')
+            if not isinstance(model, str) or not model.strip() or len(model) > 200 or any(ord(c) < 32 for c in model):
+                raise ClaudeCodeError('请填写有效的实际请求模型。')
+            if not isinstance(label, str) or len(label) > 80 or any(ord(c) < 32 for c in label):
+                raise ClaudeCodeError('模型显示名称不能超过 80 个字符或包含换行。')
+            model = model.strip()
+            if model in ids:
+                raise ClaudeCodeError('实际请求模型重复，请合并重复的模型。')
+            ids.add(model)
+            catalog.append({'model': model, 'displayName': label.strip() or model[:80]})
+        if default not in ids:
+            raise ClaudeCodeError('默认模型必须是已添加的模型，请重新选择。')
+        return catalog
+
+    @classmethod
+    def _model_catalog(cls, settings: dict) -> list[dict[str, str]]:
+        return cls._validated_models(settings.get('model') or 'deepseek-v4-flash', settings.get('models'))
 
     def _settings(self) -> dict[str, Any]:
         with self._settings_lock:
@@ -180,10 +340,12 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             raw, library = self._library()
             return {**self.status(), 'profilesRevision': NativeEngineConfigStore._revision(self.settings_path, raw),
                     'activeProfileId': library['activeProfileId'],
-                    'activeProfileModified': any(p['id'] == library['activeProfileId'] and any(
-                        p.get(k) != library['active'].get(k) for k in ('model', 'baseUrl', 'protocol', 'apiKey')
+                    'activeProfileModified': any(p['id'] == library['activeProfileId'] and (
+                        any(p.get(k) != library['active'].get(k) for k in ('model', 'baseUrl', 'protocol', 'apiKey'))
+                        or self._model_catalog(p) != self._model_catalog(library['active'])
                     ) for p in library['profiles']),
                     'profiles': [{**{k: p[k] for k in ('id', 'name', 'model', 'baseUrl')},
+                                  'models': self._model_catalog(p),
                                   'protocol': p.get('protocol') or 'anthropic',
                                   'hasKey': bool(p.get('apiKey'))} for p in library['profiles']]}
 
@@ -200,7 +362,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             raise NativeEngineConfigError('请填写有效的配置名称。')
         try:
             settings = self._validated_settings(draft['model'], draft['baseUrl'], draft.get('apiKey'),
-                                                draft.get('clearKey', False), draft['protocol'], existing or {})
+                                                draft.get('clearKey', False), draft['protocol'], existing or {}, draft.get('models'))
         except ClaudeCodeError as error:
             raise NativeEngineConfigError(str(error)) from None
         return {**settings, 'id': draft.get('profileId') or uuid.uuid4().hex, 'name': name}
@@ -240,10 +402,12 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             profile['apiKey'] = profile.get('apiKey') or os.environ.get('DEEPSEEK_API_KEY') or ''
             if not profile['apiKey']:
                 raise NativeEngineConfigError('请填写此配置的 API 密钥。')
-            return {**profile, 'models': {}, 'authMode': 'api_key' if profile['protocol'] == 'anthropic' else 'bearer'}
+            return {**profile, 'models': {entry['model']: entry for entry in profile['models']},
+                    'authMode': 'api_key' if profile['protocol'] == 'anthropic' else 'bearer'}
 
     def status(self) -> dict[str, Any]:
         settings = self._settings()
+        models = self._model_catalog(settings)
         available = self.setup.status()['installed']
         error = None if available else "未安装 DeepSeek Harness，请安装 server/requirements.txt 中的依赖。"
         baseline = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'devwisp/harness/flock-0.1.2-baseline.node'
@@ -259,16 +423,17 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 "error": error,
                 "hasApiKey": bool(settings.get("apiKey") or os.environ.get("DEEPSEEK_API_KEY")),
                 "model": settings.get("model") or "deepseek-v4-flash",
+                "models": models,
                 "baseUrl": settings.get("baseUrl") or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com",
                 "protocol": settings.get("protocol") or "anthropic",
                 "home": str(self.home), "profile": "sdk",
                 "reasoningEffortsByModel": {model: list(reasoning_efforts(model, settings.get('protocol')))
-                    for model in (settings.get('model') or 'deepseek-v4-flash', 'deepseek-v4-flash', 'deepseek-v4-pro')},
+                    for model in (entry['model'] for entry in models)},
                 "agentPresets": list(HARNESS_AGENT_PRESETS) if available else []}
 
     @staticmethod
     def _validated_settings(model: str, base_url: str, api_key: str | None, clear_key: bool,
-                            protocol: str | None, existing: dict) -> dict:
+                            protocol: str | None, existing: dict, models: list[dict] | None = None) -> dict:
         base_url = base_url.strip().rstrip('/')
         try:
             parsed = urlsplit(base_url)
@@ -289,6 +454,12 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             raise ClaudeCodeError('API 密钥不能包含换行。')
         settings = existing.copy()
         settings.update(model=model.strip(), baseUrl=base_url)
+        if models is None and 'models' in existing:
+            # Older clients can still change the default without deleting the catalog.
+            models = list(existing['models'])
+            if not any(entry['model'] == settings['model'] for entry in models):
+                models.append({'model': settings['model']})
+        settings['models'] = DeepSeekHarnessServer._validated_models(settings['model'], models)
         if protocol is not None:
             settings['protocol'] = protocol
         if clear_key:
@@ -353,6 +524,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         return blocks
 
     async def steer_turn(self, thread_id: str, prompt: str, **kwargs: Any) -> str:
+        if self.bridge_status(thread_id)['handedOff']:
+            raise ClaudeCodeError('这条会话已交还 Harness，请先点击网页接管。')
         self._validate_agent_preset(thread_id, kwargs.get('deepseek_agent_preset'))
         if not prompt.strip() and not kwargs.get('image_paths') and not kwargs.get('attachment_paths'):
             raise ClaudeCodeError('请填写消息或附加文件。')
@@ -425,6 +598,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         if supported_efforts == MERCURY_REASONING_EFFORTS and kwargs.get('effort') and kwargs['effort'] not in supported_efforts:
             raise ClaudeCodeError('DeepSeek API 不支持所选思考等级，请切换到默认或此模型支持的等级后重试。')
         async with self._agent_selection_lock:
+            if self.bridge_status(thread_id)['handedOff']:
+                raise ClaudeCodeError('这条会话已交还 Harness，请先点击网页接管。')
             previous_task = self._tasks.get(thread_id)
             if previous_task and previous_task is not asyncio.current_task() and not self._row(thread_id)['running_turn_id']:
                 # Completion is emitted before its final cleanup. A queued turn
@@ -638,6 +813,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         tools: dict[str, dict[str, Any]] = {}
         text = ''
         attempt_text = ''
+        attempt_index = 0
         seen_output = False
         segment_index = 0
         question_boundaries: asyncio.Queue[str] = asyncio.Queue()
@@ -695,7 +871,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             return previous_id
 
         async def notify(notification: Any) -> None:
-            nonlocal text, attempt_text, error, seen_output
+            nonlocal text, attempt_text, attempt_index, error, seen_output
             payload = notification.payload
             if telemetry.observe(notification.method, payload):
                 await project(throttle=notification.method == 'session.stream')
@@ -717,7 +893,19 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 frame = payload.get('frame', {})
                 if frame.get('type') == 'start':
                     attempt_text = ''
+                    attempt_index += 1
+                    await self.emit({'type': 'notification', 'method': 'item/started', 'params': {
+                        'threadId': thread_id, 'turnId': turn_id,
+                        'item': {'id': f'thinking-{turn_id}-{attempt_index}', 'type': 'reasoning'},
+                    }})
                 chunk = frame.get('chunk', {})
+                if frame.get('type') == 'chunk' and chunk.get('type') == 'reasoning-delta':
+                    delta = chunk.get('text')
+                    if isinstance(delta, str) and delta:
+                        await self.emit({'type': 'notification', 'method': 'item/reasoning/textDelta', 'params': {
+                            'threadId': thread_id, 'turnId': turn_id,
+                            'itemId': f'thinking-{turn_id}-{attempt_index}', 'delta': delta,
+                        }})
                 if frame.get('type') == 'chunk' and chunk.get('type') == 'text-delta':
                     delta = chunk.get('text', '')
                     if isinstance(delta, str):
@@ -834,12 +1022,16 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 pending_receipts={receipt} if receipt else set())
             turn_input.ready.set()
 
+        execution_stage = 'startup'
+
         def run() -> Any:
+            nonlocal execution_stage
             try:
                 runtime.start()
                 if stopped.is_set():
                     return None
                 lease.start_requests()
+                execution_stage = 'resume'
                 if reused:
                     session = lease.session
                 elif row['started']:
@@ -856,6 +1048,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 lease.session = session
                 if stopped.is_set():
                     return None
+                execution_stage = 'prepare'
                 if not reused:
                     session.set_working_directory(row['cwd'])
                 submit(self._mark_started(thread_id))
@@ -866,6 +1059,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 if agent_preset != 'minimal' and session.run('/plan' if mode == 'plan' else '/plan off').finish_reason == 'error':
                     raise ClaudeCodeError('DeepSeek 计划模式初始化失败。')
                 finish_reason = None
+                execution_stage = 'request'
                 with runtime.client.subscribe_session_notifications(session_id) as subscription:
                     receipt = runtime.client._query(session_id, self._content_blocks(prompt, image_paths))
                     command_id = getattr(receipt, 'command_id', None)
@@ -918,9 +1112,9 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             await asyncio.to_thread(close)
             with suppress(Exception):
                 await asyncio.wait_for(asyncio.shield(worker), timeout=35)
-        except Exception:
+        except Exception as failure:
             # SDK exceptions can embed credential-bearing HTTP diagnostics.
-            status, error = 'failed', 'DeepSeek Harness 运行失败，请在设置中检查 API 密钥、地址与模型；已有会话不会自动重建。'
+            status, error = 'failed', harness_exception_message(failure, execution_stage)
         finally:
             for tool in tools.values():
                 tool = {**tool, 'status': 'failed'}

@@ -6,6 +6,8 @@ export function HarnessSetupCard({ token }: { token: string }) {
   const [path, setPath] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importNotice, setImportNotice] = useState('')
   useEffect(() => {
     let disposed = false
     let timer: number | undefined
@@ -51,6 +53,24 @@ export function HarnessSetupCard({ token }: { token: string }) {
       <p>当前方式：{status?.executable || '自动管理'}</p>
       <p>SDK：{status?.sdkVersion || '未安装'} · 要求版本：{status?.requiredVersion}</p>
       <p className="harness-setup__path">Python：{status?.python}</p>
+    </details>
+    <details><summary>本机 Harness 会话</summary>
+      <p>网页模型不会自动出现在桌面。下面的同步会将当前已应用配置及密钥保存到共享 Harness 配置，保留其他提供商，并备份原文件。只同步当前模型，切换配置后可再次同步。</p>
+      <button className="theme-notification-toggle" type="button" disabled={busy || importing} onClick={async () => {
+        if (!window.confirm('将当前已应用的模型配置和密钥写入本机 Harness？会保留其他提供商并备份原文件。')) return
+        setImporting(true); setImportNotice('')
+        try { await devwispClient.publishHarnessProvider(token); setImportNotice('当前模型已同步。请在桌面模型设置刷新，必要时重启 Harness。') }
+        catch (reason) { setImportNotice(reason instanceof Error ? reason.message : '同步失败') }
+        finally { setImporting(false) }
+      }}>同步当前模型到桌面 Harness</button>
+      <p>从共享 .dsh 只读发现已结束的原生会话，并刷新已交还会话的历史。保留会话编号，不覆盖网页持有的记录。先在桌面释放会话，再通过网页接管。</p>
+      <button className="theme-notification-toggle" type="button" disabled={busy || importing} onClick={async () => {
+        setImporting(true); setImportNotice('')
+        try { const result = await devwispClient.importHarnessSessions(token); setImportNotice('桌面 → 网页：新增 ' + result.imported + ' 条。此操作不会把网页会话发布到桌面；请在对应对话顶部交还并发布。') }
+        catch (reason) { setImportNotice(reason instanceof Error ? reason.message : '发现失败') }
+        finally { setImporting(false) }
+      }}>{importing ? '发现中…' : '发现本机原生会话'}</button>
+      {importNotice ? <p role="status">{importNotice}</p> : null}
     </details>
   </section>
 }

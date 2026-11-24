@@ -36,7 +36,9 @@ from watchfiles import awatch
 
 from .browser_history_sync import BrowserHistorySync
 from .browser_payload import browser_event, browser_thread, browser_thread_summary
+from .thread_activity import thread_activity
 from .deepseek_harness import DeepSeekHarnessServer, is_deepseek_thread_id
+from .antigravity import AntigravityServer, is_antigravity_thread_id
 from .claude_code import (
     ClaudeCodeError,
     ClaudeCodeServer,
@@ -58,6 +60,7 @@ from .codex_app_server import (
 )
 from .shared_state import QueueConflictError, SharedQueueService, SharedStateStore
 from .collaboration_api import install_collaboration
+from .collaboration_groups import CollaborationDispatchNotStarted
 from .collaboration_queue import CollaborationQueueEngine, GroupEngineSettings
 from .mcp_approvals import MCPApprovalError, MCPApprovalNotFoundError, MCPApprovalStore
 from .ssh_mcp_settings import SshMcpSettingsError, SshMcpSettingsStore
@@ -344,7 +347,7 @@ class PdfAttachmentStore:
 
 
 class ThreadStartRequest(BaseModel):
-    engine: Literal["codex", "claude-code", "deepseek-harness"] = "codex"
+    engine: Literal["codex", "claude-code", "deepseek-harness", "antigravity"] = "codex"
     model: str | None = Field(default=None, max_length=200)
     approval_policy: ApprovalPolicy | None = None
     cwd: str | None = Field(default=None, max_length=4_096)
@@ -359,12 +362,19 @@ class DeepSeekSettingsRequest(BaseModel):
     protocol: Literal['responses', 'anthropic', 'chat'] | None = None
 
 
+class DeepSeekModelRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    model: str = Field(min_length=1, max_length=200)
+    displayName: str = Field(default='', max_length=80)
+
+
 class DeepSeekProfileRequest(BaseModel):
     model_config = {"extra": "forbid"}
     profileId: str | None = Field(default=None, max_length=128)
     expectedRevision: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=80)
     model: str = Field(min_length=1, max_length=200)
+    models: list[DeepSeekModelRequest] | None = None
     baseUrl: str = Field(max_length=2048)
     apiKey: str = Field(default='', max_length=8192)
     clearKey: bool = False
@@ -1872,23 +1882,26 @@ def create_app(
         app_server._emit,
     )
     deepseek = DeepSeekHarnessServer(configured_workspace, state_path.parent / "deepseek-harness.sqlite3", app_server._emit)
+    antigravity = AntigravityServer(configured_workspace, state_path.parent / "antigravity.sqlite3", app_server._emit)
     local_usage = LocalUsageStore(state_path.parent / "chat-usage.sqlite3")
     async def publish_local_usage(engine: str, thread_id: str) -> None:
         snapshot = await asyncio.to_thread(local_usage.query, engine=engine, thread_id=thread_id, limit=1)
         await app_server._emit({'type': 'notification', 'method': 'usage/local/updated', 'params': {
             'engine': engine, 'threadId': thread_id, 'revision': snapshot['revision'], 'totals': snapshot['totals'],
+            'measuredAt': snapshot['measuredAt'], 'turn': next(iter(snapshot['turns']), None),
         }})
 
     local_usage.on_change = publish_local_usage
     app_server._usage_store = local_usage
     claude_code._usage_store = local_usage
     deepseek._usage_store = local_usage
+    antigravity._usage_store = local_usage
 
     def local_engine(thread_id: str) -> ClaudeCodeServer:
-        return deepseek if is_deepseek_thread_id(thread_id) else claude_code
+        return antigravity if is_antigravity_thread_id(thread_id) else deepseek if is_deepseek_thread_id(thread_id) else claude_code
 
     def is_local_thread(thread_id: str) -> bool:
-        return is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id)
+        return is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)
 
     native_config = NativeEngineConfigStore(
         app_server._history_home / "config.toml",
@@ -1909,6 +1922,7 @@ def create_app(
     claude_code.enable_terminal_handoff(terminal_handoff)
     permission_broker = PermissionPromptBroker(runtime_directory / "permission.sock", app_server._emit)
     claude_code.enable_permission_prompt(permission_broker)
+    antigravity.enable_permission_prompt(permission_broker)
     deepseek.enable_permission_prompt(permission_broker)
     deepseek.enable_terminal_handoff(terminal_handoff)
     deepseek.enable_ssh_mcp(ssh_mcp_settings)
@@ -1952,7 +1966,7 @@ def create_app(
 
     async def send_collaboration_member(member, prompt, payload, steer, cwd, readonly=False):
         settings = (payload.get('collaborationSettings') or {}).get(member['engine'], {})
-        constrained = readonly or bool(member.get('groupWorkflow'))
+        constrained = readonly or bool(member.get('groupWorkflow') and not member.get('groupOperation'))
         model = settings.get('model') or member.get('model') or None
         effort = settings.get('effort') or None
         images = [TurnImage(name=image['name'], media_type=image['mediaType'], data=image['data']) for image in payload.get('images', [])]
@@ -1960,7 +1974,11 @@ def create_app(
         thread_id = member['threadId']
         if member['engine'] == 'codex':
             if not steer:
-                await app_server.resume_thread(thread_id, cwd=Path(cwd))
+                try:
+                    await app_server.prepare_thread_for_turn(thread_id, cwd=Path(cwd))
+                except CodexRuntimeError as error:
+                    logger.warning('Could not prepare collaboration member %s before sending', thread_id, exc_info=True)
+                    raise CollaborationDispatchNotStarted('成员会话初始化失败，消息尚未发送；检查成员会话后可以继续重试。') from error
             image_paths = save_turn_images(images, image_directory, max_storage_bytes=MAX_STORED_IMAGE_BYTES, storage_lock=image_storage_lock)
             try:
                 prompt = prompt_with_original_pdfs(prompt, pdf_ids, pdf_attachments)
@@ -2022,10 +2040,10 @@ def create_app(
                     attachment_paths=attachment_paths,
                     temporary_directory=turn_directory,
                     request_id=payload["id"],
-                    model=payload.get("model") if is_deepseek_thread_id(thread_id) else payload.get("claudeModel"),
-                    effort=payload.get("effort") if is_deepseek_thread_id(thread_id) else payload.get("claudeEffort"),
+                    model=payload.get("model") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeModel"),
+                    effort=payload.get("effort") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeEffort"),
                     **({"deepseek_agent_preset": payload.get("deepseekAgentPreset"), "deepseek_permission_mode": payload.get("deepseekPermissionMode") or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(payload.get("approvalPolicy"), "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
-                    permission_mode=("bypassPermissions" if payload.get("approvalPolicy") == "never" else "default") if is_deepseek_thread_id(thread_id) else payload.get("claudePermissionMode"),
+                    permission_mode=("bypassPermissions" if payload.get("approvalPolicy") == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudePermissionMode"),
                 )
             except Exception:
                 if turn_directory is not None:
@@ -2045,7 +2063,7 @@ def create_app(
             ))
         return result.get("turn_id")
 
-    shared_queue = SharedQueueService(shared_state, app_server, send_queued_turn, claude_code, translation.translate, deepseek=deepseek)
+    shared_queue = SharedQueueService(shared_state, app_server, send_queued_turn, claude_code, translation.translate, deepseek=deepseek, antigravity=antigravity)
     workspace_download_tickets: dict[str, tuple[Path, str, float]] = {}
 
     def paused_thread_view(thread_id: str, thread: dict[str, Any]) -> dict[str, Any]:
@@ -2115,6 +2133,7 @@ def create_app(
                 await terminal_reaper
             await collaboration.close()
             await shared_queue.close()
+            await antigravity.close()
             await deepseek.close()
             await claude_code.close()
             for terminal_session in tuple(terminal_sessions):
@@ -2132,10 +2151,11 @@ def create_app(
             shared_state.close()
             shutil.rmtree(runtime_directory, ignore_errors=True)
 
-    app = FastAPI(title="DevWisp", version="0.143.0-dev.1", lifespan=lifespan)
+    app = FastAPI(title="DevWisp", version="0.152.0-dev.1", lifespan=lifespan)
     app.state.codex = app_server
     app.state.claude_code = claude_code
     app.state.deepseek = deepseek
+    app.state.antigravity = antigravity
     app.state.local_usage = local_usage
     app.state.auth = auth
     app.state.idempotent_requests = idempotent_requests
@@ -2144,6 +2164,7 @@ def create_app(
     app.state.shared_state = shared_state
     app.state.shared_queue = shared_queue
     collaboration = install_collaboration(app, shared_state.connection, app_server, claude_code, deepseek, workspace_base_for_cwd, shared_queue, send_collaboration_member)
+    collaboration.health_url = native_gateway_url.rstrip('/') + '/health'
     shared_queue.collaboration_engine = CollaborationQueueEngine(collaboration, shared_queue, send_collaboration_member)
     app.state.collaboration = collaboration
     app.state.mcp_approvals = mcp_approvals
@@ -2408,7 +2429,7 @@ def create_app(
     async def local_chat_usage(
         since: int = Query(default=0, ge=0, le=2**53 - 1),
         until: int | None = Query(default=None, ge=0, le=2**53 - 1),
-        engine: Literal['', 'codex', 'claude-code', 'deepseek-harness'] = '',
+        engine: Literal['', 'codex', 'claude-code', 'deepseek-harness', 'antigravity'] = '',
         model: str = Query(default='', max_length=300),
         thread_id: str = Query(default='', max_length=300),
         offset_minutes: int = Query(default=0, ge=-840, le=840),
@@ -2467,9 +2488,70 @@ def create_app(
             runtime_status["error"] = f"找不到 Codex CLI：{app_server.command}"
         return runtime_status
 
+    @app.get("/api/v1/antigravity/status")
+    async def antigravity_status() -> JSONResponse:
+        return JSONResponse(await antigravity.check(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/antigravity/check")
+    async def antigravity_check() -> JSONResponse:
+        return JSONResponse(await antigravity.check(force=True), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/antigravity/quota")
+    async def antigravity_quota() -> JSONResponse:
+        return JSONResponse(await antigravity.quota.get(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/antigravity/quota/refresh")
+    async def antigravity_quota_refresh() -> JSONResponse:
+        return JSONResponse(await antigravity.quota.get(force=True), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/deepseek/status")
     async def deepseek_status() -> JSONResponse:
         return JSONResponse(deepseek.status(), headers={"Cache-Control": "no-store"})
+
+    @app.post('/api/v1/deepseek/native/import')
+    async def import_harness_native() -> dict[str, Any]:
+        try:
+            return await deepseek.import_native()
+        except (ClaudeCodeError, OSError, TimeoutError):
+            raise HTTPException(status_code=400, detail='原生会话发现失败，请检查 Harness 数据目录和 Node.js 版本。') from None
+
+    @app.post('/api/v1/deepseek/native/publish-provider')
+    async def publish_harness_provider() -> dict[str, Any]:
+        try:
+            return deepseek.publish_desktop_provider()
+        except NativeEngineConfigError as error:
+            raise HTTPException(status_code=409 if error.conflict else 400, detail=str(error)) from None
+
+    @app.get('/api/v1/deepseek/native/{thread_id}')
+    async def harness_bridge_status(thread_id: str) -> dict[str, Any]:
+        try:
+            return deepseek.bridge_status(thread_id)
+        except ClaudeCodeError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from None
+
+    @app.post('/api/v1/deepseek/native/{thread_id}/publish')
+    async def publish_harness_session(thread_id: str) -> dict[str, Any]:
+        from .harness_desktop import register_session
+        try:
+            async with shared_queue.delivery_lock(thread_id):
+                state = deepseek.bridge_status(thread_id)
+                if not state['handedOff'] or state['running'] or not state['nativeExists'] or shared_state.queue(thread_id):
+                    raise HTTPException(status_code=409, detail='请先完成发送、处理队列并交还会话，再发布到桌面。')
+                return register_session(deepseek.home, state['sessionId'], state['workspace'])
+        except (NativeEngineConfigError, ClaudeCodeError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+
+    @app.post('/api/v1/deepseek/native/{thread_id}')
+    async def harness_bridge_change(thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body.get('handedOff'), bool):
+            raise HTTPException(status_code=400, detail='请指定会话交还状态。')
+        try:
+            async with shared_queue.delivery_lock(thread_id):
+                if shared_state.queue(thread_id):
+                    raise HTTPException(status_code=409, detail='请先处理排队消息，再切换会话持有端。')
+                return await deepseek.handoff_native(thread_id, body['handedOff'])
+        except ClaudeCodeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
 
     @app.get("/api/v1/deepseek/runtime")
     async def deepseek_runtime_status() -> dict[str, Any]:
@@ -2550,7 +2632,8 @@ def create_app(
                 await deepseek.setup.check()
             except (OSError, ValueError, TimeoutError):
                 raise HTTPException(status_code=400, detail='Harness 启动检查未通过，请先在运行组件中安装或修复。') from None
-            return await asyncio.wait_for(check_native_connection(draft, native_connection_slots), timeout=45)
+            timeout = max(45, ((len(draft['models']) + 4) // 5) * 20 + 5)
+            return await asyncio.wait_for(check_native_connection(draft, native_connection_slots), timeout=timeout)
         except NativeEngineConfigError as error:
             raise HTTPException(status_code=409 if error.conflict else 400, detail=str(error)) from None
         except TimeoutError:
@@ -2731,7 +2814,7 @@ def create_app(
     @app.get("/api/v1/codex/threads")
     async def list_threads() -> list[dict[str, Any]]:
         claude_code.schedule_native_refresh()
-        claude_threads = [*claude_code.list_threads(), *deepseek.list_threads()]
+        claude_threads = [*claude_code.list_threads(), *deepseek.list_threads(), *antigravity.list_threads()]
         try:
             threads = await app_server.list_threads()
             workspaces = shared_state.thread_workspaces()
@@ -2795,6 +2878,8 @@ def create_app(
     async def create_thread(body: ThreadStartRequest) -> dict[str, Any]:
         async def create() -> dict[str, Any]:
             cwd = workspace_base_for_cwd(app_server.workspace, body.cwd) if body.cwd else None
+            if body.engine == "antigravity":
+                return await antigravity.create_thread(cwd)
             if body.engine == "deepseek-harness":
                 return await deepseek.create_thread(cwd)
             if body.engine == "claude-code":
@@ -2824,11 +2909,16 @@ def create_app(
         since: str | None = None,
         include_images: bool = True,
         tail_turns: int | None = None,
+        turn_id: str | None = None,
+        activity_only: bool = False,
     ) -> dict[str, Any]:
         if is_local_thread(thread_id):
             try:
                 claude_code.schedule_native_refresh()
                 thread = await local_engine(thread_id).read_thread(thread_id)
+                if turn_id is not None or activity_only:
+                    return thread_activity(thread, turn_id)
+                thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread) if not collaboration.store.owner(thread_id) else None
                 response = browser_history_sync.response(thread, since)
                 return tail_thread_history(response, tail_turns if since is None else None)
             except ClaudeThreadNotFoundError as error:
@@ -2837,14 +2927,19 @@ def create_app(
             # Capture before reading: a concurrent append must leave this
             # response stale, rather than claiming to contain the new data.
             revision = app_server.thread_history_revision(thread_id)
-            raw_thread = await app_server.read_thread(thread_id, tail_turns=tail_turns, compact=True)
-            thread = browser_thread(paused_thread_view(thread_id, raw_thread))
-            thread["canInterrupt"] = app_server.can_interrupt_thread(thread_id)
-            if revision is not None:
-                thread.setdefault("historyRevision", revision)
+            raw_thread = await app_server.read_thread(thread_id, tail_turns=None if turn_id else tail_turns, compact=True,
+                                                     **({"include_activity": True} if turn_id is not None or activity_only else {}))
+            thread = paused_thread_view(thread_id, raw_thread)
             bound_cwd = shared_state.thread_workspace(thread_id)
             if bound_cwd:
                 thread = {**thread, "cwd": bound_cwd}
+            if turn_id is not None or activity_only:
+                return thread_activity(thread, turn_id)
+            thread = browser_thread(thread)
+            thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread) if not collaboration.store.owner(thread_id) else None
+            thread["canInterrupt"] = app_server.can_interrupt_thread(thread_id)
+            if revision is not None:
+                thread.setdefault("historyRevision", revision)
             response = browser_history_sync.response(thread, since)
             response = tail_thread_history(response, tail_turns if since is None else None)
             return enrich_thread_images(response, image_directory) if include_images else response
@@ -3264,10 +3359,10 @@ def create_app(
                         attachment_paths=attachment_paths,
                         temporary_directory=turn_directory,
                         request_id=body.request_id,
-                        model=body.model if is_deepseek_thread_id(thread_id) else body.claude_model,
-                        effort=body.effort if is_deepseek_thread_id(thread_id) else body.claude_effort,
+                        model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
+                        effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
                         **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
-                        permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) else body.claude_permission_mode,
+                        permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_permission_mode,
                     )
                 except Exception:
                     if turn_directory is not None:
@@ -3317,6 +3412,11 @@ def create_app(
 
     @app.post("/api/v1/codex/threads/{thread_id}/continue")
     async def continue_interrupted_turn(thread_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        if collaboration.store.owner(thread_id):
+            raise HTTPException(status_code=409, detail="这是协同任务的成员会话，请在协同工作区继续任务。")
+        interrupted_turn_id = body.get("interrupted_turn_id") if body else None
+        if interrupted_turn_id is not None and (not isinstance(interrupted_turn_id, str) or not interrupted_turn_id.strip() or len(interrupted_turn_id) > 512):
+            raise HTTPException(status_code=422, detail="中断回复编号无效。")
         payload = None
         if is_local_thread(thread_id):
             try:
@@ -3324,7 +3424,7 @@ def create_app(
             except ValidationError as error:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=error.errors()) from error
         try:
-            turn_id = await shared_queue.continue_paused(thread_id, payload)
+            turn_id = await shared_queue.continue_paused(thread_id, payload, interrupted_turn_id=interrupted_turn_id)
         except QueueConflictError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         except (CodexRuntimeError, ClaudeCodeError) as error:
@@ -3361,10 +3461,10 @@ def create_app(
                         attachment_paths=attachment_paths,
                         temporary_directory=turn_directory,
                         request_id=body.request_id,
-                        model=body.model if is_deepseek_thread_id(thread_id) else body.claude_model,
-                        effort=body.effort if is_deepseek_thread_id(thread_id) else body.claude_effort,
+                        model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
+                        effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
                         **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
-                        permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) else body.claude_permission_mode,
+                        permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_permission_mode,
                     )
                     remember_direct_translation(thread_id, body, turn_id)
                     await app_server.notify_turn_delivery(thread_id, body.request_id, turn_id)
@@ -3418,6 +3518,7 @@ def create_app(
 
         filter_thread = "thread_id" in hello
         subscribed_thread_id = hello.get("thread_id") if isinstance(hello.get("thread_id"), str) else None
+        speed_thread_ids: set[str] = set()
         queue = await app_server.subscribe()
         for params in permission_broker.pending_requests():
             queue.put_nowait({"type": "claude/permission/request", "params": params})
@@ -3433,7 +3534,8 @@ def create_app(
         async def send_events() -> None:
             last_history_version: tuple[str, str] | None = None
             while True:
-                event = browser_event(await queue.get(), thread_id=subscribed_thread_id, filter_thread=filter_thread)
+                event = browser_event(await queue.get(), thread_id=subscribed_thread_id, filter_thread=filter_thread,
+                                      speed_thread_ids=speed_thread_ids)
                 if event is None:
                     continue
                 if event.get("type") == "threads.changed" and subscribed_thread_id:
@@ -3457,7 +3559,7 @@ def create_app(
                 await send_event(event)
 
         async def receive_events() -> None:
-            nonlocal subscribed_thread_id, filter_thread
+            nonlocal subscribed_thread_id, filter_thread, speed_thread_ids
             while True:
                 payload = await websocket.receive_json()
                 if isinstance(payload, dict) and payload.get("type") == "ping":
@@ -3470,6 +3572,12 @@ def create_app(
                     if requested_thread_id is None or (isinstance(requested_thread_id, str) and len(requested_thread_id) <= 512):
                         subscribed_thread_id = requested_thread_id
                         filter_thread = True
+                    continue
+                if isinstance(payload, dict) and payload.get('type') == 'usage.speed.subscribe':
+                    threads = payload.get('thread_ids')
+                    if isinstance(threads, list) and len(threads) <= 256 and all(
+                            isinstance(thread, str) and 0 < len(thread) <= 512 for thread in threads):
+                        speed_thread_ids = set(threads)
                     continue
                 if not isinstance(payload, dict) or payload.get("type") != "approval.response":
                     with suppress(WebSocketDisconnect):
@@ -3496,7 +3604,8 @@ def create_app(
             except CodexRuntimeError as error:
                 runtime_status = app_server.status()
                 runtime_status["error"] = str(error)
-            await send_event({"type": "connection", **runtime_status, "threadSubscriptions": True, "heartbeats": True})
+            await send_event({"type": "connection", **runtime_status, "threadSubscriptions": True, "heartbeats": True,
+                              "outputSpeedSubscriptions": True})
             tasks = [asyncio.create_task(send_events()), asyncio.create_task(receive_events())]
             # A failed writer must also release its reader and subscription.
             # Otherwise a dead browser can keep accumulating queued events.

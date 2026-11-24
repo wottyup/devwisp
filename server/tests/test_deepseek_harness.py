@@ -257,6 +257,48 @@ class DeepSeekHarnessTests(_HarnessFixture):
         for malformed in (None, [], {}, {'error': 'private'}, {'error': {'message': []}}):
             self.assertIn('执行失败', harness_failure_message(malformed))
 
+    def test_region_restrictions_do_not_report_a_bad_api_key(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from devwisp.native_engine_connection import _check_model
+
+        body = b'<html>The Amazon CloudFront distribution is configured to block access from your country. private-fixture-key</html>'
+        classified = harness_failure_message({'error': {'code': 'PERMISSION_DENIED', 'message': '403: ' + body.decode()}})
+        self.assertIn('网络出口地区', classified)
+        self.assertIn('代理', classified)
+        self.assertNotIn('认证失败', classified)
+        self.assertNotIn('private-fixture-key', classified)
+
+        profile = {'protocol': 'chat', 'baseUrl': 'https://private.example/v1', 'apiKey': 'private-fixture-key', 'authMode': 'bearer'}
+        with patch('devwisp.native_engine_connection.build_opener') as opener:
+            opener.return_value.open.side_effect = HTTPError('https://private.example/v1/chat/completions', 403, 'Forbidden', {}, BytesIO(body))
+            result = _check_model(profile, 'fixture-model')
+        self.assertFalse(result['ok'])
+        self.assertIn('网络出口地区', result['message'])
+        self.assertNotIn('private-fixture-key', json.dumps(result))
+
+    def test_provider_refusal_is_distinct_from_authentication_and_unknown_failures(self):
+        for code, message in (
+            ('PI_AI_ERROR', "I'm sorry, but I can't help with this because it involves potentially dangerous or harmful content. I'm happy to help with something else."),
+            ('PI_AI_ERROR', "I'm Mercury, built by Inception. I'm not able to get into the details of how I was built, but I'm happy to help with something else."),
+            ('CONTENT_FILTER', 'filtered'),
+            ('content_filtered', 'filtered'),
+            ('content_policy_violation', '403: filtered'),
+            ('SAFETY_REFUSAL', 'refused'),
+            ('REFUSAL', 'refused'),
+            (None, '403: blocked by content filter'),
+        ):
+            with self.subTest(code=code, message=message):
+                result = harness_failure_message({'error': {'code': code, 'message': message +
+                    '; authorization=Bearer private-fixture-key; https://private.example/?token=secret'}})
+                self.assertIn('模型或服务商拒绝', result)
+                self.assertIn('记录已保留', result)
+                self.assertNotIn('认证失败', result)
+                self.assertNotIn('private', result)
+                self.assertNotIn('secret', result)
+        self.assertIn('认证失败', harness_failure_message({'error': {'message': '403: access denied'}}))
+        self.assertIn('执行失败', harness_failure_message({'error': {'code': 'PI_AI_ERROR', 'message': 'unrecognized private failure'}}))
+
 
 class HarnessLifecycleTests(_HarnessFixture):
     async def test_startup_failure_releases_waiting_input_and_terminal_context(self):
@@ -464,6 +506,9 @@ class _ModelEndpoint(BaseHTTPRequestHandler):
                 data = {'id': 'chat-test', 'created': 1, 'model': body.get('model'), 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': delta, 'finish_reason': reason}]}
                 self.wfile.write(('data: ' + json.dumps(data) + '\n\n').encode())
                 self.wfile.flush()
+                if delta.get('reasoning_content') and getattr(self.server, 'reasoning_received', None):
+                    self.server.reasoning_received.set()
+                    self.server.reasoning_release.wait(8)
             if getattr(self.server, 'usage_enabled', False):
                 data = {'id': 'chat-test', 'created': 1, 'model': body.get('model'), 'object': 'chat.completion.chunk', 'choices': [],
                     'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15, 'prompt_tokens_details': {'cached_tokens': 2}}}
@@ -898,6 +943,34 @@ class RealHarnessTests(_RealHarnessFixture):
         self.assertNotIn('private-fixture-key', json.dumps(self.events))
         self.assertNotIn('local-test-placeholder', json.dumps(self.events))
 
+    async def test_native_provider_refusal_keeps_history_and_can_resume(self):
+        self.server.save_settings('mercury-3', f'http://127.0.0.1:{self.http.server_port}/v1',
+                                  'local-test-placeholder', protocol='chat')
+        thread = await self.server.create_thread()
+        await self.server.start_turn(thread['id'], 'First request')
+        await asyncio.wait_for(asyncio.gather(*tuple(self.server._tasks.values())), 30)
+        self.http.api_error = (403, {'error': {'code': 'content_policy_violation', 'message':
+            "I'm sorry, but I can't help with this because it involves potentially dangerous or harmful content. private-fixture-key"}})
+        offset = len(self.http.requests)
+        await self.server.start_turn(thread['id'], 'Refused request')
+        await asyncio.wait_for(asyncio.gather(*tuple(self.server._tasks.values())), 30)
+        history = await self.server.read_thread(thread['id'])
+        self.assertEqual(history['turns'][-1]['status'], 'failed')
+        self.assertIn('模型或服务商拒绝', json.dumps(history, ensure_ascii=False))
+        self.assertEqual(len(self.http.requests), offset + 1)  # no repeated refusal requests
+        self.assertNotIn(thread['id'], self.server._runtimes)
+        self.http.api_error = None
+        await self.server.start_turn(thread['id'], 'Next request')
+        await asyncio.wait_for(asyncio.gather(*tuple(self.server._tasks.values())), 30)
+        history = await self.server.read_thread(thread['id'])
+        self.assertEqual([turn['status'] for turn in history['turns']], ['completed', 'failed', 'completed'])
+        self.assertEqual(history['id'], thread['id'])
+        self.assertIn('First request', json.dumps(self.http.requests[-1]))
+        self.assertIn('Refused request', json.dumps(self.http.requests[-1]))
+        self.assertNotIn('private-fixture-key', json.dumps(history))
+        self.assertNotIn('private-fixture-key', json.dumps(self.events))
+        self.assertNotIn('local-test-placeholder', json.dumps(self.events))
+
     async def test_real_tool_and_approval_decisions(self):
         self.http.tool_enabled = True
         for allow in [True, False]:
@@ -1073,6 +1146,11 @@ class HarnessApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(start['status'], 422)
             self.assertNotIn(b'invalid-secret-key', body)
             self.assertIn(b'no-store', dict(start['headers'])[b'cache-control'])
+            start, body = await request(path, 'POST', {'name': 'Models', 'model': 'test-model',
+                'models': [{'model': 'test-model', 'displayName': 'x' * 81}], 'baseUrl': 'https://gateway.example',
+                'expectedRevision': 'fixture', 'apiKey': 'nested-validation-secret', 'protocol': 'chat'})
+            self.assertEqual(start['status'], 422)
+            self.assertNotIn(b'nested-validation-secret', body)
         for path in ['/api/v1/deepseek/questions', '/api/v1/deepseek/threads/deepseek:test/questions/missing']:
             start, _ = await request(path, 'POST' if '/threads/' in path else 'GET', {'cancelled': True}, authorized=False)
             self.assertEqual(start['status'], 401)
@@ -1085,9 +1163,12 @@ class HarnessApiTests(unittest.IsolatedAsyncioTestCase):
         from fastapi import HTTPException
         config = await self.endpoint('/api/v1/deepseek/profiles', 'GET')()
         request = DeepSeekProfileRequest(name='API test', model='test-model', baseUrl='https://gateway.example',
+            models=[{'model': 'test-model', 'displayName': 'First'}, {'model': 'other-model', 'displayName': 'Second'}],
             apiKey='api-test-secret', protocol='chat', apply=False, expectedRevision=config['profilesRevision'])
         saved = await self.endpoint('/api/v1/deepseek/profiles', 'POST')(request)
         self.assertFalse(saved['applied'])
+        self.assertEqual(saved['config']['profiles'][-1]['models'], [
+            {'model': 'test-model', 'displayName': 'First'}, {'model': 'other-model', 'displayName': 'Second'}])
         self.assertNotIn('api-test-secret', json.dumps(saved))
         self.app.state.codex._emit.assert_not_awaited()
         with self.assertRaises(HTTPException) as conflict:
@@ -1100,6 +1181,7 @@ class HarnessApiTests(unittest.IsolatedAsyncioTestCase):
             result = await self.endpoint('/api/v1/deepseek/test')(test_request)
             self.assertTrue(result['ok'])
             self.assertEqual(check.call_args.args[0]['apiKey'], 'api-test-secret')
+            self.assertEqual(list(check.call_args.args[0]['models']), ['test-model', 'other-model'])
         self.assertEqual(self.harness.settings_path.read_bytes(), before)
         with patch('devwisp.app.check_native_connection', new_callable=AsyncMock, side_effect=TimeoutError):
             with self.assertRaises(HTTPException) as timeout:

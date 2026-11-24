@@ -1,9 +1,9 @@
-export type UsageEngine = 'codex' | 'claude-code' | 'deepseek-harness'
+export type UsageEngine = 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
 export const LOCAL_USAGE_PAGE_SIZE = 50
 export type LocalUsageRange = 'today' | 'yesterday' | '7d' | '30d' | 'all'
 
 export const usageEngineLabels: Record<UsageEngine, string> = {
-  codex: 'Codex', 'claude-code': 'Claude Code', 'deepseek-harness': 'DeepSeek Harness',
+  codex: 'Codex', 'claude-code': 'Claude Code', 'deepseek-harness': 'DeepSeek Harness', antigravity: 'Antigravity',
 }
 
 export interface UsageCounters {
@@ -15,8 +15,11 @@ export interface UsageCounters {
   totalTokens: number | null
 }
 
+export interface UsageConversation { engine: UsageEngine; threadId: string }
+
 export interface LocalUsageResponse {
   enabledAt: number
+  measuredAt?: number
   revision?: number
   threadId?: string | null
   totals: UsageCounters & {
@@ -44,13 +47,19 @@ export interface LocalUsageResponse {
   modelOptions: string[]
   offset: number
   limit: number
+  // Client aggregation retains each native snapshot for live group totals.
+  conversations?: LocalUsageUpdate[]
 }
+
+export type LocalUsageTurn = LocalUsageResponse['turns'][number]
 
 export interface LocalUsageUpdate {
   engine: UsageEngine
   threadId: string
   revision: number
   totals: LocalUsageResponse['totals']
+  measuredAt?: number
+  turn?: LocalUsageTurn | null
 }
 
 type UsageListener = (update: LocalUsageUpdate | null) => void
@@ -100,6 +109,14 @@ export interface LocalUsageFilter {
   model: string
   offset: number
   threadId?: string
+  conversations?: UsageConversation[]
+}
+
+/** Isolate daily snapshots across local midnights and device timezone changes. */
+export function localUsageDayKey(now = new Date()): string {
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  return `${start.getTime()}:${now.getTimezoneOffset()}`
 }
 
 export function localUsageQuery(filter: LocalUsageFilter, now = new Date()): string {

@@ -9,11 +9,13 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from .collaboration_groups import CollaborationError, CollaborationGroups
+from .collaboration_groups import CollaborationDispatchNotStarted, CollaborationError, CollaborationGroups
 
 logger = logging.getLogger(__name__)
 ACTIVE = {'running', 'waiting'}
 DISSOLVE_TIMEOUT = 15
+INPUT_WAIT_REASON = '成员需要你的回答或审批，请在全局弹窗中处理。'
+LEGACY_INPUT_WAIT_REASONS = {INPUT_WAIT_REASON, '成员需要你的回答或审批，请打开成员会话处理。'}
 
 
 def now() -> str:
@@ -41,6 +43,7 @@ class CollaborationStore:
         for task in self.list():
             self._register_members(task)
             if task['status'] in ACTIVE:
+                task.pop('preparation', None)
                 task['status'] = 'paused'
                 task['reason'] = '服务已重启。请检查成员记录后继续当前阶段。'
                 self.save(task)
@@ -59,7 +62,9 @@ class CollaborationStore:
     def save(self, task: dict) -> None:
         task['updatedAt'] = now()
         if (task.get('run') or {}).get('version') == 2:
-            task['workflowPhase'] = task['run']['stage']
+            task['workflowPhase'] = (task['run']['followup'].get('phase', 'discussion')
+                                     if (task['run'].get('followup') or {}).get('status') == 'pending'
+                                     else task['run']['stage'])
             task['activeMemberThreads'] = {entry['role']: entry['member']['threadId']
                                            for entry in task.get('activeTurns', {}).values()}
         else:
@@ -96,13 +101,21 @@ class CollaborationStore:
         return [*task['members'].values(), *task.get('workerMembers', {}).values()]
 
     def event(self, task_id: str, role: str, text: str, payload: dict | None = None) -> None:
-        attachments = {key: payload[key] for key in ('images', 'documents') if payload and payload.get(key)}
+        attachments = {key: payload[key] for key in ('images', 'documents', 'native') if payload and payload.get(key)}
         self.connection.execute('INSERT INTO collaboration_events(task_id, role, text, created_at, attachments) VALUES (?, ?, ?, ?, ?)',
                                 (task_id, role, text, now(), json.dumps(attachments, ensure_ascii=False)))
 
     def events(self, task_id: str) -> list[dict]:
-        return [{**dict(zip(('id', 'role', 'text', 'createdAt'), row[:4])), **json.loads(row[4])} for row in self.connection.execute(
-            'SELECT id, role, text, created_at, attachments FROM collaboration_events WHERE task_id = ? ORDER BY id', (task_id,))]
+        result = []
+        for event_id, role, text, created_at, raw_attachments in self.connection.execute(
+                'SELECT id, role, text, created_at, attachments FROM collaboration_events WHERE task_id = ? ORDER BY id', (task_id,)):
+            attachments = json.loads(raw_attachments)
+            # Older servers persisted transient approval waits as chat events.
+            # Keep the raw records, but exclude that noise before history slices.
+            if role == 'system' and text.strip() in LEGACY_INPUT_WAIT_REASONS and not any(attachments.get(key) for key in ('images', 'documents')):
+                continue
+            result.append({'id': event_id, 'role': role, 'text': text, 'createdAt': created_at, **attachments})
+        return result
 
     def owner(self, thread_id: str) -> str | None:
         row = self.connection.execute('SELECT task_id FROM collaboration_members WHERE thread_id = ?', (thread_id,)).fetchone()
@@ -134,6 +147,8 @@ class CollaborationService(CollaborationGroups):
         self.store, self.create_member, self.send, self.read, self.interrupt = store, create_member, send, read, interrupt
         self.hub = hub
         self._workers: dict[str, asyncio.Task] = {}
+        self._stop_checks: dict[str, asyncio.Task] = {}
+        self._stop_interrupts: dict[tuple[str, str, str], asyncio.Task] = {}
         self._wakes: dict[str, asyncio.Event] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._member_locks: dict[str, asyncio.Lock] = {}
@@ -141,9 +156,23 @@ class CollaborationService(CollaborationGroups):
         self._pending_inputs: dict[str, str] = {}
         self._listener: asyncio.Task | None = None
         self._closed = False
+        self._restart_watchers: dict[str, asyncio.Task] = {}
         self.on_group_changed = None
 
     def start(self) -> None:
+        from .collaboration_stop import outstanding, schedule_check
+        for task in self.store.list():
+            operation = (task.get('run') or {}).get('operation')
+            if operation and operation.get('restartReceipt') and operation.get('status') != 'succeeded':
+                from .collaboration_restart import read_receipt, watch_restart
+                receipt = read_receipt(operation)
+                if receipt:
+                    operation['status'] = 'scheduled'
+                    task.update(status='paused', reason='正在核对独立服务重启任务的结果。')
+                    self.store.save(task)
+                    watch_restart(self, task['id'])
+            if task['status'] == 'paused' and outstanding(task):
+                schedule_check(self, task['id'])
         if self.hub and self._listener is None:
             self._listener = asyncio.create_task(self._listen())
 
@@ -187,6 +216,18 @@ class CollaborationService(CollaborationGroups):
     def _launch(self, task_id: str) -> None:
         previous = self._workers.get(task_id)
         if previous and not previous.done():
+            # A paused/completed worker may still be publishing its final queue
+            # notification. Resume or the next queued round must not get lost.
+            def restart_when_done(completed):
+                if self._closed or self._workers.get(task_id) is not completed:
+                    return
+                try:
+                    active = self.store.get(task_id)['status'] in ACTIVE
+                except KeyError:
+                    return
+                if active:
+                    self._launch(task_id)
+            previous.add_done_callback(restart_when_done)
             return
         self._wakes.setdefault(task_id, asyncio.Event())
         self._workers[task_id] = asyncio.create_task(self._drive(task_id))
@@ -214,32 +255,12 @@ class CollaborationService(CollaborationGroups):
         return self.store.detail(task_id)
 
     async def pause(self, task_id: str) -> dict:
+        from .collaboration_stop import pause
         async with self._lock(task_id):
-            task = self.store.get(task_id)
-            if task['status'] not in ACTIVE:
-                return self.store.detail(task_id)
-            task.update(status='paused', reason='任务已暂停；继续时会检查已有结果并恢复当前阶段。')
-            self.store.save(task)
-            self.store.event(task_id, 'system', task['reason'])
-            self._wakes.setdefault(task_id, asyncio.Event()).set()
-            worker = self._workers.get(task_id)
-            if worker:
-                await worker
-            task = self.store.get(task_id)
-            outstanding = list(task.get('activeTurns', {}).values()) if (task.get('run') or {}).get('version') == 2 else [task['activeTurn']] if task['activeTurn'] else []
-            for active in outstanding:
-                if active['id'] is None:
-                    continue
-                member = active.get('member') or task['members'][active['role']]
-                try:
-                    await self.interrupt(member, active['id'])
-                except Exception:
-                    logger.exception('Could not interrupt collaboration member')
-                    task['reason'] = '任务已暂停，但成员中断未确认。请打开成员会话检查；不会派发下一阶段。'
-                    self.store.save(task)
-            return self.store.detail(task_id)
+            return await pause(self, task_id)
 
-    async def resume(self, task_id: str) -> dict:
+    async def resume(self, task_id: str, *, restart_completed_roles: set[str] | None = None,
+                     request_development: bool = False) -> dict:
         async with self._lock(task_id):
             task = self.store.get(task_id)
             if task.get('kind') == 'group' and not task['run']:
@@ -248,7 +269,8 @@ class CollaborationService(CollaborationGroups):
                 return self.store.detail(task_id)
             if (task.get('run') or {}).get('version') == 2:
                 from .collaboration_workflow import resume
-                await resume(self, task)
+                await resume(self, task, restart_completed_roles=restart_completed_roles,
+                             request_development=request_development)
             elif task['activeTurn']:
                 active = task['activeTurn']
                 if active['id'] is None:
@@ -321,7 +343,13 @@ class CollaborationService(CollaborationGroups):
                     self.store.event(task_id, 'system', f'第 {task["round"]} 轮：' + ('实现者开始工作。' if phase == 'coder' else '交给审查者检查。'))
                     task['activeTurn'] = {'id': None, 'role': phase}
                     self.store.save(task)
-                    turn_id = await self.send(task['members'][phase], self._prompt(task), phase == 'reviewer')
+                    try:
+                        turn_id = await self.send(task['members'][phase], self._prompt(task), phase == 'reviewer')
+                    except CollaborationDispatchNotStarted:
+                        task = self.store.get(task_id)
+                        task['activeTurn'] = None
+                        self.store.save(task)
+                        raise
                     task = self.store.get(task_id)
                     active = {'id': turn_id, 'role': phase}
                     task['activeTurn'] = active
@@ -367,6 +395,10 @@ class CollaborationService(CollaborationGroups):
                 self.store.save(task)
         except asyncio.CancelledError:
             raise
+        except CollaborationDispatchNotStarted as error:
+            task = self.store.get(task_id)
+            if task['status'] in ACTIVE:
+                self._stop(task, 'paused', str(error))
         except Exception:
             logger.exception('Collaboration stage failed for %s', task_id)
             task = self.store.get(task_id)
@@ -375,6 +407,13 @@ class CollaborationService(CollaborationGroups):
         finally:
             if self.on_group_changed:
                 await self.on_group_changed(task_id)
+            from .collaboration_stop import outstanding, schedule_check
+            try:
+                task = self.store.get(task_id)
+                if task['status'] == 'paused' and outstanding(task):
+                    schedule_check(self, task_id)
+            except KeyError:
+                pass
 
     def _stop(self, task: dict, status: str, reason: str) -> None:
         task.update(status=status, reason=reason)
@@ -388,8 +427,26 @@ class CollaborationService(CollaborationGroups):
             task = self.store.get(task_id)
             if task['status'] not in ACTIVE:
                 return None
-            thread = await self.read(active.get('member') or task['members'][active['role']])
+            read = asyncio.create_task(self.read(active.get('member') or task['members'][active['role']]))
+            changed = asyncio.create_task(wake.wait())
+            try:
+                while not read.done():
+                    await asyncio.wait((read, changed), return_when=asyncio.FIRST_COMPLETED)
+                    if self.store.get(task_id)['status'] not in ACTIVE:
+                        return None
+                    if changed.done():
+                        wake.clear()
+                        changed = asyncio.create_task(wake.wait())
+                thread = await read
+            finally:
+                for pending in (read, changed):
+                    if not pending.done():
+                        pending.cancel()
+                await asyncio.gather(read, changed, return_exceptions=True)
             turn = next((turn for turn in thread.get('turns', []) if turn.get('id') == active['id']), None)
+            if turn and turn.get('status') in {'failed', 'interrupted', 'cancelled', 'error'}:
+                from .collaboration_recovery import confirm_terminal
+                turn = await confirm_terminal(self, task_id, active.get('member') or task['members'][active['role']], turn)
             if turn and turn.get('status') in {'completed', 'failed', 'interrupted', 'cancelled', 'error'}:
                 # Never advance if pause raced with the history read.
                 return turn if self.store.get(task_id)['status'] in ACTIVE else None
@@ -417,9 +474,12 @@ class CollaborationService(CollaborationGroups):
                 if not thread_id:
                     continue
                 for task in self.store.list():
-                    if task['status'] not in ACTIVE:
-                        continue
                     if not any(member['threadId'] == thread_id for member in self.store.members(task)):
+                        continue
+                    if task['status'] not in ACTIVE:
+                        if task['status'] == 'paused' and method == 'turn/completed':
+                            from .collaboration_stop import schedule_check
+                            schedule_check(self, task['id'])
                         continue
                     if question:
                         self._pending_inputs[request_id] = task['id']
@@ -427,9 +487,10 @@ class CollaborationService(CollaborationGroups):
                         task.update(status='running', reason='')
                         self.store.save(task)
                     if question and task['status'] != 'waiting':
-                        task.update(status='waiting', reason='成员需要你的回答或审批，请打开成员会话处理。')
+                        # Approval requests already have a global dialog. Their
+                        # wait/resume cycles belong in status, not chat history.
+                        task.update(status='waiting', reason=INPUT_WAIT_REASON)
                         self.store.save(task)
-                        self.store.event(task['id'], 'system', task['reason'])
                     if event.get('method') in {'turn/completed', 'turn/started'}:
                         self._wakes.setdefault(task['id'], asyncio.Event()).set()
         finally:
@@ -440,7 +501,9 @@ class CollaborationService(CollaborationGroups):
         for task in self.store.list():
             if task['status'] in ACTIVE:
                 self._stop(task, 'paused', '服务已停止。下次打开后请检查成员记录再继续。')
-        workers = [*self._workers.values(), *([self._listener] if self._listener else [])]
+        workers = [*self._workers.values(), *self._stop_checks.values(), *self._stop_interrupts.values(),
+                   *self._restart_watchers.values(),
+                   *([self._listener] if self._listener else [])]
         for worker in workers:
             worker.cancel()
         if workers:

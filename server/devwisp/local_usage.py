@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
-ENGINES = ('codex', 'claude-code', 'deepseek-harness')
+ENGINES = ('codex', 'claude-code', 'deepseek-harness', 'antigravity')
 COUNTERS = ('inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens')
 _COLUMNS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'total_tokens')
 
@@ -211,7 +211,8 @@ class LocalUsageStore:
 
     def query(self, *, since: int = 0, until: int | None = None, engine: str = '', model: str = '',
               thread_id: str = '', offset_minutes: int = 0, offset: int = 0, limit: int = 30) -> dict[str, Any]:
-        until = until if until is not None else self._now() + 1
+        measured_at = self._now()
+        until = until if until is not None else measured_at + 1
         params = {'since': since, 'until': until, 'engine': engine, 'model': model, 'thread': thread_id,
                   'limit': limit, 'offset': offset, 'tz': f'{-offset_minutes:+d} minutes'}
         # Final CLI results and individual messages describe overlapping work.
@@ -269,7 +270,7 @@ class LocalUsageStore:
             return {key.split('_')[0] + ''.join(part.title() for part in key.split('_')[1:]): value
                     for key, value in row.items()}
 
-        return {'enabledAt': enabled_at, 'revision': revision, 'threadId': thread_id or None, 'totals': camel(totals), 'engines': [camel(row) for row in engines],
+        return {'enabledAt': enabled_at, 'revision': revision, 'measuredAt': measured_at, 'threadId': thread_id or None, 'totals': camel(totals), 'engines': [camel(row) for row in engines],
                 'models': [camel(row) for row in models], 'daily': [camel(row) for row in daily],
                 'turns': [camel(row) for row in recent], 'modelOptions': model_options, 'offset': offset, 'limit': limit}
 

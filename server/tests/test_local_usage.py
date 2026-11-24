@@ -42,6 +42,28 @@ class LedgerTests(unittest.TestCase):
         for raw in (None, {}, {'inputTokens': True, 'outputTokens': -2}, {'inputTokens': 0, 'outputTokens': 0}, {'inputTokens': 1.5}, {'inputTokens': 2**60}):
             self.assertTrue(all(v is None for v in normalize_usage(raw, fresh_input=False).values()))
 
+    def test_speed_uses_native_turn_times_without_rewriting_usage(self):
+        for engine in ('codex', 'claude-code', 'deepseek-harness'):
+            with self.subTest(engine=engine):
+                with patch.object(self.store, '_now', return_value=1000):
+                    self.begin(engine=engine)
+                self.store.record(engine, 'thread', 'turn', 'sample', None, usage(100, 40))
+                with patch.object(self.store, '_now', return_value=3000):
+                    running = self.store.query(engine=engine)
+                self.assertEqual(running['measuredAt'], 3000)
+                self.assertEqual(running['turns'][0]['startedAt'], 1000)
+                self.assertIsNone(running['turns'][0]['finishedAt'])
+                self.assertEqual(running['turns'][0]['outputTokens'], 40)
+                with patch.object(self.store, '_now', return_value=5000):
+                    self.store.finish(engine, 'thread', 'turn', 'completed')
+                with patch.object(self.store, '_now', return_value=9000):
+                    finished = self.store.query(engine=engine)
+                self.assertEqual(finished['measuredAt'], 9000)
+                self.assertEqual(finished['turns'][0]['finishedAt'], 5000)
+                self.assertEqual(finished['totals']['totalTokens'], running['totals']['totalTokens'])
+                revision = finished['revision']
+                self.assertEqual(self.store.query(engine=engine)['revision'], revision)
+
     def test_ownership_upserts_partial_and_stopped_consumption(self):
         self.store.record('codex', 'outside', 'external', 'sample', None, usage(999, 999))
         self.begin()
@@ -331,6 +353,10 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(event['params']['threadId'], 'thread')
                 self.assertEqual(event['params']['totals']['totalTokens'], 55)
                 self.assertEqual(event['params']['revision'], store.query()['revision'])
+                self.assertIsInstance(event['params']['measuredAt'], int)
+                latest = store.query(engine='codex', thread_id='thread', limit=1)['turns'][0]
+                self.assertEqual(event['params']['turn'], latest)
+                self.assertEqual(event['params']['turn']['engine'], 'codex')
                 app.state.codex.unsubscribe(queue)
                 self.assertEqual(len(body['turns']), 1)
                 self.assertEqual((await asgi_get(app, path+'?engine=claude-code', token))[2]['totals']['turns'], 0)

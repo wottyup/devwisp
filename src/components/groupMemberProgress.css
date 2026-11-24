@@ -1,0 +1,36 @@
+.group-member-progress {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin-block: 7px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.group-member-progress__counts,
+.group-member-progress__counts > span,
+.group-member-progress__latest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.group-member-progress__counts > span { gap: 4px; }
+.group-member-progress__counts svg { flex: 0 0 auto; }
+.group-member-progress__action { flex: 0 0 auto; font-weight: 500; }
+.group-member-progress__path {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 52ch);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.group-member-progress__age { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.group-member-progress__quiet { display: flex; align-items: baseline; gap: 5px; margin: 0; }
+.group-member-progress__quiet svg { flex: 0 0 auto; align-self: center; }
+@media (max-width: 600px) {
+  .group-member-progress__latest { gap: 3px 8px; }
+  .group-member-progress__path { flex: 1 1 14ch; }
+}

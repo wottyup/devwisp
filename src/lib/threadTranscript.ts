@@ -44,6 +44,7 @@ function appendDocument(lines: string[], name: string, content: string) {
 export interface ThreadTranscriptOptions {
   generatedAt?: string | Date
   heading?: string
+  messageLabels?: Readonly<Record<string, string>>
 }
 
 /**
@@ -60,7 +61,7 @@ export function createThreadTranscript(
     ? options.generatedAt.toISOString()
     : displayTime(options.generatedAt) || new Date().toISOString()
   const title = threadTitle(thread)
-  const assistantLabel = thread.engine === 'deepseek-harness' || thread.id.startsWith('deepseek:') ? 'DeepSeek Harness' : thread.engine === 'claude-code' || thread.id.startsWith('claude:') ? 'Claude Code' : 'Codex'
+  const assistantLabel = thread.engine === 'antigravity' || thread.id.startsWith('antigravity:') ? 'Antigravity' : thread.engine === 'deepseek-harness' || thread.id.startsWith('deepseek:') ? 'DeepSeek Harness' : thread.engine === 'claude-code' || thread.id.startsWith('claude:') ? 'Claude Code' : 'Codex'
   const lines = [
     `# ${options.heading ?? '对话记录'}`,
     '',
@@ -81,7 +82,7 @@ export function createThreadTranscript(
   }
 
   messages.forEach((message, index) => {
-    const label = message.role === 'user' ? '用户' : assistantLabel
+    const label = safeHeading(options.messageLabels?.[message.id] ?? (message.role === 'user' ? '用户' : assistantLabel))
     lines.push('', '---', '', `### ${index + 1}. ${label}`)
     const time = messageTime(message)
     if (time) lines.push('', `- 时间：${inlineCode(time)}`)

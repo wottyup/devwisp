@@ -1,6 +1,8 @@
 // Task rows are navigation entries, never native engine conversation IDs.
 export function mergeSidebarConversations(threads, tasks) {
-  const members = new Set(tasks.flatMap((task) => Object.values(task.members).map((member) => member.threadId).filter(Boolean)))
+  const members = new Set(tasks.flatMap((task) => [
+    ...Object.values(task.members), ...Object.values(task.workerMembers ?? {}),
+  ].map((member) => member.threadId).filter(Boolean)))
   return [
     ...threads.filter((thread) => !members.has(thread.id)),
     ...tasks.map((task) => ({
