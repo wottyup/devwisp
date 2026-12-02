@@ -1,170 +1,176 @@
-# DevWisp (Remote Development Workbench)
+# DevWisp
 
 **English** | [简体中文](README.zh-CN.md)
 
 <p align="center"><img src="public/devwisp-robot.svg" alt="DevWisp robot logo" width="96"></p>
 
-<p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/web%20version-0.170.0--dev.1-orange?style=flat-square" alt="Web version 0.170.0-dev.1"></a>
-  <a href="https://github.com/wottyup/devwisp/stargazers"><img src="https://img.shields.io/github/stars/wottyup/devwisp?style=flat-square" alt="GitHub stars"></a>
-  <a href="https://github.com/wottyup/devwisp/forks"><img src="https://img.shields.io/github/forks/wottyup/devwisp?style=flat-square" alt="GitHub forks"></a>
-  <a href="https://github.com/wottyup/devwisp/issues"><img src="https://img.shields.io/github/issues/wottyup/devwisp?style=flat-square" alt="Open issues"></a>
-  <a href="https://github.com/wottyup/devwisp/commits/main"><img src="https://img.shields.io/github/last-commit/wottyup/devwisp?style=flat-square" alt="Latest commit"></a>
-</p>
-<p align="center">
-  <a href="android/app/build.gradle"><img src="https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3DDC84?logo=android&amp;logoColor=white&amp;style=flat-square" alt="Android 8.0 and up"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/React-19-149ECA?logo=react&amp;logoColor=white&amp;style=flat-square" alt="React 19"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/Vite-7-646CFF?logo=vite&amp;logoColor=white&amp;style=flat-square" alt="Vite 7"></a>
-  <a href="server/requirements.txt"><img src="https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&amp;logoColor=white&amp;style=flat-square" alt="FastAPI Python backend"></a>
-  <a href="android/build.gradle"><img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&amp;logoColor=white&amp;style=flat-square" alt="Kotlin 2.0.21"></a>
-</p>
+DevWisp is a remote development workbench that brings together AI coding tools including Codex, Claude Code, DeepSeek Harness and Antigravity. With a separately configured tunnel or private network, use a browser or the [native Android app](android/README.md) to connect from outside your home or office, manage and resume coding sessions, and use the computer's available development tools. Projects, development environments and task execution stay on your computer.
 
-Remotely view and control Codex and Claude Code running on your development computer from a mobile browser or native Android app. Supports session history, real-time message exchange, model selection, attachments, workspace files, and a terminal; the coding assistants run on the development computer.
+With a supported engine, you can authorize AI control of the built-in terminal to help run commands, diagnose problems and work on remote servers. SSH connections are managed on the host, so you do not need to put a login password in the conversation. Multiple sessions and windows let you work across modes in parallel, bringing code, files and server operations into a focused workspace.
 
-## Project addresses
+[Changes and versions](CHANGELOG.md) · [Issues](https://github.com/wottyup/devwisp/issues)
 
-Open **Project addresses** beside Token usage and Settings at the bottom of the sidebar. The table opens in a floating window from the right; on desktop you can move and resize it, and its layout is remembered. Add rows and columns, rename columns, and edit cells; changes are saved automatically on the host and shared with paired devices.
+## What you can do
 
-## Workspace file browser
+- Open and resume conversations, follow replies and tool activity, and work with multiple chats at once.
+- Choose available models, thinking levels and permissions; respond to supported approvals and questions. Capabilities and attachments vary by engine and model.
+- Browse workspace files, preview and edit supported files inside the workspace, and preview supported external files read-only. Use the terminal and review file changes from the conversation.
+- Queue or schedule messages, manage project addresses, and inspect reported token usage.
 
-Use the list/grid controls at the top of the file browser to change the layout.
-On desktop, choose **Open file browser in a window** to drag, resize or maximize
-the browser; **Dock to right sidebar** restores the sidebar. Grid columns adapt
-to the available width, and overflowing rows scroll. The layout preference and
-window position/size are remembered locally. Opening a folder in grid view
-navigates into it; **Up** returns to its parent. Search, file actions and unsaved
-editor drafts remain available when docking or undocking. Mobile uses the
-existing drawer with list/grid controls.
+## Engines at a glance
 
-## Antigravity (Web Preview)
+Install and configure the engines you intend to use; they do not all have to be installed. The available models, permissions, tools and attachments depend on the engine, model and provider.
 
-Use the official Antigravity CLI from Dev Wisp. Install the CLI and sign in through
-**Settings → Antigravity → Open login terminal**, then select Antigravity for a
-chat. The preview supports individual and concurrent chats, file changes,
-approvals and interactive questions. Account quota is available in Settings;
-Google account and regional eligibility still apply. Plugin management is not
-yet supported for this mode.
+| Engine | Setup on the development computer | Notes |
+| --- | --- | --- |
+| Codex | Install and sign in to the Codex CLI. Make `codex` available on PATH or set `DEVWISP_COMMAND`. | Uses the local Codex configuration and session history. A session can be handed between DevWisp and the local CLI. |
+| Claude Code | Install and sign in to the Claude Code CLI. | Use the model and permission options returned for that engine; supported permission requests appear in the chat. |
+| DeepSeek Harness | Configure a provider, protocol, model ID and API key in **Settings → DeepSeek API**, then **Save and apply**. | Supports DeepSeek and compatible third-party APIs. This uses an API, not a DeepSeek website session. See the [guide](guides/deepseek.md). |
+| Antigravity | Install the official CLI and sign in from **Settings → Antigravity → Open login terminal**. | Web preview; account and regional eligibility apply. In-turn steering, DevWisp SSH/terminal tools and plugin management are not integrated. See the [guide](guides/antigravity.md). |
 
-See the [Antigravity guide](guides/antigravity.md) for setup, supported features
-and troubleshooting.
+For DeepSeek, the settings support OpenAI Responses, Anthropic Messages and OpenAI Chat Completions protocols. Enter the provider's base URL without an endpoint such as `/chat/completions`. **Test connection** makes real, potentially billable requests. Saved profiles can contain multiple models; applying a profile changes the provider for subsequent turns. Select an Agent before the first message of a new DeepSeek chat; changing it requires a new chat.
 
-## Prerequisites
+Antigravity's guide describes the official Linux CLI, login, quota display and preview limitations. Native tools and permissions still apply. API configuration does not imply that every provider or model offers the same search or tool capabilities.
 
-- Codex CLI installed and logged in, invoked as `codex`
-- Node.js 20.19+ and pnpm
-- Python 3.10+
-- Phone and computer on the same trusted LAN
+## Chat and workspace features
 
-## First-time Setup
+### Conversations and messages
 
-Create a Python virtual environment in the project directory and install the server dependencies:
+The sidebar lets you create or reopen a conversation and shows its engine and history. Multiple chat windows can be open at once; each has its own target and composer. Follow streaming replies, supported tool activity and file changes as they arrive. Model, thinking and permission controls appear when provided by the selected engine.
+
+Use the composer to send a message, queue one while a reply is running, or schedule it for later. Queued text can be edited. Plan reviews, permissions and interactive questions are shown when the engine produces them; choices do not grant unrelated permissions. Whether a running turn accepts an immediate follow-up depends on the engine.
+
+The web composer supports images, PDF and other document/source attachments. On desktop, paste an image into the input; the file picker is for documents and source files. On mobile, the picker also accepts images. Supported image types include PNG, JPEG, WebP and GIF. Documents are limited to eight per message and 20 MB per document; extracted content may be truncated, and actual model interpretation depends on the engine and provider. PDF and supported spreadsheets can be passed as original files; other document formats may be extracted as text. Check the composer notices and the relevant engine before relying on an attachment.
+
+| Engine | Attachment handling in the web client |
+| --- | --- |
+| Codex | Images are sent with the turn; original PDF/Excel attachments are supplied as temporary local files for tools to read. |
+| Claude Code | Images and original PDF/Excel attachments are staged for the local CLI to access. |
+| DeepSeek Harness | Images are included in Harness content blocks; original PDF/Excel files are staged for tools to read. Image understanding depends on the selected model and provider. |
+| Antigravity | Image support is checked against the CLI's reported capability; original files are staged for the session. The CLI and model determine what can be read. |
+
+Temporary attachment paths are not the original file locations and are not intended as output folders. An engine may need suitable tools and permissions to read an original file.
+
+### Files, terminal and remote access
+
+The workspace browser has list and grid views, file search and a desktop floating-window option. Supported files inside the workspace can be previewed and edited. Supported paths outside the workspace can be previewed read-only; they are not opened for editing through that external preview. The chat can show file changes and links back to files.
+
+Use the terminal for work on the host. On Linux/macOS, tmux can keep terminal sessions alive; native Windows uses temporary shells. Configure remote hosts under **Settings → SSH MCP Servers** where supported. DeepSeek's [guide](guides/deepseek.md) describes SSH MCP and handing a connected terminal to AI; Antigravity does not integrate DevWisp SSH/terminal tools. Permissions and approvals remain specific to the engine and operation.
+
+### Usage, appearance and devices
+
+Chat, today and total token counters show usage reported by engines. **Token usage → Project usage** provides filters and turn details for recorded usage. Missing or partial values remain unknown rather than being estimated, and provider billing totals are separate. Historical CLI usage is not backfilled.
+
+Settings offers light, dark, warm, retro, pixel and custom themes, including custom colors and backgrounds. The web layout adapts to desktop and mobile screens. The [Android app](android/README.md) is a native client, not a WebView; its behavior and supported controls may differ from the web interface and depend on the connected computer's service version.
+
+## First-time setup
+
+You need Node.js 20.19+ in the 20.x line or 22.12+, pnpm, and Python 3.10 or newer. Devices can connect directly over a trusted LAN or through a separately configured remote connection.
+
+Clone the repository into a pnpm workspace. For example, create a workspace directory and clone DevWisp into it:
 
 ```bash
-cd /code/devwisp
+mkdir code
+cd code
+git clone https://github.com/wottyup/devwisp.git
+```
+
+In the parent `code` directory, create `pnpm-workspace.yaml` with the following contents. If the file already exists, add `devwisp` to its existing `packages` list instead of replacing it.
+
+```yaml
+packages:
+  - 'devwisp'
+```
+
+Install Node dependencies from that workspace root:
+
+```bash
+pnpm install
+```
+
+Create a Python virtual environment and install the backend dependencies from the `devwisp` project directory. On Linux/macOS:
+
+```bash
+cd devwisp
 python3 -m venv .venv
-. .venv/bin/activate
-pip install -r server/requirements.txt
+.venv/bin/python -m pip install -r server/requirements.txt
 ```
 
-Frontend dependencies are managed by `/code/pnpm-workspace.yaml`. After running `pnpm install` once from the workspace root, use the start command below.
-
-## Starting
-
-For day-to-day remote use, run the following in a terminal on your computer: it builds the web frontend, then starts both the local Codex engine and the LAN page.
-
-```bash
-cd /code
-pnpm --filter devwisp start
-```
-
-The built assets support compression and caching, which is good for long sessions on a phone. Only use `pnpm --filter devwisp dev` when editing the frontend and you want hot reload; the dev server loads heavier debug assets.
-
-When startup finishes, the terminal prints a pairing code needed to authorize a new browser. Open `http://<computer's LAN IP>:26546` on the phone. After pairing succeeds, that browser is recorded as a trusted device: you won't need to enter the code again even if the local service restarts; only a new browser, an incognito window, or clearing site data requires re-pairing. You can also visit `http://127.0.0.1:26546` locally on the computer.
-
-The web version connects only to the DevWisp service at the URL currently open. To access another computer, just open that computer's web address and pair separately.
-
-To keep it running in the background, install the systemd units from the repo:
-
-```bash
-sudo install -m 0644 /code/devwisp/deploy/devwisp.service /etc/systemd/system/devwisp.service
-sudo install -m 0644 /code/devwisp/deploy/devwisp-tmux.service /etc/systemd/system/devwisp-tmux.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now devwisp-tmux.service devwisp.service
-```
-
-These units build the web frontend at startup and serve the built assets. After updating an installed unit, run `systemctl daemon-reload`; an already-running service must be restarted after its chat tasks finish to load the new backend. The service also manages Codex child processes, so restarting interrupts any tasks still in progress.
-
-View the resident service's pairing code and logs with:
-
-```bash
-journalctl -u devwisp.service -f
-```
-
-The web service forwards API and WebSocket requests to `127.0.0.1:18766` on the computer. The Codex App Server is reached only via local stdio; it opens no network port. The web connection between phone and computer uses LAN HTTP; use it only on trusted networks and allow the computer's firewall to accept connections on port 26546.
-
-Both Windows and Linux are supported. On native Windows, create `.venv` in a PowerShell session in the project directory, then run `pnpm --filter devwisp start`, or double-click `start-devwisp.bat`; the launcher automatically uses `.venv\Scripts\python.exe`, the shared `F:\1code\node_modules` workspace dependencies, and supports `codex.cmd`/`codex.exe`. If Codex is not on PATH, set it explicitly:
+On Windows, from PowerShell in the workspace root:
 
 ```powershell
-$env:DEVWISP_COMMAND = "C:\Users\<your username>\AppData\Roaming\npm\codex.cmd"
-$env:DEVWISP_WORKSPACE = "C:\path\to\your\project"
+cd devwisp
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r server/requirements.txt
+```
+
+## Start and pair
+
+After installing Python dependencies you are in `devwisp`. Return to the parent workspace root (`code` in the example), then run:
+
+```bash
+cd ..
 pnpm --filter devwisp start
 ```
 
-On Linux/macOS the chat terminal keeps sessions alive with tmux; on Linux run `sudo apt-get install tmux`, on macOS run `brew install tmux`. When using systemd, also install `devwisp-tmux.service` above so the tmux shell can reconnect after the Python service restarts. Sessions are cleaned up after a computer reboot, when the tmux service is stopped manually, when you type `exit`, when a session is idle for 30 minutes, or when there are more than 10 unattached sessions. Native Windows terminals keep temporary-shell behavior.
+This builds the frontend and starts the local service. Open [http://127.0.0.1:26546](http://127.0.0.1:26546) on the computer, or `http://<computer-LAN-IP>:26546` on a device on the same network. Enter the pairing code shown by the service. The browser remains trusted after pairing; a new browser, private session or cleared site data needs pairing again. The Android app uses the same computer address and pairing code; see its [instructions](android/README.md).
 
-If an API works in your terminal but fails from the systemd service, check the service's proxy environment. Shell proxy settings are not inherited automatically. Set `HTTP_PROXY` and `HTTPS_PROXY` to your existing HTTP proxy in a service environment file or systemd drop-in, and set `NO_PROXY` to include localhost and the LAN addresses you use. For Node.js 24 runtimes using built-in fetch, also set `NODE_USE_ENV_PROXY=1`. Apply the environment with a service restart when other conversations are idle; keep TLS certificate verification enabled. A provider's country or region restriction can return HTTP 403 even when the API key is valid.
+The default LAN connection uses HTTP: use it only on a trusted network and allow port 26546 through the computer's firewall if necessary. A device connects to the computer in the address it opens; another computer requires its own service and pairing.
 
-## SSH MCP Remote Servers
+## Remote access and development
 
-In the web UI, go to Settings → SSH MCP Servers and enter the server IP or hostname, port, username, and password; you can add multiple hosts. SSH passwords are stored on the computer running DevWisp, and the settings page never echoes saved passwords. After saving, new or reopened Codex conversations use the latest settings; running conversations are unaffected. SSH MCP currently connects only to Codex; Claude Code's command approval cannot yet be forwarded to the web UI.
+To work from outside the LAN, configure your own tunneling or private-network service to reach the DevWisp frontend on port `26546` of the development computer. Use the address supplied by that service in the remote browser or Android app and pair with the code from your computer. The proxy must forward both HTTP requests and WebSocket connections. Tunneling and network setup are provided by your chosen service, not built into DevWisp.
 
-The backend must be installed on the same host as the Codex it drives; a Linux backend cannot directly see a Codex process on a separate Windows host.
+For an externally reachable address, use HTTPS and appropriate access controls provided by your network service. If a proxy forwards a custom domain as the HTTP `Host` and Vite reports `Blocked request`, allow that exact hostname when starting DevWisp with `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` (hostname only, without scheme or port). If the proxy rewrites `Host` to an allowed local address, this setting is unnecessary. Do not allow arbitrary hosts.
 
-Trusted-device token digests are stored in the user data directory; raw tokens and pairing codes are never written to that file. Windows defaults to `%LOCALAPPDATA%\DevWisp`, keeping app data out of the project or restricted Codex run directories; Linux/macOS default to `~/.codex/devwisp`. Signing out in the web UI revokes the current device; if a device is lost, stop the service, delete the authorization files in that directory, and start it again to re-pair all devices. Locations can be overridden with `DEVWISP_HOME` or `DEVWISP_AUTH_FILE`.
+## Everyday use
 
-## Working Directory and Session History
+1. Start the service on your development computer and pair your browser or Android app.
+2. Select an engine and create a chat. Confirm the workspace and, where offered, the model and permission mode.
+3. Send a message or attach a supported file. Review any permission, question or plan shown by the engine before responding.
+4. Open an existing chat from the sidebar or use multiple windows to follow separate conversations. Review changed files in the workspace browser.
+5. Use **Settings** to configure engines, connections, appearance and optional translation. Use **Project addresses** for a shared address table and **Token usage** for reported usage.
 
-New conversations default to the directory above the app repo as the working directory (for example, if the app lives at `/code/devwisp`, the default working directory is `/code`), so newly cloned projects sit alongside `devwisp` rather than inside the app repo. You can override this with an environment variable or a start argument:
+For a Codex session shared with the local CLI, wait for the reply to finish and use **Return to machine** before continuing locally. When the local session is idle, use **Take over** to resume it in DevWisp.
+
+## Android
+
+Enter the computer's web address and the service's pairing code in the native app. It uses the computer's engine configurations; for example, DeepSeek API settings are configured on the computer rather than entered again on the phone. The app supports chat, files and engine-specific interactions, but its screens and capabilities are not identical to the browser. See the [Android instructions](android/README.md) for setup, builds, downloads and current limitations.
+
+## Commands and configuration
+
+Run these commands from the workspace root:
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm --filter devwisp start` | Build the frontend and run the local service for normal use. |
+| `pnpm --filter devwisp dev` | Start the development server with frontend hot reload. |
+| `pnpm --filter devwisp build` | Build the frontend into `devwisp/dist` without starting the service. |
+
+The launcher normally finds the project's `.venv`. Set `DEVWISP_PYTHON` to an interpreter if needed. `DEVWISP_WORKSPACE` sets the default working directory, `DEVWISP_COMMAND` selects the Codex executable, and `DEVWISP_ANTIGRAVITY_COMMAND` selects the Antigravity CLI. `CODEX_HOME` controls the Codex data location; `DEVWISP_APP_SERVER_HOME` can select a separate Codex app-server runtime location.
+
+For example, from the workspace root on Linux/macOS:
 
 ```bash
-DEVWISP_WORKSPACE=/path/to/your/project pnpm --filter devwisp engine:dev
+DEVWISP_WORKSPACE=/path/to/project pnpm --filter devwisp start
 ```
 
-The history list reads the 100 most recent non-archived Codex sessions on the machine, including ones created in other working directories; after opening a session, its working directory is shown below the title. The backend watches the Codex session files and pushes updates to the sidebar over WebSocket, so no page refresh is needed.
+In PowerShell, set `$env:DEVWISP_WORKSPACE = 'C:\path\to\project'` before the same start command. The setting affects that shell session.
 
-The local Codex App Server uses the user-level `CODEX_HOME` directly by default, so the web UI and desktop Codex read and write the same configuration, models, and session history. Like Hapi, on Windows it prefers the Codex CLI actually resolved from PATH and starts the app-server directly, connecting through a random port that listens only on `127.0.0.1` plus a capability token; it no longer depends on a shared daemon/control socket requiring extra privileges. A code-installed Codex resolves from the `.cmd` shim to the `codex.js` in the same installation and is started by Node. Conversations created or resumed in the web UI are written to the user's existing history by the Codex app-server. You can set `DEVWISP_APP_SERVER_HOME` explicitly to pin a separate data directory.
+Linux users can adapt the provided [systemd service](deploy/devwisp.service) and [tmux service](deploy/devwisp-tmux.service) to their own user, paths and environment before installing them. Service logs are available with `journalctl -u devwisp.service -f`. A running service must be restarted to load backend changes, and restarting interrupts its managed processes: wait for active work to finish first.
 
-## Handing Sessions Back and Forth Between the Web UI and Local Codex
+## Troubleshooting and limits
 
-A session to which the web UI has sent messages is held for writing by the web-specific App Server. To continue that session in the local Codex, first wait for the web reply to finish, then click "Return to machine" at the top-right of the chat page and confirm. This only closes the web-specific Codex child process; it does not restart the dev service, SSH sessions, or browser pairing, and the web UI will not automatically reclaim the session.
+- **The phone cannot connect:** confirm the service is running, use the computer's LAN address rather than `127.0.0.1` on the phone, and check the trusted network and firewall port 26546.
+- **Pairing is requested again:** a new browser, private window or cleared site data needs a new pairing. Signing out revokes the current device. Trusted-device token digests are stored on the host, normally in `~/.codex/devwisp` on Linux/macOS or `%LOCALAPPDATA%\DevWisp` on Windows; existing Windows installations may retain the legacy directory. `DEVWISP_AUTH_FILE` can override the authorization file.
+- **A conversation fails to load after a disconnect:** restore the connection and retry or reopen the conversation. A service restart can interrupt active work; history and process state are separate, and a running shell or reply should not be assumed to survive.
+- **A model is missing or a request fails:** check that its engine is installed and authenticated. For DeepSeek, verify the protocol, base URL, model ID and key, then apply the profile. A provider may impose availability or regional restrictions.
+- **A service works in a terminal but not under systemd:** check the service environment and proxy settings; shell environment variables are not automatically inherited. Keep certificate verification enabled.
+- **An attachment or tool is unavailable:** check the selected engine, model and provider. The web and Android clients and older host services may offer different controls.
 
-To continue in the web UI again, make sure the local Codex has finished the session's tasks, then click "Take over" at the top-right. If the machine still holds the session, the web UI clearly warns that the session is being used by another Codex instance.
+## Guides and changes
 
-## Building
-
-```bash
-cd /code
-pnpm --filter devwisp build
-```
-
-Build output goes to `devwisp/dist`. `pnpm start` builds automatically and serves the page via Vite preview, with `scripts/dev.mjs --production` starting the Python engine at the same time; under systemd, `devwisp.service` manages it continuously in the background.
-
-
-### Local DeepSeek Harness
-
-Install the server dependencies from the [first-time setup](#first-time-setup),
-then add your provider, models and API key under **Settings → DeepSeek API**.
-Click **Save and apply** and create a **DeepSeek Harness** conversation.
-Official and compatible third-party APIs are supported, with multiple provider
-profiles and models.
-
-See the [DeepSeek guide](guides/deepseek.md) for setup, agents, permissions and
-troubleshooting.
-
-### Chat token usage
-
-The web composer displays compact **Chat tokens**, **Today** and **Total tokens** counters beneath the input. **Today** covers all conversations and engines, grouped by turn start date in the current device’s time zone, and rolls over at local midnight. The chat counter follows the selected conversation; all three counters update through the existing paired chat connection as soon as an engine returns usage. Hover over or tap a counter to view model usage and reporting coverage for its scope. The project dashboard also refreshes on usage events. Initial loads, reconnects and returning to the page recover the latest saved counts; a 30-second fallback supports older connections. If an engine reports usage only at request completion, counters update then rather than estimating consumption from generated text.
-
-Open **Token usage → Project usage** to see usage returned by Codex, Claude Code and DeepSeek Harness for chats started through Dev Wisp, including third-party API providers. Filter by date, engine or model, view daily trends and open individual turns. Counters are stored locally in `chat-usage.sqlite3` alongside shared state and survive service restarts; no prompts, replies or API keys are stored in the ledger.
-
-Recording starts after the updated backend is loaded. Historical CLI sessions are not imported. Unreported counters appear as **—**, and partial or missing usage is identified explicitly. Cache tokens are included in input and reasoning tokens in output, so neither is added twice. The existing provider dashboards remain available under **Platform usage**; their billing totals are separate.
+- [DeepSeek Harness guide](guides/deepseek.md) and [Chinese guide](guides/deepseek.zh-CN.md): providers, agents, permissions and troubleshooting.
+- [Antigravity guide](guides/antigravity.md): official CLI setup, quota and preview limitations.
+- [Android instructions](android/README.md): connection, native features and builds.
+- [Changelog](CHANGELOG.md): version history and user-visible updates.
