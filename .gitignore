@@ -14,5 +14,11 @@ android/app/build/
 android/local.properties
 /tests/
 /终端运行测试/
-docs/
+# Internal development records stay local; do not force-add them.
+/docs/*
+# Keep the explicitly requested feature plan in version control.
+!/docs/DEEPSEEK_CHAT_DEMO_FEATURE_PLAN.md
+/*_DEVELOPMENT.md
+/*_FIX.md
+/*_AUDIT.md
 artifacts/

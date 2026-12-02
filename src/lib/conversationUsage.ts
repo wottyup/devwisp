@@ -1,4 +1,3 @@
-import type { CollaborationTask } from './devwispClient'
 import { LOCAL_USAGE_PAGE_SIZE, type LocalUsageFilter, type LocalUsageResponse, type UsageConversation, type UsageCounters } from './localUsage'
 
 export const usageConversationKey = ({ engine, threadId }: UsageConversation) => JSON.stringify([engine, threadId])
@@ -6,17 +5,6 @@ export const usageConversationKey = ({ engine, threadId }: UsageConversation) =>
 export function uniqueUsageConversations(sources: UsageConversation[]): UsageConversation[] {
   return [...new Map(sources.filter((source) => source.threadId).map((source) => [usageConversationKey(source), source])).values()]
     .sort((left, right) => usageConversationKey(left).localeCompare(usageConversationKey(right)))
-}
-
-export function collaborationUsageConversations(task: CollaborationTask): UsageConversation[] {
-  const members = { ...task.departedMembers, ...task.members }
-  const sources = [...Object.values(members), ...Object.values(task.workerMembers ?? {})]
-    .flatMap((member) => member.threadId ? [{ engine: member.engine, threadId: member.threadId }] : [])
-  for (const [role, threadId] of Object.entries(task.activeMemberThreads ?? {})) {
-    const member = members[role]
-    if (member && threadId) sources.push({ engine: member.engine, threadId })
-  }
-  return uniqueUsageConversations(sources)
 }
 
 const counters: Array<keyof UsageCounters> = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens']

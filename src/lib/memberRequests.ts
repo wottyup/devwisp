@@ -1,4 +1,4 @@
-import type { CollaborationTask, CodexThread } from './devwispClient'
+import type { CodexThread } from './devwispClient'
 import type { ApprovalRequest } from '../hooks/useDevWisp'
 
 export function approvalThreadId(request: ApprovalRequest): string | null {
@@ -17,29 +17,13 @@ export function resolveApproval(requests: ApprovalRequest[], requestId: string |
   return requests.filter((request) => request.requestId !== requestId)
 }
 
-export function groupRequestOwners(tasks: CollaborationTask[]) {
-  const owners = new Map<string, { groupId: string; groupName: string; name: string; threadId: string; engine: 'codex' | 'claude-code' | 'deepseek-harness'; cwd: string }>()
-  for (const task of tasks) {
-    for (const [role, member] of [...Object.entries(task.members), ...Object.entries(task.workerMembers ?? {})]) {
-      if (!member.threadId) continue
-      const original = task.members[member.role || role]
-      owners.set(member.threadId, { groupId: task.id, groupName: task.title, name: member.name || original?.name || '群成员',
-        threadId: member.threadId, engine: member.engine, cwd: member.cwd || task.cwd })
-    }
-  }
-  return owners
-}
+export interface RequestSource { name: string; thread: CodexThread | null }
 
-export interface RequestSource { groupName: string | null; name: string; thread: CodexThread | null }
-
-export function requestSource(threadId: string | null, owners: ReturnType<typeof groupRequestOwners>, threads: Map<string, CodexThread>, cwd?: unknown): RequestSource {
-  if (!threadId) return { groupName: null, name: '', thread: null }
-  const member = owners.get(threadId)
-  if (member) return { groupName: member.groupName, name: member.name,
-    thread: { id: member.threadId, name: member.name, engine: member.engine, cwd: member.cwd } }
+export function requestSource(threadId: string | null, threads: Map<string, CodexThread>, cwd?: unknown): RequestSource {
+  if (!threadId) return { name: '', thread: null }
   const known = threads.get(threadId)
-  const engine = known?.engine ?? (threadId.startsWith('claude:') ? 'claude-code' : threadId.startsWith('deepseek:') ? 'deepseek-harness' : 'codex')
+  const engine = known?.engine ?? (threadId.startsWith('antigravity:') ? 'antigravity' : threadId.startsWith('claude:') ? 'claude-code' : threadId.startsWith('deepseek:') ? 'deepseek-harness' : 'codex')
   const thread: CodexThread = { ...known, id: threadId, engine, cwd: known?.cwd || (typeof cwd === 'string' ? cwd : undefined) }
   const name = known?.name?.trim() || known?.preview?.trim() || threadId
-  return { groupName: null, name: name.length > 72 ? `${name.slice(0, 69)}…` : name, thread }
+  return { name: name.length > 72 ? `${name.slice(0, 69)}…` : name, thread }
 }

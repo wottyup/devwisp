@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .browser_payload import browser_item
 from .harness_interactions import HarnessQuestionBroker
 from .harness_runtime import HarnessRuntime
 from .harness_setup import HarnessSetup
@@ -28,6 +29,9 @@ from .harness_observability import HarnessObservability
 from .local_usage import normalize_usage, track
 from .native_engine_config import NativeEngineConfigError, NativeEngineConfigStore
 from .native_engine_connection import REGION_ACCESS_MESSAGE, region_access_blocked
+from .web_activity import harness_activity, shared_claude_tool, web_activity
+from .web_tools_mcp import WebTurnGrant
+from .web_tools_policy import enabled, policy_snapshot
 
 from .claude_code import ClaudeCodeError, ClaudeCodeServer, ClaudeThreadBusyError, _now
 
@@ -38,6 +42,10 @@ HARNESS_PERMISSION_MODES = {'read-only', 'workspace-write', 'full-access-ask', '
 HARNESS_AGENT_PRESETS = ('standard', 'ptc', 'minimal', 'cordis')
 DEFAULT_REASONING_EFFORTS = ('default', 'high', 'max')
 MERCURY_REASONING_EFFORTS = ('default', 'instant', 'low', 'medium', 'high')
+
+
+class HarnessWebToolsUnsupported(ClaudeCodeError):
+    pass
 
 
 def reasoning_efforts(model: str, protocol: str | None) -> tuple[str, ...]:
@@ -101,6 +109,8 @@ def harness_exception_message(failure: Exception, stage: str) -> str:
     # SDK errors may include tokens, request bodies and stderr. Inspect locally
     # but expose only fixed diagnostic categories to the browser.
     message = str(failure)
+    if 'DEVWISP_WEB_TOOLS_UNAVAILABLE' in message:
+        return '共享网页工具启动失败，请检查 Dev Wisp 后台状态后重试。'
     classified = harness_failure_message({'error': {'message': message}})
     if classified != 'DeepSeek 执行失败，请检查 API 配置、模型和权限。':
         return classified
@@ -180,6 +190,9 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 # An old SDK session must retain its original global composition.
                 self._connection.execute("UPDATE claude_threads SET agent_preset = 'legacy' WHERE started = 1 OR messages_json != '[]'")
             self._connection.execute('CREATE TABLE IF NOT EXISTS harness_handoffs (thread_id TEXT PRIMARY KEY)')
+            self._connection.execute('CREATE TABLE IF NOT EXISTS harness_native_turn_map ('
+                                     'thread_id TEXT NOT NULL, native_turn TEXT NOT NULL, web_turn TEXT NOT NULL, '
+                                     'PRIMARY KEY (thread_id, native_turn))')
 
     def _is_thread(self, thread_id: str) -> bool:
         return is_deepseek_thread_id(thread_id)
@@ -248,25 +261,88 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                     thread_id = 'deepseek:' + session['id']
                     if not self._is_thread(thread_id):
                         continue
-                    previous = self._connection.execute('SELECT thread_id,running_turn_id FROM claude_threads WHERE thread_id=?', (thread_id,)).fetchone()
+                    previous = self._connection.execute('SELECT thread_id,running_turn_id,messages_json FROM claude_threads WHERE thread_id=?', (thread_id,)).fetchone()
+                    messages = self._imported_web_messages(session['messages'])
                     if previous:
                         # Refresh only explicitly handed-off, inactive mirrors.
                         # Preserve the web journal for all web-owned sessions.
                         handed_off = self._connection.execute('SELECT 1 FROM harness_handoffs WHERE thread_id=?', (thread_id,)).fetchone()
                         if handed_off and not previous['running_turn_id'] and thread_id not in self._tasks:
+                            try:
+                                old_messages = json.loads(previous['messages_json'])
+                            except (TypeError, json.JSONDecodeError):
+                                old_messages = []
+                            messages = self._merge_imported_shared_web(thread_id, messages, old_messages)
                             self._connection.execute('UPDATE claude_threads SET messages_json=?,updated_at=?,agent_preset=? WHERE thread_id=?',
-                                (json.dumps(session['messages'], ensure_ascii=False), session['updatedAt'], session['preset'], thread_id))
+                                (json.dumps(messages, ensure_ascii=False), session['updatedAt'], session['preset'], thread_id))
                         continue
-                    messages = session['messages']
                     title = next((m['text'] for m in messages if m['role'] == 'user'), 'Harness 对话')
+                    preview = next((m['text'] for m in reversed(messages) if isinstance(m.get('text'), str)), '')
                     self._connection.execute('INSERT INTO claude_threads (thread_id,session_id,name,preview,cwd,created_at,updated_at,started,messages_json,agent_preset) VALUES (?,?,?,?,?,?,?,1,?,?)',
-                        (thread_id, session['id'], ' '.join(title.split())[:72], ' '.join(messages[-1]['text'].split())[:400],
+                        (thread_id, session['id'], ' '.join(title.split())[:72], ' '.join(preview.split())[:400],
                          session['cwd'], session['createdAt'], session['updatedAt'], json.dumps(messages, ensure_ascii=False), session['preset']))
                     self._connection.execute('INSERT OR IGNORE INTO harness_handoffs VALUES (?)', (thread_id,))
                     imported += 1
                 self._connection.commit()
             await self._notify_threads_changed()
             return {'imported': imported, 'home': str(self.home)}
+
+    @staticmethod
+    def _imported_web_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        result = []
+        for message in messages:
+            if message.get('role') != 'tool':
+                result.append(message)
+                continue
+            item, data = message.get('item'), message.get('webResult')
+            if not isinstance(item, dict):
+                continue
+            if item.get('server') == 'devwisp_web' and item.get('tool') in {'web_search', 'web_fetch'}:
+                activity = web_activity(item)
+            else:
+                activity = harness_activity(item, data) if isinstance(data, dict) else None
+            if activity is not None:
+                result.append({key: message[key] for key in ('id', 'role', 'turnId', 'createdAt') if key in message}
+                              | {'item': browser_item({**item, 'webActivity': activity})})
+        return result
+
+    def _merge_imported_shared_web(self, thread_id: str, messages: list[dict[str, Any]],
+                                   previous: Any) -> list[dict[str, Any]]:
+        if not isinstance(previous, list):
+            return messages
+        native_to_web = {row['native_turn']: row['web_turn'] for row in self._connection.execute(
+            'SELECT native_turn,web_turn FROM harness_native_turn_map WHERE thread_id=?', (thread_id,))}
+        web_to_native: dict[str, set[str]] = {}
+        for native, web in native_to_web.items():
+            web_to_native.setdefault(web, set()).add(native)
+        policies = {entry.get('turnId'): entry['webTools'] for entry in reversed(previous)
+                    if isinstance(entry, dict) and entry.get('role') == 'user' and 'webTools' in entry}
+        old_items = {entry.get('id'): entry for entry in previous if isinstance(entry, dict)
+                     and entry.get('role') == 'tool' and isinstance(entry.get('item'), dict)
+                     and entry['item'].get('server') == 'devwisp_web'
+                     and entry['item'].get('tool') in {'web_search', 'web_fetch'}
+                     and web_activity(entry['item']) is not None and isinstance(entry.get('id'), str)}
+        imported_ids: set[str] = set()
+        native_turns = {entry.get('turnId') for entry in messages if entry.get('role') in {'user', 'assistant'}}
+        for entry in messages:
+            if entry.get('role') == 'user':
+                old_turn = entry.get('turnId') if entry.get('turnId') in policies else native_to_web.get(entry.get('turnId'))
+                if old_turn in policies:
+                    entry['webTools'] = policies[old_turn]
+            if entry.get('role') != 'tool' or entry.get('id') not in old_items:
+                continue
+            # The exact broker callId identifies the existing, already bounded item.
+            imported_ids.add(entry['id'])
+            entry['item'] = browser_item(old_items[entry['id']]['item'])
+        for item_id, entry in old_items.items():
+            previous_turn = entry.get('turnId')
+            possible_turns = {previous_turn} if previous_turn in native_turns else web_to_native.get(previous_turn, set())
+            if item_id in imported_ids or len(possible_turns) != 1:
+                continue
+            native_turn = next(iter(possible_turns))
+            if native_turn in native_turns:
+                messages.append({**entry, 'item': browser_item(entry['item']), 'turnId': native_turn})
+        return sorted(messages, key=lambda entry: entry.get('createdAt') if isinstance(entry.get('createdAt'), str) else '')
 
     def _library(self) -> tuple[bytes | None, dict]:
         raw = NativeEngineConfigStore._read_bytes(self.settings_path)
@@ -530,7 +606,11 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         if not prompt.strip() and not kwargs.get('image_paths') and not kwargs.get('attachment_paths'):
             raise ClaudeCodeError('请填写消息或附加文件。')
         turn_input = self._turn_inputs.get(thread_id)
-        if turn_input:
+        inherited_policy = None
+        if turn_input and self._row(thread_id)['running_turn_id'] == turn_input.turn_id:
+            inherited_policy = dict(turn_input.web_tools)
+            if kwargs.get('web_tools') is not None and policy_snapshot(kwargs['web_tools']) != inherited_policy:
+                raise ClaudeThreadBusyError('当前回复的网页工具策略不能在追加消息时更改。')
             await turn_input.ready.wait()
             async def admit() -> str | None:
                 async with turn_input.lock:
@@ -578,6 +658,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         task = self._tasks.get(thread_id)
         if task:
             await asyncio.gather(task, return_exceptions=True)
+        if kwargs.get('web_tools') is None and inherited_policy is not None:
+            kwargs['web_tools'] = inherited_policy
         return await self.start_turn(thread_id, prompt, **kwargs)
 
     async def start_turn(self, thread_id: str, prompt: str, **kwargs: Any) -> str:
@@ -606,6 +688,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 # must not have its callbacks or terminal context cleared by it.
                 await asyncio.shield(previous_task)
             preset = self._validate_agent_preset(thread_id, selected)
+            if enabled(kwargs.get('web_tools')) and (reason := self.web_tools_restriction(thread_id, preset)):
+                raise HarnessWebToolsUnsupported(reason)
             if preset == 'minimal' and mode == 'plan':
                 raise ClaudeCodeError('Minimal Agent 不提供计划模式，请选择其他授权模式或新建其他 Agent 对话。')
             previous = self._row(thread_id)['agent_preset']
@@ -631,19 +715,39 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             raise ClaudeCodeError('旧版 SDK 模式仅供已有对话继续使用。')
         return current or requested or 'standard'
 
+    def web_tools_restriction(self, thread_id: str, requested: str | None = None) -> str | None:
+        try:
+            current = self._row(thread_id)['agent_preset']
+        except ClaudeCodeError:
+            return None
+        if (current or requested or 'standard') in {'ptc', 'legacy'}:
+            return '此 Agent 模式暂不支持共享网页工具：其原生记录无法安全恢复工具来源。'
+        return None
+
     async def _run_turn(self, thread_id: str, turn_id: str, prompt: str, image_paths: list[Path],
                         attachment_paths: list[Path], temporary_directory: Path | None,
                         model: str | None, effort: str | None, permission_mode: str | None) -> None:
+        turn_input = self._turn_inputs.get(thread_id)
         try:
+            if turn_input and enabled(turn_input.web_tools):
+                broker = self._web_tools_broker
+                if broker is None or thread_id in self._interrupts:
+                    raise ClaudeCodeError('共享网页工具未授权或轮次已停止。')
+                turn_input.web_capability = await broker.bind_turn(WebTurnGrant(
+                    thread_id=thread_id, request_id=turn_input.web_request_id, turn_id=turn_id,
+                    search=turn_input.web_tools['search'], fetch=turn_input.web_tools['fetch'],
+                ))
             await self._execute_turn(thread_id, turn_id, prompt, image_paths, attachment_paths,
                                      temporary_directory, model, effort, permission_mode)
         except (Exception, asyncio.CancelledError) as failure:
             stopped = isinstance(failure, asyncio.CancelledError)
+            await self._settle_web_tools(turn_input)
             await self._release_runtime(thread_id)
             error = None if stopped else 'DeepSeek Harness 启动失败，请检查安装、配置和工作目录。'
             await self._finish_turn(thread_id, turn_id, f'assistant-{turn_id}', error or '', _now(),
                                     'stopped' if stopped else 'failed', model, effort, error)
         finally:
+            await self._settle_web_tools(turn_input)
             lease = self._runtimes.get(thread_id)
             if lease and not lease.healthy():
                 self._runtimes.pop(thread_id, None)
@@ -672,6 +776,15 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 shutil.rmtree(temporary_directory, ignore_errors=True)
             self._tasks.pop(thread_id, None)
 
+    async def _settle_web_tools(self, turn_input: Any) -> None:
+        while True:
+            try:
+                await self._revoke_web_tools(turn_input)
+                return
+            except asyncio.CancelledError:
+                if turn_input and turn_input.web_revoke_task and turn_input.web_revoke_task.cancelled():
+                    raise
+
     async def _execute_turn(self, thread_id: str, turn_id: str, prompt: str, image_paths: list[Path],
                         attachment_paths: list[Path], temporary_directory: Path | None,
                         model: str | None, effort: str | None, permission_mode: str | None) -> None:
@@ -680,6 +793,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         loop = asyncio.get_running_loop()
         row = self._row(thread_id)
         session_id = row['session_id']
+        turn_input = self._turn_inputs[thread_id]
         journal = json.loads(row['messages_json'])
         # A failed first startup can mark the web journal as started before
         # Harness has persisted a native session. Only recover empty/failed
@@ -719,6 +833,10 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 'config': {'sessionId': session_id}}]})
         context = self._terminal_contexts.get(thread_id) or uuid.uuid4().hex
         mcp_servers = {}
+        if turn_input.web_capability:
+            config = self._web_tools_broker.stdio_config(turn_input.web_capability)
+            config['args'] = ['-I', '-S', str(Path(__file__).with_name('web_tools_mcp_launcher.py').resolve())]
+            mcp_servers['devwisp_web'] = {key: config[key] for key in ('command', 'args', 'env')}
         if self._terminal_handoff:
             self._terminal_handoff.bind_context(context, thread_id)
             self._terminal_contexts[thread_id] = context
@@ -738,6 +856,10 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 'config': {'transport': 'stdio', 'serverName': name, **config, 'cwd': row['cwd'],
                            'startupTimeoutMs': 20000, 'toolCallTimeoutMs': 610000, 'failOnStartupError': True}}
                 for name, config in mcp_servers.items()]})
+        if turn_input.web_capability:
+            patches.append({'insert': [{'id': 'devwisp-web-readiness',
+                'name': str(Path(__file__).with_name('harness_web_guard.cjs').resolve()),
+                'config': {'sessionId': session_id}}]})
         if third_party:
             patches.append({'id': 'llm-pi-ai', 'config': {'providers': {'devwisp-deepseek': {
                 'displayName': 'DeepSeek API', 'apiKeyEnv': 'DEVWISP_HARNESS_API_KEY',
@@ -764,7 +886,14 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             # A separate patch keeps native !!js expressions intact. Only the
             # selected definition mounts, without starting Harness's Web server.
             preset_paths = (str(Path(__file__).with_name('harness_presets') / f'{agent_preset}.yml'),)
-        patch_path.write_text(json.dumps(patches))
+        if turn_input.web_capability:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+            with os.fdopen(os.open(patch_path, flags, 0o600), 'w', encoding='utf-8') as patch_file:
+                if os.name != 'nt':
+                    os.fchmod(patch_file.fileno(), 0o600)
+                json.dump(patches, patch_file)
+        else:
+            patch_path.write_text(json.dumps(patches))
         native_effort = 'minimal' if effort == 'instant' else effort or None
         if native_effort is None and reasoning_efforts(selected_model, protocol) == MERCURY_REASONING_EFFORTS:
             # An omitted override resumes the old native session's effort.
@@ -811,6 +940,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         telemetry.continuity = 'reused' if reused else 'restored' if row['started'] else 'new'
         item_id = f'assistant-{turn_id}'
         tools: dict[str, dict[str, Any]] = {}
+        shared_calls: set[str] = set()
         text = ''
         attempt_text = ''
         attempt_index = 0
@@ -922,7 +1052,14 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             kind, data = event.get('type'), event.get('data', {})
             if not isinstance(data, dict):
                 return
-            if kind == 'assistant/message':
+            if kind == 'turn/start' and turn_input.web_capability:
+                native_turn = data.get('turn')
+                if ((type(native_turn) is int and native_turn >= 0)
+                        or (isinstance(native_turn, str) and 0 < len(native_turn) <= 128)):
+                    with self._connection:
+                        self._connection.execute('INSERT OR IGNORE INTO harness_native_turn_map VALUES (?,?,?)',
+                                                 (thread_id, f'native-{native_turn}', turn_id))
+            elif kind == 'assistant/message':
                 message = data.get('message', data)
                 content = message.get('content', []) if isinstance(message, dict) else []
                 committed = ''.join(str(b.get('text', '')) for b in content if isinstance(b, dict) and b.get('type') == 'text')
@@ -947,19 +1084,29 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 call_id = str(data.get('callId') or message.get('toolCallId') or message.get('callId') or data.get('id') or event.get('seq'))
                 if kind == 'tool/call':
                     name = data.get('name') or data.get('toolName') or 'tool'
+                    if turn_input.web_capability and shared_claude_tool(name) is not None:
+                        shared_calls.add(call_id)
+                        return
                     if str(name).rsplit('/', 1)[-1] in {'ask_user_question', 'exit_plan_mode'}:
                         question_boundaries.put_nowait(await seal_assistant())
                     tool = {'id': f'tool-{turn_id}-{call_id}', 'type': 'dynamicToolCall',
                             'server': 'DeepSeek Harness', 'tool': data.get('name') or data.get('toolName') or 'tool',
                             'name': data.get('name') or data.get('toolName') or 'tool',
                             'arguments': data.get('input', data.get('arguments', {})), 'status': 'inProgress'}
+                    if activity := web_activity(tool):
+                        tool['webActivity'] = activity
                     tools[call_id] = tool
                 else:
+                    if call_id in shared_calls:
+                        shared_calls.discard(call_id)
+                        return
                     tool = tools.pop(call_id, None)
                     if not tool:
                         return
                     tool = {**tool, 'status': 'failed' if message.get('isError') else 'completed',
                             'result': message.get('content', data.get('result', data.get('output')))}
+                    if activity := harness_activity(tool, data):
+                        tool['webActivity'] = activity
                     self._save_tool(thread_id, turn_id, tool)
                 if kind == 'tool/call':
                     self._live_terminal_items.setdefault(thread_id, {})[tool['id']] = tool
@@ -998,8 +1145,6 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
 
         def close() -> None:
             lease.close()
-
-        turn_input = self._turn_inputs[thread_id]
 
         async def observed(notification: Any, allow_idle: bool = True) -> bool:
             await notify(notification)
@@ -1044,14 +1189,27 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                         else:
                             raise
                 else:
-                    session = runtime.start_session(session_id)
+                    try:
+                        session = runtime.start_session(session_id)
+                    except Exception as failure:
+                        detail = str(failure).lower()
+                        if (turn_input.web_capability and can_initialize_missing_session
+                                and 'session' in detail and 'already exists' in detail and session_id in detail):
+                            session = runtime.resume_session(session_id)
+                        else:
+                            raise
                 lease.session = session
+                if turn_input.web_capability:
+                    # The native session now exists even if a later MCP/agent
+                    # readiness check fails; retain its identity for retry.
+                    submit(self._mark_started(thread_id))
                 if stopped.is_set():
                     return None
                 execution_stage = 'prepare'
                 if not reused:
                     session.set_working_directory(row['cwd'])
-                submit(self._mark_started(thread_id))
+                if not turn_input.web_capability:
+                    submit(self._mark_started(thread_id))
                 mode = self._permission_modes.get(thread_id, 'workspace-write')
                 preset = 'read-only' if mode == 'plan' else mode
                 if session.run(f'/permission {preset}').finish_reason == 'error':
@@ -1116,12 +1274,13 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             # SDK exceptions can embed credential-bearing HTTP diagnostics.
             status, error = 'failed', harness_exception_message(failure, execution_stage)
         finally:
+            await self._settle_web_tools(turn_input)
             for tool in tools.values():
                 tool = {**tool, 'status': 'failed'}
                 self._save_tool(thread_id, turn_id, tool)
                 await self.emit({'type': 'notification', 'method': 'item/completed',
                                  'params': {'threadId': thread_id, 'turnId': turn_id, 'item': tool}})
-            if status != 'completed':
+            if status != 'completed' or turn_input.web_capability:
                 await asyncio.to_thread(close)
                 self._runtimes.pop(thread_id, None)
             lease.child_parents = telemetry.known_children.copy()
@@ -1142,6 +1301,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
     async def delete_thread(self, thread_id: str) -> None:
         await super().delete_thread(thread_id)
         await self._release_runtime(thread_id)
+        with self._connection:
+            self._connection.execute('DELETE FROM harness_native_turn_map WHERE thread_id=?', (thread_id,))
 
     async def _release_runtime(self, thread_id: str) -> None:
         lease = self._runtimes.pop(thread_id, None)
@@ -1172,32 +1333,6 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             with self._connection:
                 self._connection.execute('UPDATE claude_threads SET messages_json = ?, preview = ?, updated_at = ? WHERE thread_id = ?',
                     (json.dumps(messages, ensure_ascii=False), ' '.join(text.split())[:400], created, thread_id))
-
-    def _record_question_answer(self, request: dict, response: dict) -> dict:
-        thread_id, turn_id = request['threadId'], request['turnId']
-        answers = {answer['id']: answer for answer in response['answers']}
-        paragraphs = []
-        for index, question in enumerate(request['questions']):
-            answer = answers[question['id']]
-            values = [*answer['selected']]
-            if answer.get('custom'):
-                values.append(answer['custom'])
-            paragraphs.append(f"{index + 1}. {question['question']}\n答：" + '、'.join(values))
-        text, created = '\n\n'.join(paragraphs), _now()
-        item_id = f"user-question-{request['questionId']}"
-        row = self._row(thread_id)
-        messages = json.loads(row['messages_json'])
-        if not any(message.get('id') == item_id for message in messages):
-            messages.append({'id': item_id, 'role': 'user', 'text': text, 'createdAt': created, 'turnId': turn_id})
-            with self._connection:
-                self._connection.execute('UPDATE claude_threads SET messages_json = ?, updated_at = ? WHERE thread_id = ?',
-                    (json.dumps(messages, ensure_ascii=False), created, thread_id))
-        item = {'id': item_id, 'type': 'userMessage', 'status': 'completed', 'createdAt': created,
-                'content': [{'type': 'text', 'text': text}]}
-        if 'afterItemId' in request:
-            item['afterItemId'] = request['afterItemId']
-        return {'type': 'notification', 'method': 'item/started', 'params': {
-            'threadId': thread_id, 'turnId': turn_id, 'item': item}}
 
     def _save_tool(self, thread_id: str, turn_id: str, tool: dict[str, Any]) -> None:
         row = self._row(thread_id)

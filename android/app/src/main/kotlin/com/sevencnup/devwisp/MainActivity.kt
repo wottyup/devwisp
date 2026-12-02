@@ -88,7 +88,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ProgressBar
-import android.widget.RelativeLayout
 import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -705,6 +704,7 @@ class MainActivity : Activity() {
         else -> if (lightTheme) Color.rgb(105, 112, 123) else Color.rgb(139, 145, 156)
     }
     private val ACCENT: Int get() = when {
+        currentMode == ChatEngines.ANTIGRAVITY -> brandIconTint(ChatEngines.ANTIGRAVITY)
         currentMode == ChatEngines.DEEPSEEK -> brandIconTint(ChatEngines.DEEPSEEK)
         currentMode == "claude-code" -> if (lightTheme) Color.rgb(205, 102, 67) else Color.rgb(240, 141, 108)
         themeName == "lollipop" -> Color.rgb(111, 157, 197)
@@ -739,16 +739,19 @@ class MainActivity : Activity() {
     private val CLAUDE_USER_MESSAGE_SURFACE: Int get() = if (retroTheme) Color.rgb(75, 48, 39) else CLAUDE_USER_MESSAGE_FILL
     private val CLAUDE_USER_MESSAGE_FOREGROUND: Int get() = if (retroTheme) Color.rgb(255, 224, 209) else CLAUDE_USER_MESSAGE_TEXT
     private val USER_MESSAGE_SURFACE: Int get() = when (currentMode) {
+        ChatEngines.ANTIGRAVITY -> if (lightTheme) Color.rgb(220, 235, 255) else Color.rgb(37, 66, 100)
         ChatEngines.DEEPSEEK -> if (pixelTheme) Color.rgb(38, 75, 126) else Color.rgb(172, 195, 255)
         "claude-code" -> CLAUDE_USER_MESSAGE_SURFACE
         else -> CODEX_USER_MESSAGE_FILL
     }
     private val USER_MESSAGE_FOREGROUND: Int get() = when (currentMode) {
+        ChatEngines.ANTIGRAVITY -> if (lightTheme) Color.rgb(24, 42, 66) else Color.rgb(228, 239, 255)
         ChatEngines.DEEPSEEK -> if (pixelTheme) PIXEL_TEXT else Color.rgb(24, 27, 37)
         "claude-code" -> CLAUDE_USER_MESSAGE_FOREGROUND
         else -> CODEX_USER_MESSAGE_TEXT
     }
     private val ASSISTANT_NAME_ACCENT: Int get() = when {
+        currentMode == ChatEngines.ANTIGRAVITY -> brandIconTint(ChatEngines.ANTIGRAVITY)
         currentMode == ChatEngines.DEEPSEEK -> brandIconTint(ChatEngines.DEEPSEEK)
         themeName == "warm" || themeName == "custom" -> if (currentMode == "claude-code") DARK_THEME_CLAUDE_ACCENT else DARK_THEME_CODEX_ACCENT
         else -> ACCENT
@@ -761,6 +764,7 @@ class MainActivity : Activity() {
     }
     private val ERROR: Int get() = if (lightTheme) Color.rgb(173, 48, 57) else Color.rgb(229, 135, 142)
     private val appDisplayName: String get() = getString(R.string.app_name)
+    private var tokenUsagePanel: TokenUsagePanel? = null
     private val handler = Handler(Looper.getMainLooper())
     private val io: ExecutorService = Executors.newFixedThreadPool(3)
     private val translationIo: ExecutorService = Executors.newFixedThreadPool(3)
@@ -915,6 +919,55 @@ class MainActivity : Activity() {
     private val remoteUserMessageOverlays = mutableMapOf<String, LinkedHashMap<String, JSONObject>>()
     private val finishedTurnStates = linkedMapOf<String, JSONObject>()
     private val pendingLiveTurnIds = mutableMapOf<String, String>()
+    private val threadFileChanges = ThreadFileChanges()
+
+    private val nativeChatUi: NativeChatUi by lazy {
+        object : NativeChatUi {
+            override val context get() = this@MainActivity
+            override val lightTheme get() = this@MainActivity.lightTheme
+            override val retroTheme get() = this@MainActivity.retroTheme
+            override val pixelTheme get() = this@MainActivity.pixelTheme
+            override val TEXT get() = this@MainActivity.TEXT
+            override val MUTED get() = this@MainActivity.MUTED
+            override val SUBTLE get() = this@MainActivity.SUBTLE
+            override val ACCENT get() = this@MainActivity.ACCENT
+            override val ERROR get() = this@MainActivity.ERROR
+            override val WARNING get() = this@MainActivity.WARNING
+            override val PANEL get() = this@MainActivity.PANEL
+            override val PANEL_INSET get() = this@MainActivity.PANEL_INSET
+            override val BORDER get() = this@MainActivity.BORDER
+            override val ANDROID1_ADDED_COLOR get() = this@MainActivity.ANDROID1_ADDED_COLOR
+            override val ANDROID1_DELETED_COLOR get() = this@MainActivity.ANDROID1_DELETED_COLOR
+            override val LOLLIPOP_PRIMARY_LIGHT get() = this@MainActivity.LOLLIPOP_PRIMARY_LIGHT
+            override val PIXEL_INK get() = this@MainActivity.PIXEL_INK
+            override val CLAUDE_MODE_ACCENT get() = this@MainActivity.CLAUDE_MODE_ACCENT
+            override val pixelIconResourceIds get() = this@MainActivity.pixelIconResourceIds
+            override fun dp(value: Int) = this@MainActivity.dp(value)
+            override fun tr(value: String) = this@MainActivity.tr(value)
+            override fun label(value: String, size: Int, color: Int, bold: Boolean, translateUi: Boolean, pixelize: Boolean) =
+                this@MainActivity.label(value, size, color, bold, translateUi, pixelize)
+            override fun rounded(color: Int, radius: Int, strokeColor: Int?, strokeWidth: Int) =
+                this@MainActivity.rounded(color, radius, strokeColor, strokeWidth)
+            override fun blendColors(first: Int, second: Int, ratio: Float) = this@MainActivity.blendColors(first, second, ratio)
+            override fun themedTypeface(bold: Boolean) = this@MainActivity.themedTypeface(bold)
+            override fun iconResource(icon: String) = this@MainActivity.iconResource(icon)
+            override fun iconTint(icon: String) = this@MainActivity.iconTint(icon)
+            override fun fileDisplayIconResource(path: String) = this@MainActivity.fileDisplayIconResource(path)
+            override fun retroIconTint(color: Int) = this@MainActivity.retroIconTint(color)
+            override fun iconButton(icon: String, description: String, action: () -> Unit) =
+                this@MainActivity.iconButton(icon, description, action)
+            override fun setImageResource(view: ImageView, resource: Int) {
+                this@MainActivity.run { view.setPixelAwareImageResource(resource) }
+            }
+        }
+    }
+    private val messageBubble by lazy { MessageBubble(nativeChatUi) }
+    private val conversationSidebar by lazy { ConversationSidebar(nativeChatUi) }
+    private val composerQueue by lazy { ComposerQueue(nativeChatUi) }
+    private val questionControls by lazy { QuestionControls(nativeChatUi) }
+    private val requestCard by lazy { RequestCard(nativeChatUi) }
+    private val fileChangesCard by lazy { FileChangesCard(nativeChatUi, { messageScroll }, expandedFileChangeIds,
+        ::showDiffPreview, ::insertWorkspacePathIntoComposer) }
     private var turnLifecycleGeneration = 0L
     private var threadListRefreshScheduled = false
     private var lastThreadListRefreshAt = 0L
@@ -963,7 +1016,9 @@ class MainActivity : Activity() {
     private var deferredMessageRequiresFullRender = false
     private val deferredMessageTurnIds = mutableSetOf<String>()
     private var settingsOverlay: View? = null
-    private val expandedSettingsSections = mutableSetOf("主题")
+    private val expandedSettingsSections by lazy {
+        prefs.getStringSet(KEY_EXPANDED_SETTINGS_SECTIONS, emptySet())?.toMutableSet() ?: mutableSetOf()
+    }
     private var settingsScroll: ScrollView? = null
     private var settingsDialog: Dialog? = null
     private var updateCheckDialog: Dialog? = null
@@ -1011,6 +1066,8 @@ class MainActivity : Activity() {
         BrowserLibrary(prefs.getString("browser_bookmarks", "[]") ?: "[]", prefs.getString("browser_history", "[]") ?: "[]")
     }
     private var pendingWebDownload: PendingWebDownload? = null
+    private var pendingChatDownload: ChatFileDownload? = null
+    private var webDownloadsDialog: Dialog? = null
     private var sidebarHost: EdgeDrawerHost? = null
     private var sidebarLongPressActive = false
     private var sidebarTouchActive = false
@@ -1076,10 +1133,14 @@ class MainActivity : Activity() {
     private var socketPingSentAt = 0L
     @Volatile private var lastSocketActivityAt = 0L
     private var backgroundedAt = 0L
-    private var pendingApproval: JSONObject? = null
+    private val codexApprovals = CodexApprovalInbox()
+    private var codexApprovalSocketReady = false
     private val harnessQuestions = HarnessQuestionInbox()
     private var harnessQuestionRefreshInFlight = false
     private var harnessQuestionsSupported = true
+    private var sharedQuestionsSupported = true
+    private var antigravityStatus = JSONObject()
+    private var antigravityStatusRefreshInFlight = false
     private var deepseekStatus = JSONObject()
     private var deepseekStatusRefreshInFlight = false
     private val claudePermissions = ClaudePermissionInbox()
@@ -1149,6 +1210,9 @@ class MainActivity : Activity() {
     private var workspaceRootPath = ""
     private var claudeAvailable = false
     private var claudeStatusMessage = "Claude Code 不可用"
+    private var claudeStatus = JSONObject()
+    private var nativeRequestFocusedField: EditText? = null
+    private var nativeRequestFocused: CodexApprovalRequest? = null
     private var systemInsetLeft = 0
     private var systemInsetTop = 0
     private var systemInsetRight = 0
@@ -1219,6 +1283,8 @@ class MainActivity : Activity() {
     private lateinit var composerDock: LinearLayout
     private lateinit var composerSurface: LinearLayout
     private lateinit var composerFileChanges: LinearLayout
+    private lateinit var composerFileChangesPopover: LinearLayout
+    private var composerFileChangesChevron: ImageView? = null
     private var expandedComposerFileChangesTurnId: String? = null
     private var composerFileChangesCleanup: (() -> Unit)? = null
     private var composerFileChangesDetails: ScrollView? = null
@@ -1254,6 +1320,7 @@ class MainActivity : Activity() {
     private lateinit var scrollToBottomButton: ImageButton
     private lateinit var queuePanel: LinearLayout
     private lateinit var queueContent: LinearLayout
+    private lateinit var queueViewport: ScrollView
     private lateinit var completionNotice: LinearLayout
     private lateinit var modeSwitchNotice: LinearLayout
     private lateinit var composerInput: EditText
@@ -1264,6 +1331,7 @@ class MainActivity : Activity() {
     private lateinit var sidebarNewThreadButton: ImageButton
     private lateinit var sidebarCodexFilterButton: ImageButton
     private lateinit var sidebarClaudeFilterButton: ImageButton
+    private lateinit var sidebarAntigravityFilterButton: ImageButton
     private lateinit var sidebarDeepseekFilterButton: ImageButton
     private val sidebarActionAccentViews = mutableListOf<Pair<ImageView, TextView>>()
     private lateinit var sidebarBrandMark: ImageView
@@ -1319,6 +1387,7 @@ class MainActivity : Activity() {
                 // Metadata is a cheap backstop even when the socket appears healthy.
                 refreshThreads(false)
                 refreshDeepseekStatus()
+                if (currentMode == ChatEngines.ANTIGRAVITY) refreshAntigravityStatus()
                 if (!socketConnected) {
                     refreshActiveThread(false)
                     refreshQueue(false)
@@ -1400,6 +1469,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (browserScreen != null) webPreviewView?.onResume()
         foreground = true
+        tokenUsagePanel?.resume()
         if (claudePermissionUiDirty) refreshClaudePermissionViews()
         if (liveReplyThreadId == activeThreadId && liveReplyTexts.isNotEmpty() && ::messageList.isInitialized) {
             renderMessages(false, liveReplyTurnId)
@@ -1447,6 +1517,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        tokenUsagePanel?.pause()
         dismissComposerPreferences()
         handler.removeCallbacks(claudePermissionRecoveryRunnable)
         handler.removeCallbacks(updateDownloadPoll)
@@ -1483,6 +1554,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        tokenUsagePanel?.close()
+        tokenUsagePanel = null
         composerFileChangesCleanup?.invoke()
         composerFileChangesCleanup = null
         preferencePopup?.dismiss()
@@ -1513,6 +1586,7 @@ class MainActivity : Activity() {
             preferencePopup?.isShowing == true -> preferencePopup?.dismiss()
             browserScreen != null -> browserScreenBack?.invoke()
             settingsOverlay != null -> closeSettings(animated = true)
+            ::composerFileChangesPopover.isInitialized && composerFileChangesPopover.visibility == View.VISIBLE -> dismissComposerFileChanges()
             terminalOverlay != null && (terminalImeVisible || System.currentTimeMillis() < terminalImeHiddenUntil) -> {
                 terminalImeHiddenUntil = 0L
                 terminalLockedImeInset = 0
@@ -1657,6 +1731,8 @@ class MainActivity : Activity() {
         connectionChatSelections.restore(activeConnectionId, prefs.getString(KEY_LEGACY_CONNECTION_ID, null), fallbackMode)
 
     private fun showConnectionPage(message: String? = null) {
+        tokenUsagePanel?.close()
+        tokenUsagePanel = null
         preferencePopup?.dismiss()
         closeWebPreview()
         root = FrameLayout(this)
@@ -1770,6 +1846,8 @@ class MainActivity : Activity() {
     }
 
     private fun openChatHome() {
+        tokenUsagePanel?.close()
+        tokenUsagePanel = null
         abandonQueueEditForHome()
         clearLiveReply()
         socket?.close(1000, "reconnecting")
@@ -1779,21 +1857,28 @@ class MainActivity : Activity() {
         activeThreadId = null
         activeThread = null
         runtime = JSONObject()
+        claudeStatus = JSONObject()
+        claudeAvailable = false
+        claudeStatusMessage = "Claude Code 不可用"
         threads = JSONArray()
         scheduledThreadIds.clear()
         models = JSONArray()
         queuedMessages = JSONArray()
         remoteUserMessageOverlays.clear()
+        threadFileChanges.clear()
         expandedHarnessMetricsIds.clear()
         finishedTurnStates.clear()
         pendingLiveTurnIds.clear()
         turnLifecycleGeneration++
         running = false
-        pendingApproval = null
+        codexApprovals.clear()
         claudePermissions.clear()
         harnessQuestions.clear()
         harnessQuestionRefreshInFlight = false
         harnessQuestionsSupported = true
+        sharedQuestionsSupported = true
+        antigravityStatus = JSONObject()
+        antigravityStatusRefreshInFlight = false
         deepseekStatus = JSONObject()
         deepseekStatusRefreshInFlight = false
         claudePermissionRefreshGeneration++
@@ -1855,6 +1940,7 @@ class MainActivity : Activity() {
         refreshPins()
         refreshClaudeStatus()
         refreshDeepseekStatus()
+        refreshAntigravityStatus()
         refreshModels()
         connectSocket()
         startClaudePermissionRecovery()
@@ -2014,10 +2100,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateQueuePanelVisibility() {
-        if (!::queuePanel.isInitialized || !::queueContent.isInitialized) return
+        if (!::queuePanel.isInitialized || !::queueViewport.isInitialized) return
         val showQueue = queuePanel.childCount > 0 && queueEditItem == null && !imeInsetVisible
         queuePanel.visibility = if (showQueue) View.VISIBLE else View.GONE
-        queueContent.visibility = if (showQueue && queueExpanded) View.VISIBLE else View.GONE
+        queueViewport.visibility = if (showQueue && queueExpanded) View.VISIBLE else View.GONE
     }
 
     private fun isMessageListNearBottom(): Boolean {
@@ -2093,7 +2179,7 @@ class MainActivity : Activity() {
             dp(11) + systemInsetRight,
             dp(6),
         )
-        if (::composerFileChanges.isInitialized) composerFileChanges.setPadding(systemInsetLeft, 0, systemInsetRight, 0)
+        positionComposerFileChanges()
         fun applyNoticeInsets(view: View) {
             (view.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
                 params.leftMargin = dp(12) + systemInsetLeft
@@ -2116,6 +2202,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderHome() {
+        expandedComposerFileChangesTurnId = null
         composerFileChangesCleanup?.invoke()
         composerFileChangesCleanup = null
         preferencePopup?.dismiss()
@@ -2279,7 +2366,41 @@ class MainActivity : Activity() {
         }
         queueContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+        }
+        queueViewport = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val screenLimit = (resources.displayMetrics.heightPixels * .3f).roundToInt()
+                val available = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) screenLimit
+                    else min(screenLimit, View.MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST))
+                // Measure real rows so image previews and font scaling count toward the two-message limit.
+                val twoMessagesHeight = queueContent.paddingTop + queueContent.paddingBottom +
+                    (0 until min(2, queueContent.childCount)).sumOf { index ->
+                        val child = queueContent.getChildAt(index)
+                        val margins = child.layoutParams as LinearLayout.LayoutParams
+                        child.measuredHeight + margins.topMargin + margins.bottomMargin
+                    }
+                if (measuredHeight > twoMessagesHeight) {
+                    super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(twoMessagesHeight, View.MeasureSpec.AT_MOST))
+                }
+            }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                queueTouchActive = true
+                try {
+                    return super.dispatchTouchEvent(event)
+                } finally {
+                    val finished = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+                    queueTouchActive = !finished
+                    if (finished && queueRenderDirty) post { renderQueue() }
+                }
+            }
+        }.apply {
             visibility = View.GONE
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(queueContent, FrameLayout.LayoutParams(MATCH, WRAP))
         }
     }
 
@@ -2304,7 +2425,6 @@ class MainActivity : Activity() {
         completionNotice.removeAllViews()
         val brand = ImageView(this).apply {
             setBrandIcon(this, engine)
-            imageTintList = ColorStateList.valueOf(brandIconTint(engine))
             contentDescription = ChatEngines.label(engine)
         }
         completionNotice.addView(brand, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(9) })
@@ -2386,12 +2506,18 @@ class MainActivity : Activity() {
     }
 
     private fun buildComposer() {
+        tokenUsagePanel?.close()
+        tokenUsagePanel = TokenUsagePanel(this, handler, TEXT, MUTED, BORDER, ::tr,
+            { value, size, color, bold -> label(value, size, color, bold, translateUi = false) },
+            { title, populate -> showBrowserDialog(title, titleSize = TokenUsagePanel.DETAILS_TITLE_SIZE, populate = populate) })
+        tokenUsagePanel?.setContext(endpoint, token, currentMode, activeThreadId, running)
+        if (foreground) tokenUsagePanel?.resume()
         composerGlowAnimator?.cancel()
         composerGlowAnimator = null
         composerGlowRunning = false
         composerDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(2), dp(12), dp(4))
+            setPadding(dp(12), dp(2), dp(12), dp(2))
             background = ColorDrawable(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
@@ -2399,13 +2525,16 @@ class MainActivity : Activity() {
         composerFileChanges = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = rounded(OPAQUE_PANEL, dp(10), BORDER, dp(1))
-            elevation = dp(2).toFloat()
         }
-        root.addView(composerFileChanges, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(12)
-            rightMargin = dp(12)
-        })
+        composerDock.addView(composerFileChanges, LinearLayout.LayoutParams(MATCH, WRAP))
+        composerFileChangesPopover = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(2), dp(8), dp(6))
+            background = rounded(OPAQUE_PANEL, dp(if (retroTheme) 4 else 14), BORDER, dp(1))
+            elevation = dp(6).toFloat()
+        }
+        root.addView(composerFileChangesPopover, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.LEFT))
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11) + systemInsetLeft, dp(8), dp(11) + systemInsetRight, dp(6))
@@ -2427,7 +2556,7 @@ class MainActivity : Activity() {
         }
         composerSurface = composer
         composer.addView(queuePanel, LinearLayout.LayoutParams(MATCH, WRAP))
-        composer.addView(queueContent, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(2) })
+        composer.addView(queueViewport, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(2) })
         queueEditBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2443,7 +2572,8 @@ class MainActivity : Activity() {
             setHorizontallyScrolling(false)
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_SEND
+            // Enter edits multiline drafts; the composer button submits them.
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION or EditorInfo.IME_ACTION_NONE
             setPadding(dp(36), dp(5), dp(2), dp(4))
             setLineSpacing(dp(2).toFloat(), 1.25f)
             background = null
@@ -2464,13 +2594,6 @@ class MainActivity : Activity() {
                         view.parent?.requestDisallowInterceptTouchEvent(false)
                 }
                 false
-            }
-            setOnEditorActionListener { _, action, event ->
-                val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.isShiftPressed != true
-                if (action == EditorInfo.IME_ACTION_SEND || enter) {
-                    sendCurrentMessage()
-                    true
-                } else false
             }
             addTextChangedListener(SimpleTextWatcher { value ->
                 if (translationSendPending) {
@@ -2587,73 +2710,22 @@ class MainActivity : Activity() {
             "custom" -> TEXT
             else -> if (retroTheme) SUBTLE else Color.rgb(232, 233, 237)
         }
-        composerModelLabel = label("模型", 12, preferenceInk, true).apply {
-            setSingleLine(true)
-            includeFontPadding = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setOnClickListener { composerPreferenceButton.performClick() }
-        }
-        composerEffortLabel = label("Effort", 11, blendColors(preferenceInk, PANEL, .3f)).apply {
-            setSingleLine(true)
-            includeFontPadding = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        composerPreferenceButton = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
-            minimumWidth = dp(72)
-            background = if (retroTheme) lollipopRipple() else composerGlassControlBackground()
-            isClickable = true
-            isFocusable = true
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            setDefaultFocusHighlightEnabled(false)
-            setOnClickListener { showComposerPreferences() }
-            // The slot has room to expand, while the capsule itself stays sized
-            // to its labels. Long model names scroll within their bounded area.
-            addView(HorizontalScrollView(this@MainActivity).apply {
-                isHorizontalScrollBarEnabled = false
-                isFillViewport = true
-                overScrollMode = View.OVER_SCROLL_NEVER
-                isFocusable = false
-                isHorizontalFadingEdgeEnabled = true
-                setFadingEdgeLength(dp(10))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                addView(composerModelLabel, FrameLayout.LayoutParams(WRAP, MATCH))
-            }, LinearLayout.LayoutParams(0, MATCH, 1f))
-            addView(composerEffortLabel, LinearLayout.LayoutParams(WRAP, MATCH).apply { leftMargin = dp(6) })
-        }
-        // Keep the slot flexible but size the button itself from its labels.
-        // WRAP_CONTENT around a weighted label cannot reliably measure that text.
-        val preferenceSlot = FrameLayout(this).apply {
-            addView(composerPreferenceButton, FrameLayout.LayoutParams(WRAP, controlHeight, Gravity.START or Gravity.CENTER_VERTICAL))
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeComposerPreferenceButton() }
-        }
+        val preferences = ComposerPreferences(nativeChatUi).create(preferenceInk, controlHeight,
+            if (retroTheme) lollipopRipple() else composerGlassControlBackground(), ::showComposerPreferences, ::resizeComposerPreferenceButton)
+        composerModelLabel = preferences.model
+        composerEffortLabel = preferences.effort
+        composerPreferenceButton = preferences.button
+        val preferenceSlot = preferences.slot
         footer.addView(preferenceSlot, LinearLayout.LayoutParams(0, dp(footerHeight), 1f).apply { rightMargin = dp(8) })
-        val footerActionSize = if (retroTheme) dp(36) else dp(34)
-        footer.addView(iconButton("schedule", "定时发送") { chooseScheduledSendTime() }.apply {
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            if (!retroTheme) background = composerGlassControlBackground()
-            tooltipText = "定时发送"
-        }, LinearLayout.LayoutParams(footerActionSize, controlHeight).apply {
-            rightMargin = dp(2)
-            gravity = Gravity.CENTER_VERTICAL
-        })
-        footer.addView(iconButton("add", "添加图片或文件") { chooseAttachment() }.apply {
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            if (!retroTheme) background = composerGlassControlBackground()
-        }, LinearLayout.LayoutParams(footerActionSize, controlHeight).apply {
-            rightMargin = dp(4)
-            gravity = Gravity.CENTER_VERTICAL
-        })
-        sendButton = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = if (retroTheme) lollipopFabBackground(LOLLIPOP_PRIMARY)
+        sendButton = ComposerActions(nativeChatUi).appendTo(footer, controlHeight,
+            controlBackground = ::composerGlassControlBackground,
+            sendBackground = {
+                if (retroTheme) lollipopFabBackground(LOLLIPOP_PRIMARY)
                 else rounded(if (lightTheme) Color.rgb(35, 38, 43) else Color.rgb(228, 230, 235), dp(17))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
+            },
+            onSchedule = ::chooseScheduledSendTime,
+            onAttach = ::chooseAttachment,
+            onSend = {
                 when {
                     queueEditItem != null -> finishQueueEdit(true)
                     composerInput.text.isNotBlank() || selectedFiles.isNotEmpty() -> sendCurrentMessage()
@@ -2662,27 +2734,25 @@ class MainActivity : Activity() {
                     else -> sendCurrentMessage()
                 }
             }
-            contentDescription = "发送消息"
-        }
-        val sendSize = controlHeight
-        footer.addView(sendButton, LinearLayout.LayoutParams(sendSize, sendSize).apply {
-            leftMargin = dp(if (retroTheme) 2 else 6)
-            gravity = Gravity.CENTER_VERTICAL
-        })
+        )
         composer.addView(footer, LinearLayout.LayoutParams(MATCH, dp(footerHeight)))
         composerDock.addView(composer, LinearLayout.LayoutParams(MATCH, WRAP))
+        tokenUsagePanel?.composerRow()?.let { composerDock.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
         page.addView(composerDock, LinearLayout.LayoutParams(MATCH, WRAP))
         val overlayRoot = root
         val overlayDock = composerDock
-        val overlayFiles = composerFileChanges
+        val overlayFiles = composerFileChangesPopover
+        val fileSummary = composerFileChanges
         val positionFiles = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionComposerFileChanges() }
         overlayRoot.addOnLayoutChangeListener(positionFiles)
         overlayDock.addOnLayoutChangeListener(positionFiles)
         overlayFiles.addOnLayoutChangeListener(positionFiles)
+        fileSummary.addOnLayoutChangeListener(positionFiles)
         composerFileChangesCleanup = {
             overlayRoot.removeOnLayoutChangeListener(positionFiles)
             overlayDock.removeOnLayoutChangeListener(positionFiles)
             overlayFiles.removeOnLayoutChangeListener(positionFiles)
+            fileSummary.removeOnLayoutChangeListener(positionFiles)
         }
         if (queueEditItem != null) {
             queueEditBar.visibility = View.VISIBLE
@@ -2946,10 +3016,12 @@ class MainActivity : Activity() {
         }
         sidebarCodexFilterButton = sidebarEngineFilterButton("codex")
         sidebarClaudeFilterButton = sidebarEngineFilterButton("claude-code")
+        sidebarAntigravityFilterButton = sidebarEngineFilterButton(ChatEngines.ANTIGRAVITY)
         sidebarDeepseekFilterButton = sidebarEngineFilterButton(ChatEngines.DEEPSEEK)
         engineFilters.addView(sidebarCodexFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         engineFilters.addView(sidebarClaudeFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(4) })
         engineFilters.addView(sidebarDeepseekFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(4) })
+        engineFilters.addView(sidebarAntigravityFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(4) })
         drawer.addView(engineFilters, LinearLayout.LayoutParams(MATCH, dp(36)).apply { topMargin = dp(7) })
         updateSidebarModeAccent()
 
@@ -2993,6 +3065,7 @@ class MainActivity : Activity() {
         threadScroll.addView(drawerThreads)
         drawer.addView(threadScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
+        tokenUsagePanel?.sidebarRow()?.let { drawer.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
         val footerDivider = View(this).apply { setBackgroundColor(BORDER) }
         drawer.addView(footerDivider, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(8); bottomMargin = dp(5) })
         val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -3127,6 +3200,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderHeader() {
+        tokenUsagePanel?.setContext(endpoint, token, currentMode, activeThreadId, running)
         if (!::titleView.isInitialized) return
         val title = activeThread?.let { threadTitle(it) }
             ?: if (activeThreadId == null) "新对话" else appDisplayName
@@ -3141,25 +3215,24 @@ class MainActivity : Activity() {
         }
         updateSidebarBrand()
         updateSidebarModeAccent()
-        if (currentMode == ChatEngines.DEEPSEEK) {
-            val ready = deepseekStatus.optBoolean("available") && deepseekStatus.optBoolean("hasApiKey")
-            statusView.visibility = if (ready) View.GONE else View.VISIBLE
-            statusView.text = deepseekStatus.optString("error").takeIf { it.isNotBlank() && it != "null" }
-                ?: tr(if (deepseekStatus.optBoolean("available")) "请先在电脑网页配置 DeepSeek API" else "正在检查 DeepSeek…")
-            statusView.setTextColor(WARNING)
-            updateSendButton()
-            updateComposerPreferences()
-            return
+        val readiness = EngineStatus.readiness(currentMode, runtime, claudeStatus, deepseekStatus, antigravityStatus)
+        statusView.visibility = if (readiness.ready) View.GONE else View.VISIBLE
+        statusView.text = tr(readiness.message)
+        statusView.setTextColor(if (readiness.ready) MUTED else WARNING)
+        statusView.setOnClickListener {
+            when (currentMode) {
+                "claude-code" -> refreshClaudeStatus()
+                ChatEngines.DEEPSEEK -> refreshDeepseekStatus()
+                ChatEngines.ANTIGRAVITY -> refreshAntigravityStatus()
+                else -> refreshRuntime()
+            }
         }
-        statusView.visibility = if (runtime.optBoolean("connected", false)) View.GONE else View.VISIBLE
-        statusView.text = runtime.optString("error").takeIf { it.isNotBlank() && it != "null" }
-            ?: tr(if (runtime.optBoolean("available", false)) "Codex 已连接" else "正在连接 Codex…")
-        statusView.setTextColor(if (runtime.optBoolean("connected", false)) MUTED else WARNING)
         updateSendButton()
         updateComposerPreferences()
     }
 
     private fun engineIcon(engine: String): String = when (engine) {
+        ChatEngines.ANTIGRAVITY -> "antigravity"
         ChatEngines.DEEPSEEK -> "deepseek"
         "claude-code" -> "claude"
         else -> "codex"
@@ -3207,8 +3280,8 @@ class MainActivity : Activity() {
     private fun updateSidebarModeAccent() {
         if (!::sidebarNewThreadButton.isInitialized) return
         val claudeMode = currentMode == "claude-code"
-        val fill = if (currentMode == ChatEngines.DEEPSEEK) brandIconTint(currentMode) else if (claudeMode) CLAUDE_MODE_ACCENT else CODEX_MODE_ACCENT
-        val foreground = if (currentMode == ChatEngines.DEEPSEEK) (if (lightTheme) Color.WHITE else Color.rgb(24, 27, 37)) else if (claudeMode) Color.rgb(24, 27, 37) else CODEX_MODE_ACCENT_FOREGROUND
+        val fill = if (currentMode in listOf(ChatEngines.DEEPSEEK, ChatEngines.ANTIGRAVITY)) brandIconTint(currentMode) else if (claudeMode) CLAUDE_MODE_ACCENT else CODEX_MODE_ACCENT
+        val foreground = if (currentMode in listOf(ChatEngines.DEEPSEEK, ChatEngines.ANTIGRAVITY)) (if (lightTheme) Color.WHITE else Color.rgb(24, 27, 37)) else if (claudeMode) Color.rgb(24, 27, 37) else CODEX_MODE_ACCENT_FOREGROUND
         val newThreadShape = rounded(fill, dp(if (retroTheme) 2 else 10))
         sidebarNewThreadButton.background = when {
             pixelTheme -> pixelSidebarNewThreadBackground()
@@ -3245,6 +3318,8 @@ class MainActivity : Activity() {
     }
 
     private fun sidebarEngineFilterDescription(engine: String, active: Boolean): String = when {
+        engine == ChatEngines.ANTIGRAVITY && active -> "取消 Antigravity 筛选，显示全部聊天"
+        engine == ChatEngines.ANTIGRAVITY -> "只显示 Antigravity 对话"
         engine == ChatEngines.DEEPSEEK && active -> "取消 DeepSeek 筛选，显示全部聊天"
         engine == ChatEngines.DEEPSEEK -> "只显示 DeepSeek 对话"
         engine == "claude-code" && active -> "取消 Claude 筛选，显示全部聊天"
@@ -3254,11 +3329,11 @@ class MainActivity : Activity() {
     }
 
     private fun updateSidebarEngineFilterButtons() {
-        listOf("codex" to sidebarCodexFilterButton, "claude-code" to sidebarClaudeFilterButton, ChatEngines.DEEPSEEK to sidebarDeepseekFilterButton).forEach { (engine, button) ->
+        listOf("codex" to sidebarCodexFilterButton, "claude-code" to sidebarClaudeFilterButton, ChatEngines.DEEPSEEK to sidebarDeepseekFilterButton, ChatEngines.ANTIGRAVITY to sidebarAntigravityFilterButton).forEach { (engine, button) ->
             val active = sidebarEngineFilter == engine
             val tint = brandIconTint(engine)
             val description = tr(sidebarEngineFilterDescription(engine, active))
-            button.imageTintList = ColorStateList.valueOf(tint)
+            button.imageTintList = if (engine == ChatEngines.ANTIGRAVITY) null else ColorStateList.valueOf(tint)
             button.contentDescription = description
             button.tooltipText = description
             button.isSelected = active
@@ -3470,6 +3545,7 @@ class MainActivity : Activity() {
             query.isNotBlank() -> "搜索结果"
             sidebarEngineFilter == "codex" -> "Codex 对话"
             sidebarEngineFilter == "claude-code" -> "Claude 对话"
+            sidebarEngineFilter == ChatEngines.ANTIGRAVITY -> "Antigravity 对话"
             sidebarEngineFilter == ChatEngines.DEEPSEEK -> "DeepSeek 对话"
             else -> "聊天记录"
         }
@@ -3498,7 +3574,6 @@ class MainActivity : Activity() {
             empty.addView(ImageView(this).apply {
                 val emptyEngine = sidebarEngineFilter ?: currentMode
                 setBrandIcon(this, emptyEngine)
-                setColorFilter(brandIconTint(emptyEngine))
                 alpha = .55f
             }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { bottomMargin = dp(9) })
             val emptyLabel = when {
@@ -3521,63 +3596,13 @@ class MainActivity : Activity() {
             val id = thread.optString("id")
             val engine = thread.optString("engine", "codex")
             val selected = if (sidebarSelectionMode) id in selectedSidebarThreadIds else id == activeThreadId
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(if (pixelTheme) dp(8) else if (retroTheme) 0 else dp(9), if (retroTheme) dp(2) else dp(8), dp(5), if (retroTheme) dp(2) else dp(8))
-                minimumHeight = dp(if (pixelTheme) 48 else if (retroTheme) 44 else 0)
-                val selectedAccent = brandIconTint(engine)
-                background = if (retroTheme) {
+            val selectedAccent = brandIconTint(engine)
+            val rowBackground = if (retroTheme) {
                     if (pixelTheme && selected) pixelFrameBackground(R.drawable.pixel_frame_active, Color.rgb(25, 43, 64))
                     else if (selected) ColorDrawable(if (engine == "claude-code") Color.rgb(70, 45, 37) else LOLLIPOP_PRIMARY_LIGHT) else lollipopRipple()
                 } else if (selected) rounded(PANEL_INSET, dp(9), colorWithAlpha(selectedAccent, if (lightTheme) .52f else .42f), dp(1)) else rounded(Color.TRANSPARENT, dp(9))
-                isClickable = true
-                isFocusable = true
-                contentDescription = threadTitle(thread)
-            }
-            if (retroTheme && !pixelTheme) {
-                val selectedAccent = brandIconTint(engine)
-                row.addView(View(this).apply {
-                    setBackgroundColor(if (selected) selectedAccent else Color.TRANSPARENT)
-                }, LinearLayout.LayoutParams(dp(3), MATCH).apply { rightMargin = dp(8) })
-            }
-            val icon = ImageView(this).apply {
-                if (sidebarSelectionMode) {
-                    setPixelAwareImageResource(if (retroTheme) iconResource(if (selected) "checked" else "unchecked") else if (selected) R.drawable.ic_selection_checked else R.drawable.ic_selection_unchecked)
-                    imageTintList = retroIconTint(if (selected) (if (engine == "claude-code") CLAUDE_MODE_ACCENT else ACCENT) else MUTED)
-                    contentDescription = if (selected) "已勾选" else "未勾选"
-                } else if (retroTheme) {
-                    // A conversation row is a chat destination, not another copy of the model logo.
-                    // Branded marks remain in the mode switch and cross-mode completion notices.
-                    setPixelAwareImageResource(iconResource("chat"))
-                    imageTintList = null
-                    contentDescription = "${ChatEngines.label(engine)} 对话"
-                } else {
-                    setBrandIcon(this, engine)
-                    setColorFilter(brandIconTint(engine))
-                    contentDescription = ChatEngines.label(engine)
-                }
-            }
-            val threadIconSize = 22
-            if (pixelTheme) icon.setPadding(dp(2), dp(2), dp(2), dp(2))
-            row.addView(icon, LinearLayout.LayoutParams(dp(threadIconSize), dp(threadIconSize)).apply { rightMargin = dp(if (pixelTheme) 8 else 9) })
-            val title = threadTitle(thread)
-            val hasScheduledMessage = id in scheduledThreadIds
-            val titleView = label(title, if (pixelTheme) 14 else 13, if (selected) TEXT else SUBTLE, selected, translateUi = false).apply {
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                contentDescription = if (hasScheduledMessage) "$title，有定时发送" else title
-            }
-            row.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
-            if (hasScheduledMessage) row.addView(ImageView(this).apply {
-                setPixelAwareImageResource(iconResource("schedule"))
-                imageTintList = if (retroTheme && !pixelTheme) null else ColorStateList.valueOf(iconTint("schedule"))
-                contentDescription = "有定时发送"
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-            }, LinearLayout.LayoutParams(dp(15), dp(15)).apply {
-                leftMargin = dp(4)
-                rightMargin = dp(2)
-            })
+            val row = conversationSidebar.threadRow(engine, threadTitle(thread), selected, sidebarSelectionMode,
+                id in scheduledThreadIds, selectedAccent, rowBackground, { view, mode -> setBrandIcon(view, mode) })
             val choose = {
                 if (id in selectedSidebarThreadIds) selectedSidebarThreadIds.remove(id) else selectedSidebarThreadIds.add(id)
                 renderSidebar(force = true)
@@ -3690,6 +3715,11 @@ class MainActivity : Activity() {
         private var velocityTracker: VelocityTracker? = null
 
         override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && ::composerFileChangesPopover.isInitialized &&
+                composerFileChangesPopover.visibility == View.VISIBLE) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) dismissComposerFileChanges()
+                return true
+            }
             if (event.keyCode == KeyEvent.KEYCODE_BACK && composerPreferenceMenu != null) {
                 if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
                     dismissComposerPreferences()
@@ -3710,6 +3740,9 @@ class MainActivity : Activity() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     sidebarLongPressActive = false
+                    if (::composerFileChangesPopover.isInitialized && composerFileChangesPopover.visibility == View.VISIBLE &&
+                        !touchesComposerFileChanges(composerFileChangesPopover, event) &&
+                        !touchesComposerFileChanges(composerFileChanges, event)) dismissComposerFileChanges()
                     if (composerPreferenceMenu != null && touchesChatMessageArea(event.x, event.y)) {
                         dismissComposerPreferences()
                     }
@@ -3855,7 +3888,9 @@ class MainActivity : Activity() {
         private fun isGestureProtectedTouchTarget(x: Float, y: Float): Boolean {
             var target = deepestTouchTarget(this, x, y)
             while (target != null && target !== this) {
-                if (target is EditText || target is SeekBar || target is HorizontalScrollView) return true
+                if (target is EditText || target is SeekBar || target is HorizontalScrollView ||
+                    ::queueViewport.isInitialized && target === queueViewport ||
+                    ::composerFileChangesPopover.isInitialized && target === composerFileChangesPopover) return true
                 target = target.parent as? View
             }
             return false
@@ -3908,6 +3943,64 @@ class MainActivity : Activity() {
             runtime = result
             renderHeader()
         }, { error -> if (generation == connectionGeneration) showStatus(error.message ?: "Codex 连接失败") })
+    }
+
+    private fun antigravityModelChoices(): List<Pair<String, String>> =
+        AntigravityMode.modelOptions(AntigravityMode.parseStatus(antigravityStatus))
+
+    private fun antigravityEffortChoices(): List<Pair<String, String>> =
+        AntigravityMode.effortOptions(AntigravityMode.parseStatus(antigravityStatus), preference("antigravityModel"))
+            .map { (value, _) -> value to if (value == "default") "CLI 默认思考等级" else effortLabel(value) }
+
+    private fun antigravityModelLabel(value: String?): String =
+        antigravityModelChoices().firstOrNull { it.first == (value ?: "default") }?.second ?: value ?: "CLI 默认模型"
+
+    private fun refreshAntigravityStatus() {
+        if (token.isBlank() || antigravityStatusRefreshInFlight) return
+        val generation = connectionGeneration
+        val api = RemoteApi(endpoint, token)
+        antigravityStatusRefreshInFlight = true
+        io.execute {
+            val result = runCatching {
+                api.get("/api/v1/antigravity/status")
+            }
+            handler.post {
+                if (generation != connectionGeneration || isFinishing || isDestroyed) return@post
+                antigravityStatusRefreshInFlight = false
+                result.onSuccess { antigravityStatus = it }.onFailure { error ->
+                    antigravityStatus = JSONObject(antigravityStatus.toString()).put("available", false).put("stale", true)
+                        .put("error", if (error is RemoteApiException && error.statusCode == 404)
+                            tr("电脑端版本暂不支持 Antigravity，请先更新电脑端") else error.message ?: tr("Antigravity 检查失败"))
+                }
+                renderHeader()
+            }
+        }
+    }
+
+    private fun validateAntigravityDraft(files: List<JSONObject> = selectedFiles): Boolean {
+        if (currentMode != ChatEngines.ANTIGRAVITY) return true
+        val status = AntigravityMode.parseStatus(antigravityStatus)
+        if (!status.available || status.authenticated != true) {
+            showStatus("请在电脑端检查 Antigravity 服务并登录")
+            refreshAntigravityStatus()
+            return false
+        }
+        val model = preference("antigravityModel")
+        if (model != null && model != "default" && status.models.none { it.model == model }) {
+            showStatus("Antigravity 模型已不可用，请重新选择模型")
+            return false
+        }
+        val effort = preference("antigravityEffort")
+        if (effort != null && effort != "default" && AntigravityMode.validatedEffort(status, model, effort) != effort) {
+            showStatus("当前模型不支持此思考等级，请重新选择")
+            return false
+        }
+        val selected = AntigravityMode.selectedModel(status, model)
+        if (files.any { it.optString("kind") == "image" } && selected != null && "image" !in selected.inputModalities) {
+            showStatus("当前 Antigravity 模型不支持图片附件")
+            return false
+        }
+        return true
     }
 
     private fun refreshDeepseekStatus() {
@@ -3994,12 +4087,15 @@ class MainActivity : Activity() {
                 handler.post {
                     if (generation != connectionGeneration) return@post
                     claudeAvailable = result.optBoolean("available")
-                    claudeStatusMessage = result.optString("error").ifBlank { "Claude Code 不可用" }
+                    claudeStatus = result
+                    claudeStatusMessage = (result.opt("error") as? String)?.takeIf { it.isNotBlank() } ?: "Claude Code 不可用"
                     renderHeader()
                 }
             } catch (error: Exception) {
                 handler.post { if (generation == connectionGeneration) {
                     claudeAvailable = false; claudeStatusMessage = error.message ?: "Claude Code 不可用"
+                    claudeStatus = JSONObject().put("available", false).put("error", claudeStatusMessage)
+                    renderHeader()
                 } }
             }
         }
@@ -4091,6 +4187,7 @@ class MainActivity : Activity() {
         } else null
         persistCurrentDraft()
         if (activeThreadId != id) {
+            dismissComposerFileChanges()
             clearLiveActivity()
             clearLiveReply()
         }
@@ -4114,7 +4211,6 @@ class MainActivity : Activity() {
         restoreComposerInputHeight()
         rememberCurrentConnectionSelection()
         running = isThreadRunning(activeThread ?: thread)
-        pendingApproval = null
         queuedMessages = JSONArray()
         setSidebarVisible(false)
         renderHeader()
@@ -4331,6 +4427,7 @@ class MainActivity : Activity() {
         val connection = connectionGeneration
         val profileId = activeConnectionId
         val lifecycleGeneration = turnLifecycleGeneration
+        val fileChangesRevision = threadFileChanges.revision
         val previousHistory = activeThread
         val api = RemoteApi(endpoint, token)
         if (showLoading && (activeThread?.optJSONArray("turns")?.length() ?: 0) == 0) {
@@ -4392,6 +4489,7 @@ class MainActivity : Activity() {
                         return@post
                     }
                     if (newRevision != null) syncRevisions[threadId] = newRevision
+                    val fileChangesChanged = threadFileChanges.reconcileHistory(resolved, fileChangesRevision)
                     activeThread = resolved
                     historyMemoryCache[threadId] = resolved
                     val wasLoadingHistory = historyLoadingThreadId == threadId
@@ -4402,7 +4500,7 @@ class MainActivity : Activity() {
                     if (!running) clearLiveActivity()
                     retireLiveReplyWhenHistoryCaughtUp(resolved)
                     renderHeader()
-                    if (historyChanged || wasLoadingHistory || wasRunning != running)
+                    if (historyChanged || fileChangesChanged || wasLoadingHistory || wasRunning != running)
                         renderMessages(false, if (wasLoadingHistory || wasRunning != running) null else incrementalTurnId)
                     if (historyChanged || wasLoadingHistory) requestTranslatedInputMetadata(retryOnce = true)
                     updateComposerFileChanges()
@@ -4541,7 +4639,6 @@ class MainActivity : Activity() {
         liveReplyFrameScheduled = false
         liveReplyTexts.values.forEach { it.complete() }
         liveReplyActiveItemId = null
-        renderMessages(false, turnId)
     }
 
     private fun renderTurnsWithLiveReply(historyTurns: JSONArray): JSONArray {
@@ -4697,6 +4794,7 @@ class MainActivity : Activity() {
         }
 
         val text = when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> "与 Antigravity 完成一个伟大项目"
             ChatEngines.DEEPSEEK -> "与 DeepSeek 完成一个伟大项目"
             "claude-code" -> "与 Claude Code 完成一个伟大项目"
             else -> "与 Codex 完成一个伟大项目"
@@ -4757,6 +4855,8 @@ class MainActivity : Activity() {
             return
         }
         val renderStartedAt = SystemClock.uptimeMillis()
+        nativeRequestFocusedField = null
+        nativeRequestFocused = null
         liveReplyView = null
         liveReplyViewItemId = null
         liveReplyDisplayFormatter = null
@@ -5029,42 +5129,14 @@ class MainActivity : Activity() {
                 ?: resources.displayMetrics.widthPixels
             val availableWidth = (viewportWidth - messageScroll.paddingLeft - messageScroll.paddingRight - dp(4)).coerceAtLeast(dp(160))
             val maxBubbleWidth = (availableWidth * if (role == "user") .92f else .98f).toInt()
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = if (role == "user") Gravity.END else Gravity.START
-                setPadding(dp(2), dp(5), dp(2), dp(5))
-            }
-            val bubble = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(if (role == "user") dp(11) else dp(3), dp(7), if (role == "user") dp(11) else dp(3), dp(7))
-                if (role == "user") {
-                    background = rounded(USER_MESSAGE_SURFACE, dp(if (retroTheme) 5 else 12))
-                }
-            }
+            val row = messageBubble.row(role == "user")
+            val bubble = messageBubble.body(role == "user", USER_MESSAGE_SURFACE)
             if (role == "assistant") {
-                val meta = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
+                val duration = item.optLong("_duration", 0L).takeIf { it > 0L }?.let {
+                    "${tr("用时")} ${formatTurnDuration(it)}"
                 }
-                meta.addView(
-                    assistantNameView(currentMode),
-                    LinearLayout.LayoutParams(WRAP, WRAP),
-                )
-                item.optString("_displayTime").takeIf { it.isNotBlank() }?.let { displayTime ->
-                    meta.addView(
-                        label(displayTime, 10, MUTED).apply { setPadding(dp(7), 0, 0, 0) },
-                        LinearLayout.LayoutParams(WRAP, WRAP),
-                    )
-                }
-                item.optLong("_duration", 0L).takeIf { it > 0L }?.let { durationMs ->
-                    meta.addView(
-                        label("${tr("用时")} ${formatTurnDuration(durationMs)}", 10, MUTED).apply {
-                            setPadding(dp(7), 0, 0, 0)
-                        },
-                        LinearLayout.LayoutParams(WRAP, WRAP),
-                    )
-                }
-                bubble.addView(meta, LinearLayout.LayoutParams((maxBubbleWidth - dp(6)).coerceAtLeast(dp(120)), WRAP))
+                bubble.addView(messageBubble.assistantMeta(assistantNameView(currentMode), item.optString("_displayTime"), duration),
+                    LinearLayout.LayoutParams((maxBubbleWidth - dp(6)).coerceAtLeast(dp(120)), WRAP))
             }
             val rawText = messageText(item, role)
             val explicitQuestions = if (role == "assistant") assistantMessageQuestions(item) else emptyList()
@@ -5140,49 +5212,26 @@ class MainActivity : Activity() {
                 if (item.optBoolean("_pending", false)) {
                     messageColumn.addView(pendingStateLabel(item), LinearLayout.LayoutParams(WRAP, WRAP))
                 }
-                item.optString("_displayTime").takeIf { it.isNotBlank() }?.let { displayTime ->
-                    messageColumn.addView(label(displayTime, 10, MUTED).apply {
-                        gravity = Gravity.END
-                        setPadding(0, dp(3), dp(2), 0)
-                    }, LinearLayout.LayoutParams(WRAP, WRAP))
-                }
                 if (originalUserText != null) {
                     val alternateText = if (showTranslatedMessages()) originalUserText else parsedUserText?.visibleText ?: rawText
-                    val alternate = label(alternateText, 12, SUBTLE, translateUi = false).apply {
-                        visibility = View.GONE
-                        setTextIsSelectable(true)
-                        setPadding(dp(8), dp(5), dp(8), dp(5))
-                    }
-                    val toggle = label(if (showTranslatedMessages()) "查看中文原文" else "查看英文发送内容", 10, MUTED, true).apply {
-                        setPadding(dp(4), dp(4), dp(4), dp(4))
-                        setOnClickListener { alternate.visibility = if (alternate.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-                    }
-                    messageColumn.addView(toggle, LinearLayout.LayoutParams(WRAP, WRAP))
-                    messageColumn.addView(alternate, LinearLayout.LayoutParams(WRAP, WRAP))
+                    messageBubble.appendAlternate(messageColumn, alternateText,
+                        if (showTranslatedMessages()) "查看中文原文" else "查看英文发送内容")
                 }
-                val actions = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    messageCopyAction(text)?.let { addView(it, LinearLayout.LayoutParams(WRAP, dp(34))) }
-                    if (!item.optBoolean("_pending", false) && activeThreadId != null) {
-                        val actionThreadId = activeThreadId!!
-                        val actionConnection = connectionGeneration
-                        val resend = iconButton("refresh", "重新发送消息") {
-                            if (actionConnection == connectionGeneration && actionThreadId == activeThreadId) {
-                                resendUserMessage(item, rawText, originalUserText)
-                            }
-                        }.apply {
-                            setPadding(dp(9), dp(9), dp(9), dp(9))
-                            tooltipText = tr("重新发送消息")
-                            isEnabled = !sendBusy && !queueEditPending && queueEditItem == null
-                            alpha = if (isEnabled) 1f else .4f
+                val actionThreadId = activeThreadId
+                val actionConnection = connectionGeneration
+                val actionsBinding = messageBubble.userActions(item.optString("_displayTime"),
+                    onCopy = if (text.isNotBlank()) ({ copyChatText("聊天消息", text) }) else null,
+                    onResend = if (!item.optBoolean("_pending", false) && actionThreadId != null) ({
+                        if (actionConnection == connectionGeneration && actionThreadId == activeThreadId) {
+                            resendUserMessage(item, rawText, originalUserText)
                         }
-                        resendActionButtons[resend] = Unit
-                        addView(resend, LinearLayout.LayoutParams(dp(36), dp(34)).apply { leftMargin = dp(6) })
-                    }
-                }
+                    }) else null,
+                    resendEnabled = !sendBusy && !queueEditPending && queueEditItem == null,
+                )
+                actionsBinding.resend?.let { resendActionButtons[it] = Unit }
+                val actions = actionsBinding.view
                 if (actions.childCount > 0) messageColumn.addView(actions,
-                    LinearLayout.LayoutParams(WRAP, dp(34)).apply { topMargin = dp(2) })
+                    LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) })
                 row.addView(messageColumn, LinearLayout.LayoutParams(WRAP, WRAP))
             } else {
                 val messageColumn = LinearLayout(this).apply {
@@ -5242,8 +5291,12 @@ class MainActivity : Activity() {
             messageIndex++
             if (messageIndex == messages.size || messages[messageIndex].second.optString("_turnId") != turnId) appendTurnSummary(turnId)
         }
-        val approval = pendingApproval
-        if (approval != null) renderApproval(approval)
+        turnsById.keys.forEach(::appendTurnSummary)
+        renderBackgroundCodexRequests()
+        codexApprovals.forThread(activeThreadId, currentMode).forEach { request ->
+            if (request.method in setOf(CodexRequestForms.TOOL_QUESTIONS, CodexRequestForms.MCP)) renderCodexRequestForm(request)
+            else renderApproval(request)
+        }
         claudePermissions.forThread(activeThreadId).forEach(::renderClaudePermission)
         harnessQuestions.forThread(activeThreadId).forEach(::renderHarnessQuestion)
         activityShimmerAnimator?.cancel()
@@ -5785,33 +5838,16 @@ class MainActivity : Activity() {
     private var assistantMarkdownAppearance = ""
     private var assistantMarkdownCache: Markwon? = null
     private val localInstallerLink = Regex("""\[([^\]]+)]\(<?(/[^)>\n]+\.(?:apk|exe|msi|dmg))>?\)""", RegexOption.IGNORE_CASE)
-    private val assistantSeparatorLines = Regex("(?m)^[\\t ]*(?:[-_\\u2500\\u2501\\u2550\\u2014][\\t ]*){3,}(?:\\r?\\n|$)")
-    private val assistantExcessBlankLines = Regex("\\n(?:[\\t ]*\\n){2,}")
-    private val claudeStrayAngleLines = Regex("(?m)^[\\t ]*(?:<{1,3}|>{1,3})[\\t ]*(?:\\r?\\n|$)")
 
-    private data class AssistantMarkdownPart(
-        val markdown: String? = null,
-        val code: String? = null,
-        val language: String = "",
-    )
 
-    private fun addAssistantMarkdown(container: LinearLayout, text: String, maximumWidth: Int) {
-        val claudeFormatting = currentMode == "claude-code"
-        splitAssistantMarkdown(text).forEach { part ->
-            if (part.code != null) {
-                container.addView(
-                    assistantCodeBlockView(part.language, part.code, maximumWidth),
-                    LinearLayout.LayoutParams(maximumWidth, WRAP).apply { topMargin = dp(4); bottomMargin = dp(4) },
-                )
-                return@forEach
-            }
-            var markdown = part.markdown.orEmpty().replace(assistantSeparatorLines, "")
-            if (claudeFormatting) markdown = markdown.replace(claudeStrayAngleLines, "")
-            markdown = markdown.replace(assistantExcessBlankLines, "\n\n").trim()
-            if (markdown.isBlank()) return@forEach
-            addSelectableMarkdown(container, markdown, maximumWidth)
-        }
+    private fun messageContent(): MessageContent {
+        val scope = chatFileScope()
+        return MessageContent(nativeChatUi, assistantMarkdown, { enableChatLinkClicks(it, scope) }, ::copyActionButton)
     }
+
+    private fun addAssistantMarkdown(container: LinearLayout, text: String, maximumWidth: Int) =
+        messageContent().addAssistantMarkdown(container, text, maximumWidth, currentMode == "claude-code")
+
 
     private fun addAssistantTranslation(container: LinearLayout, english: String, width: Int) {
         val original = LinearLayout(this).apply {
@@ -5834,39 +5870,20 @@ class MainActivity : Activity() {
     }
 
     private fun renderAssistantTranslationTarget(key: String, target: AssistantTranslationTarget) {
-        val holder = target.holder
-        holder.removeAllViews()
-        val translated = assistantTranslationCache[key]
-        val error = assistantTranslationErrors[key]
-        if (translated != null) {
-            target.original.visibility = if (target.expanded) View.VISIBLE else View.GONE
-            val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            heading.addView(label("中文译文", 11, TEXT, true), LinearLayout.LayoutParams(0, WRAP, 1f))
-            heading.addView(label(if (target.expanded) "收起英文原文" else "查看英文原文", 10, MUTED, true).apply {
-                setPadding(dp(6), dp(3), dp(6), dp(3))
-                setOnClickListener {
-                    target.expanded = !target.expanded
-                    renderAssistantTranslationTarget(key, target)
-                }
-            }, LinearLayout.LayoutParams(WRAP, WRAP))
-            holder.addView(heading, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(4) })
-            addAssistantMarkdown(holder, translated, (target.width - dp(18)).coerceAtLeast(dp(100)))
-            messageCopyAction(translated)?.let { holder.addView(it, LinearLayout.LayoutParams(WRAP, dp(30))) }
-        } else if (error != null) {
-            target.original.visibility = View.VISIBLE
-            holder.addView(label(error, 11, WARNING, translateUi = false), widthWrap())
-            holder.addView(label("重试翻译", 11, ACCENT, true).apply {
-                setPadding(0, dp(5), 0, 0)
-                setOnClickListener {
-                    assistantTranslationErrors.remove(key)
-                    renderAssistantTranslationTarget(key, target)
-                    requestVisibleAssistantTranslations()
-                }
-            }, widthWrap())
-        } else {
-            holder.addView(label("回复已生成，正在翻译…", 11, MUTED), widthWrap())
-        }
+        AssistantTranslation(nativeChatUi).render(target.holder, target.original, target.width,
+            assistantTranslationCache[key], assistantTranslationErrors[key], target.expanded,
+            ::addAssistantMarkdown, ::messageCopyAction,
+            onToggleOriginal = {
+                target.expanded = !target.expanded
+                renderAssistantTranslationTarget(key, target)
+            },
+            onRetry = {
+                assistantTranslationErrors.remove(key)
+                renderAssistantTranslationTarget(key, target)
+                requestVisibleAssistantTranslations()
+            })
     }
+
 
     private fun requestVisibleAssistantTranslations() {
         if (!showTranslatedMessages() || settingsOverlay != null || !::messageScroll.isInitialized) return
@@ -5895,289 +5912,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun selectableMarkdownText(maximumWidth: Int): TextView =
-        label("", 14, TEXT, translateUi = false).apply {
-            setTextIsSelectable(true)
-            setLineSpacing(dp(3).toFloat(), 1.3f)
-            typeface = themedTypeface()
-            setHorizontallyScrolling(false)
-            breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
-            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
-            maxWidth = maximumWidth
-        }
+    private fun selectableMarkdownText(maximumWidth: Int) = messageContent().selectableMarkdownText(maximumWidth)
 
-    private fun addSelectableMarkdown(container: LinearLayout, markdown: String, maximumWidth: Int) {
-        val document = assistantMarkdown.parse(displayLocalInstallerPaths(markdown))
-        var pending = org.commonmark.node.Document()
-        fun flush() {
-            if (pending.firstChild == null) return
-            val content = selectableMarkdownText(maximumWidth)
-            assistantMarkdown.setParsedMarkdown(content, assistantMarkdown.render(pending))
-            enableChatLinkClicks(content)
-            container.addView(content, LinearLayout.LayoutParams(WRAP, WRAP))
-            pending = org.commonmark.node.Document()
-        }
-        var node = document.firstChild
-        while (node != null) {
-            val next = node.next
-            if (node is org.commonmark.ext.gfm.tables.TableBlock) {
-                flush()
-                container.addView(selectableTable(node, maximumWidth),
-                    LinearLayout.LayoutParams(maximumWidth, WRAP).apply {
-                        topMargin = dp(4)
-                        bottomMargin = dp(6)
-                    })
-            } else {
-                pending.appendChild(node)
-            }
-            node = next
-        }
-        flush()
-    }
 
-    private fun selectableTable(table: org.commonmark.ext.gfm.tables.TableBlock, maximumWidth: Int): View {
-        val rows = mutableListOf<List<Pair<Spanned, org.commonmark.ext.gfm.tables.TableCell>>>()
-        var section = table.firstChild
-        while (section != null) {
-            var row = section.firstChild
-            while (row != null) {
-                val cells = mutableListOf<Pair<Spanned, org.commonmark.ext.gfm.tables.TableCell>>()
-                var cell = row.firstChild
-                while (cell != null) {
-                    val nextCell = cell.next
-                    if (cell is org.commonmark.ext.gfm.tables.TableCell) {
-                        // Render inline text without the atomic TableRowSpan replacement.
-                        val paragraph = org.commonmark.node.Paragraph()
-                        while (cell.firstChild != null) paragraph.appendChild(cell.firstChild)
-                        cells += assistantMarkdown.render(paragraph) to cell
-                    }
-                    cell = nextCell
-                }
-                rows += cells
-                row = row.next
-            }
-            section = section.next
-        }
-        val columnCount = maxOf(1, rows.maxOfOrNull { it.size } ?: 1)
-        val cellWidth = maxOf(dp(120), (maximumWidth - dp(1)) / columnCount)
-        val tableWidth = ((cellWidth.toLong() + dp(1)) * columnCount + dp(1))
-            .coerceAtMost(Int.MAX_VALUE.toLong() / 4).toInt()
-        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val copyText = rows.joinToString("\n") { row -> row.joinToString("\t") { it.first.toString() } }
-        card.addView(copyActionButton("复制表格", "表格", copyText),
-            LinearLayout.LayoutParams(WRAP, dp(30)).apply { gravity = Gravity.END })
-        val grid = android.widget.TableLayout(this).apply {
-            setPadding(dp(1), dp(1), 0, 0)
-            setBackgroundColor(BORDER)
-        }
-        rows.forEachIndexed { index, cells ->
-            val row = android.widget.TableRow(this)
-            repeat(columnCount) { column ->
-                val entry = cells.getOrNull(column)
-                val content = selectableMarkdownText(cellWidth).apply {
-                    setPadding(dp(7), dp(7), dp(7), dp(7))
-                    setBackgroundColor(if (index % 2 == 0) PANEL_INSET else PANEL)
-                    gravity = Gravity.TOP or when (entry?.second?.alignment) {
-                        org.commonmark.ext.gfm.tables.TableCell.Alignment.CENTER -> Gravity.CENTER_HORIZONTAL
-                        org.commonmark.ext.gfm.tables.TableCell.Alignment.RIGHT -> Gravity.RIGHT
-                        else -> Gravity.LEFT
-                    }
-                    if (entry?.second?.isHeader == true) setTypeface(typeface, Typeface.BOLD)
-                }
-                assistantMarkdown.setParsedMarkdown(content, entry?.first ?: SpannableString(""))
-                enableChatLinkClicks(content)
-                row.addView(content, android.widget.TableRow.LayoutParams(cellWidth, MATCH).apply {
-                    rightMargin = dp(1)
-                    bottomMargin = dp(1)
-                })
-            }
-            grid.addView(row)
-        }
-        val tableScroll = object : HorizontalScrollView(this) {
-            private val touchSlop = ViewConfiguration.get(this@MainActivity).scaledTouchSlop
-            private val minFlingVelocity = ViewConfiguration.get(this@MainActivity).scaledMinimumFlingVelocity
-            private val maxFlingVelocity = ViewConfiguration.get(this@MainActivity).scaledMaximumFlingVelocity
-            private var startX = 0f
-            private var startY = 0f
-            private var previousX = 0f
-            private var draggingTable = false
-            private var velocityTracker: VelocityTracker? = null
 
-            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        startX = event.x
-                        startY = event.y
-                        previousX = event.x
-                        draggingTable = false
-                        velocityTracker?.recycle()
-                        velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
-                        if (canScrollHorizontally(-1) || canScrollHorizontally(1)) {
-                            parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        velocityTracker?.addMovement(event)
-                        val deltaX = event.x - startX
-                        val deltaY = event.y - startY
-                        if (!draggingTable && (canScrollHorizontally(-1) || canScrollHorizontally(1)) &&
-                            abs(deltaX) > touchSlop && abs(deltaX) > abs(deltaY) * 1.25f &&
-                            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()
-                        ) {
-                            draggingTable = true
-                            val cancel = MotionEvent.obtain(event)
-                            cancel.action = MotionEvent.ACTION_CANCEL
-                            super.dispatchTouchEvent(cancel)
-                            cancel.recycle()
-                        }
-                        if (draggingTable) {
-                            parent?.requestDisallowInterceptTouchEvent(true)
-                            val pixels = (previousX - event.x).toInt()
-                            if (pixels != 0) {
-                                scrollBy(pixels, 0)
-                                previousX -= pixels
-                            }
-                            return true
-                        }
-                        if (abs(deltaY) > touchSlop && abs(deltaY) > abs(deltaX) &&
-                            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()
-                        ) {
-                            val handled = super.dispatchTouchEvent(event)
-                            parent?.requestDisallowInterceptTouchEvent(false)
-                            return handled
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        val wasDragging = draggingTable
-                        if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
-                            velocityTracker?.addMovement(event)
-                            velocityTracker?.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
-                            val velocity = velocityTracker?.xVelocity ?: 0f
-                            if (abs(velocity) >= minFlingVelocity) fling(-velocity.toInt())
-                        }
-                        parent?.requestDisallowInterceptTouchEvent(false)
-                        velocityTracker?.recycle()
-                        velocityTracker = null
-                        draggingTable = false
-                        if (wasDragging) return true
-                    }
-                }
-                return super.dispatchTouchEvent(event)
-            }
-        }.apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(grid, FrameLayout.LayoutParams(tableWidth, WRAP))
-        }
-        card.addView(tableScroll, LinearLayout.LayoutParams(MATCH, WRAP))
-        return card
-    }
 
-    private fun splitAssistantMarkdown(text: String): List<AssistantMarkdownPart> {
-        val parts = mutableListOf<AssistantMarkdownPart>()
-        val markdown = StringBuilder()
-        var code: StringBuilder? = null
-        var fenceCharacter: Char? = null
-        var fenceLength = 0
-        var language = ""
 
-        fun flushMarkdown() {
-            if (markdown.isNotEmpty()) parts += AssistantMarkdownPart(markdown = markdown.toString())
-            markdown.setLength(0)
-        }
 
-        fun openingFence(line: String): Pair<String, String>? {
-            val indentation = line.takeWhile { it == ' ' }.length
-            if (indentation > 3) return null
-            val remainder = line.drop(indentation)
-            val character = remainder.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
-            val length = remainder.takeWhile { it == character }.length
-            if (length < 3) return null
-            val info = remainder.drop(length)
-            if (character == '`' && '`' in info) return null
-            val languageName = info.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
-                .removePrefix("{.").removeSuffix("}")
-            return character.toString().repeat(length) to languageName
-        }
 
-        fun closesFence(line: String, character: Char, minimumLength: Int): Boolean {
-            val indentation = line.takeWhile { it == ' ' }.length
-            if (indentation > 3) return false
-            val remainder = line.drop(indentation)
-            val runLength = remainder.takeWhile { it == character }.length
-            return runLength >= minimumLength && remainder.drop(runLength).all { it == ' ' || it == '\t' }
-        }
 
-        val lines = text.split('\n')
-        lines.forEachIndexed { index, rawLine ->
-            val line = rawLine.removeSuffix("\r")
-            val lineEnding = if (index < lines.lastIndex) "\n" else ""
-            val currentCode = code
-            if (currentCode == null) {
-                val opening = openingFence(line)
-                if (opening == null) {
-                    markdown.append(line).append(lineEnding)
-                } else {
-                    flushMarkdown()
-                    fenceCharacter = opening.first.first()
-                    fenceLength = opening.first.length
-                    language = opening.second
-                    code = StringBuilder()
-                }
-            } else if (fenceCharacter?.let { closesFence(line, it, fenceLength) } == true) {
-                parts += AssistantMarkdownPart(code = currentCode.toString().removeSuffix("\n"), language = language)
-                code = null
-                fenceCharacter = null
-                fenceLength = 0
-                language = ""
-            } else {
-                currentCode.append(line).append(lineEnding)
-            }
-        }
 
-        val unfinishedCode = code
-        if (unfinishedCode != null) {
-            parts += AssistantMarkdownPart(code = unfinishedCode.toString(), language = language)
-        } else {
-            flushMarkdown()
-        }
-        return parts
-    }
-
-    private fun assistantCodeBlockView(language: String, code: String, maximumWidth: Int): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), dp(5), dp(9), dp(8))
-            background = rounded(PANEL_INSET, dp(if (retroTheme) 4 else 8), BORDER, dp(1))
-        }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(
-            label(language.ifBlank { "代码" }, 10, MUTED, translateUi = language.isNotBlank()).apply {
-                if (language.isNotBlank()) text = language
-            },
-            LinearLayout.LayoutParams(0, dp(30), 1f),
-        )
-        header.addView(copyActionButton("复制代码", "代码", code), LinearLayout.LayoutParams(WRAP, dp(30)))
-        card.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
-
-        val codeText = label(code, 12, TEXT, translateUi = false, pixelize = false).apply {
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
-            setHorizontallyScrolling(true)
-            setLineSpacing(dp(1).toFloat(), 1.15f)
-        }
-        val horizontalScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = true
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(codeText, FrameLayout.LayoutParams(WRAP, WRAP))
-        }
-        card.addView(horizontalScroll, LinearLayout.LayoutParams(MATCH, WRAP))
-        card.layoutParams = LinearLayout.LayoutParams(maximumWidth, WRAP)
-        return card
-    }
 
     private fun messageCopyAction(text: String): View? =
         text.takeIf { it.isNotBlank() }?.let { copyActionButton("复制消息", "聊天消息", it) }
@@ -6211,6 +5955,7 @@ class MainActivity : Activity() {
                         setSendBusy(false)
                         return@post
                     }
+                    if (!validateAntigravityDraft(content.files)) { setSendBusy(false); return@post }
                     val payload = queuedPayload(content.text, UUID.randomUUID().toString(), content.files)
                     originalText?.takeIf { it.isNotBlank() && it != "null" }?.let { payload.put("originalText", it) }
                     if (!shouldQueueMessage(threadId)) addPendingUserMessage(scope, payload, content.files)
@@ -6260,7 +6005,30 @@ class MainActivity : Activity() {
         "${match.groupValues[1]}：${match.groupValues[2]}"
     }
 
-    private fun enableChatLinkClicks(textView: TextView) {
+    private fun enableChatLinkClicks(textView: TextView, fileScope: ChatFileScope? = null) {
+        // Bind both touch and accessibility activation to the source computer/conversation.
+        val links = textView.text as? Spannable
+        if (fileScope != null && links != null) {
+            links.getSpans(0, links.length, URLSpan::class.java).forEach { original ->
+                val path = MessageFileReferences.localPath(original.url, explicit = true) ?: return@forEach
+                val target = MessageFileReferences.target(path, fileScope.cwd)
+                val replacement = object : URLSpan(original.url) {
+                    override fun onClick(widget: View) {
+                        if (target != null) beginChatFileDownload(ChatFileDownload(fileScope, target))
+                        else showStatus("无法确定文件位置，请使用完整路径")
+                    }
+                    override fun updateDrawState(paint: android.text.TextPaint) {
+                        super.updateDrawState(paint)
+                        paint.color = ACCENT
+                    }
+                }
+                val start = links.getSpanStart(original)
+                val end = links.getSpanEnd(original)
+                val flags = links.getSpanFlags(original)
+                links.removeSpan(original)
+                links.setSpan(replacement, start, end, flags)
+            }
+        }
         textView.linksClickable = true
         textView.movementMethod = object : LinkMovementMethod() {
             private var pressedUrl: URLSpan? = null
@@ -6281,6 +6049,12 @@ class MainActivity : Activity() {
                         val stayedInPlace = kotlin.math.abs(event.x - touchStartX) <= touchSlop &&
                             kotlin.math.abs(event.y - touchStartY) <= touchSlop
                         if (stayedOnLink && stayedInPlace) {
+                            if (fileScope != null && MessageFileReferences.localPath(candidate?.url.orEmpty(), explicit = true) != null) {
+                                pressedUrl = null
+                                Selection.removeSelection(buffer)
+                                candidate?.onClick(widget)
+                                return true
+                            }
                             val webUrl = normalizeWebUrl(candidate?.url.orEmpty())
                             if (webUrl != null) {
                                 pressedUrl = null
@@ -6334,6 +6108,54 @@ class MainActivity : Activity() {
         val mimeType: String?,
         val referer: String?,
     )
+
+    private data class ChatFileScope(
+        val connection: Long,
+        val endpoint: String,
+        val token: String,
+        val threadId: String?,
+        val mode: String,
+        val cwd: String?,
+    )
+
+    private data class ChatFileDownload(val scope: ChatFileScope, val target: MessageFileReferences.Target)
+
+    private fun chatFileScope() = ChatFileScope(connectionGeneration, endpoint, token,
+        activeThreadId, currentMode, activeThread?.optString("cwd")?.takeIf { it.isNotBlank() && it != "null" })
+
+    private fun chatFileScopeIsCurrent(scope: ChatFileScope) = !isFinishing && !isDestroyed &&
+        scope.connection == connectionGeneration && scope.endpoint == endpoint && scope.token == token &&
+        scope.threadId == activeThreadId && scope.mode == currentMode
+
+    private fun chatDownloadKey(download: ChatFileDownload) =
+        listOf(download.scope.endpoint, download.target.cwd.orEmpty(), download.target.path).joinToString("\n")
+
+    private fun beginChatFileDownload(download: ChatFileDownload) {
+        if (!chatFileScopeIsCurrent(download.scope)) return
+        if (ChatFileDownloads.get(this).findActive(chatDownloadKey(download)) != null) {
+            showWebDownloadsDialog()
+            return
+        }
+        if (pendingChatDownload == download) return
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingChatDownload = download
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_WEB_DOWNLOAD_STORAGE)
+            return
+        }
+        val scope = download.scope
+        val target = download.target
+        val extension = target.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: "application/octet-stream"
+        ChatFileDownloads.get(this).start(chatDownloadKey(download), target.name, mime) {
+            val body = JSONObject().put("path", target.path)
+            target.cwd?.let { body.put("cwd", it) }
+            val response = RemoteApi(scope.endpoint, scope.token).post("/api/v1/codex/workspace/download", body)
+            MessageFileReferences.ticketUrl(scope.endpoint, response.optString("url"))
+        }
+        showWebDownloadsDialog()
+    }
 
     private data class WebDownloadRateSample(val bytes: Long, val timestamp: Long)
 
@@ -6417,7 +6239,7 @@ class MainActivity : Activity() {
         val fileName = URLUtil.guessFileName(download.url, download.contentDisposition, download.mimeType)
         val request = DownloadManager.Request(Uri.parse(download.url)).apply {
             setTitle(fileName)
-            setDescription("网页文件下载")
+            setDescription(tr("网页文件下载"))
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
             download.mimeType?.takeIf { it.isNotBlank() }?.let { setMimeType(it) }
@@ -6428,99 +6250,95 @@ class MainActivity : Activity() {
             download.referer?.takeIf { it.isNotBlank() }?.let { addRequestHeader("Referer", it) }
         }
         runCatching { manager.enqueue(request) }
-            .onSuccess { showToast("已开始下载：$fileName") }
-            .onFailure { showToast("下载启动失败：${it.message ?: "请稍后重试"}") }
+            .onSuccess { showToast("${tr("已开始下载")}：$fileName") }
+            .onFailure { showToast("${tr("下载启动失败")}：${it.message ?: tr("请稍后重试")}") }
     }
 
     private fun showWebDownloadsDialog() {
+        if (webDownloadsDialog?.isShowing == true) return
         val manager = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (manager == null) {
-            showToast("系统下载服务不可用")
-            return
-        }
+        val chatDownloads = ChatFileDownloads.get(this)
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val emptyState = label("暂无下载。打开网页并点击下载链接后会显示在这里。", 13, MUTED).apply {
+        val emptyState = label("暂无下载。聊天和网页中的文件下载会显示在这里。", 13, MUTED).apply {
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(34), dp(18), dp(34))
         }
         rows.addView(emptyState, LinearLayout.LayoutParams(MATCH, WRAP))
-        val dialog = showBrowserDialog("下载") { body, _ ->
-            body.addView(rows, LinearLayout.LayoutParams(MATCH, WRAP))
-        }
-
+        val dialog = showBrowserDialog("下载") { body, _ -> body.addView(rows, LinearLayout.LayoutParams(MATCH, WRAP)) }
+        webDownloadsDialog = dialog
         val rowViews = mutableMapOf<Long, WebDownloadRowUi>()
         val samples = mutableMapOf<Long, WebDownloadRateSample>()
+
+        fun renderRow(id: Long, title: String, status: Int, bytes: Long, total: Long, statusText: String,
+                      open: (() -> Unit)?, action: (() -> Unit)?, cancel: Boolean = false) {
+            val now = SystemClock.elapsedRealtime()
+            val previous = samples[id]
+            val rate = if (previous != null && now > previous.timestamp)
+                ((bytes - previous.bytes).coerceAtLeast(0L) * 1000L / (now - previous.timestamp)) else 0L
+            samples[id] = WebDownloadRateSample(bytes, now)
+            val row = rowViews.getOrPut(id) {
+                val titleView = label("", 13, TEXT, translateUi = false).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+                val detailsView = label("", 11, MUTED, translateUi = false)
+                val progressView = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    progressTintList = ColorStateList.valueOf(ACCENT)
+                    progressBackgroundTintList = ColorStateList.valueOf(blendColors(BORDER, PANEL, .35f))
+                }
+                val actionButton = iconButton("delete", "删除下载文件") {}.apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }
+                val heading = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(44)
+                    addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
+                    addView(actionButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+                }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    background = browserControlBackground(blendColors(OPAQUE_PANEL, TEXT, .035f), 14)
+                    addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
+                    addView(detailsView, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+                    addView(progressView, LinearLayout.LayoutParams(MATCH, dp(3)).apply { topMargin = dp(7) })
+                }
+                rows.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                WebDownloadRowUi(card, titleView, detailsView, progressView, actionButton)
+            }
+            row.title.text = title
+            val totalText = if (total >= 0) formatDownloadSize(total) else tr("大小未知")
+            val speedText = if (status == DownloadManager.STATUS_RUNNING)
+                " · ${if (previous != null) formatDownloadRate(rate) else tr("计算速度中…")}" else ""
+            val percent = if (total > 0) " · ${(bytes.toDouble() * 100 / total).toInt().coerceIn(0, 100)}%" else ""
+            row.details.text = "${tr(statusText)} · ${formatDownloadSize(bytes)} / $totalText$percent$speedText"
+            row.progress.isIndeterminate = total <= 0 && status in setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING)
+            row.progress.progress = if (total > 0) (bytes.toDouble() * 100 / total).toInt().coerceIn(0, 100) else 0
+            row.container.contentDescription = if (open != null) "${tr("打开下载文件")} · $title" else title
+            row.container.setOnClickListener(if (open != null) View.OnClickListener { open() } else null)
+            row.container.isClickable = open != null
+            row.container.isFocusable = open != null
+            row.deleteButton.visibility = if (action == null) View.GONE else View.VISIBLE
+            row.deleteButton.setPixelAwareImageResource(iconResource(if (cancel) "close" else "delete"))
+            row.deleteButton.contentDescription = "${tr(if (cancel) "取消下载" else "删除下载文件")} · $title"
+            row.deleteButton.setOnClickListener { action?.invoke() }
+        }
+
         val updateDownloads = object : Runnable {
             override fun run() {
                 if (!dialog.isShowing) return
-                val cursor = runCatching { manager.query(DownloadManager.Query()) }.getOrNull()
-                if (cursor == null) {
-                    emptyState.text = tr("无法读取下载列表")
-                    emptyState.visibility = View.VISIBLE
-                    handler.postDelayed(this, 1000L)
-                    return
-                }
-                val now = SystemClock.elapsedRealtime()
-                emptyState.text = tr("暂无下载。打开网页并点击下载链接后会显示在这里。")
                 val visibleIds = mutableSetOf<Long>()
-                cursor.use { result ->
-                    val idColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
-                    val titleColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
-                    val statusColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
-                    val reasonColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
-                    val bytesColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                    val totalColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-                    val mimeColumn = result.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)
-                    while (result.moveToNext()) {
-                        val id = result.getLong(idColumn)
-                        visibleIds += id
-                        val title = result.getString(titleColumn)?.takeIf { it.isNotBlank() } ?: tr("网页文件下载")
-                        val status = result.getInt(statusColumn)
-                        val reason = result.getInt(reasonColumn)
-                        val bytes = result.getLong(bytesColumn).coerceAtLeast(0L)
-                        val total = result.getLong(totalColumn)
-                        val mimeType = result.getString(mimeColumn).orEmpty()
-                        val previous = samples[id]
-                        val elapsed = previous?.let { (now - it.timestamp).coerceAtLeast(1L) } ?: 1L
-                        val rate = if (status == DownloadManager.STATUS_RUNNING && previous != null) {
-                            ((bytes - previous.bytes).coerceAtLeast(0L) * 1000L / elapsed)
-                        } else 0L
-                        samples[id] = WebDownloadRateSample(bytes, now)
-
-                        val row = rowViews.getOrPut(id) {
-                            val titleView = label(title, 13, TEXT, true, translateUi = false).apply {
-                                maxLines = 1
-                                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                            }
-                            val detailsView = label("", 11, MUTED, translateUi = false)
-                            val progressView = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
-                                max = 100
-                                progressTintList = ColorStateList.valueOf(ACCENT)
-                                progressBackgroundTintList = ColorStateList.valueOf(BORDER)
-                            }
-                            val deleteButton = browserIconButton("delete", "删除下载文件") {}.apply {
-                                imageTintList = ColorStateList.valueOf(ERROR)
-                            }
-                            val heading = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.HORIZONTAL
-                                gravity = Gravity.CENTER_VERTICAL
-                                minimumHeight = dp(44)
-                                addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
-                                addView(deleteButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-                            }
-                            val rowContent = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.VERTICAL
-                                setPadding(dp(12), dp(12), dp(12), dp(12))
-                                background = browserControlBackground(blendColors(OPAQUE_PANEL, TEXT, .035f), 14)
-                                addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
-                                addView(detailsView, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
-                                addView(progressView, LinearLayout.LayoutParams(MATCH, dp(3)).apply { topMargin = dp(7) })
-                            }
-                            rows.addView(rowContent, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
-                            WebDownloadRowUi(rowContent, titleView, detailsView, progressView, deleteButton)
-                        }
-                        row.title.text = title
-                        val statusText = when (status) {
+                val records = chatDownloads.records()
+                val registeredIds = records.mapNotNull { it.legacyManagerId }.toSet()
+                runCatching { manager?.query(DownloadManager.Query()) }.getOrNull()?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        fun long(name: String) = cursor.getLong(cursor.getColumnIndexOrThrow(name))
+                        fun string(name: String) = cursor.getString(cursor.getColumnIndexOrThrow(name)).orEmpty()
+                        val id = long(DownloadManager.COLUMN_ID)
+                        if (id in registeredIds) continue
+                        visibleIds.add(id)
+                        val status = long(DownloadManager.COLUMN_STATUS).toInt()
+                        val reason = long(DownloadManager.COLUMN_REASON).toInt()
+                        val title = string(DownloadManager.COLUMN_TITLE).ifBlank { tr("网页文件下载") }
+                        val mime = string(DownloadManager.COLUMN_MEDIA_TYPE)
+                        val state = when (status) {
                             DownloadManager.STATUS_PENDING -> "等待下载"
                             DownloadManager.STATUS_RUNNING -> "正在下载"
                             DownloadManager.STATUS_PAUSED -> when (reason) {
@@ -6533,41 +6351,55 @@ class MainActivity : Activity() {
                             DownloadManager.STATUS_FAILED -> "${tr("下载失败")} ($reason)"
                             else -> "状态未知"
                         }
-                        val totalText = if (total > 0L) formatDownloadSize(total) else tr("大小未知")
-                        val speedText = if (status == DownloadManager.STATUS_RUNNING) {
-                            if (previous != null) " · ${formatDownloadRate(rate)}" else " · ${tr("计算速度中…")}"
-                        } else ""
-                        row.details.text = "${tr(statusText)} · ${formatDownloadSize(bytes)} / $totalText$speedText"
-                        row.progress.isIndeterminate = total <= 0L && status in setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING)
-                        row.progress.progress = if (total > 0L) ((bytes * 100L / total).toInt()).coerceIn(0, 100) else 0
-                        row.container.contentDescription = if (status == DownloadManager.STATUS_SUCCESSFUL) "${tr("打开下载文件")} · $title" else title
-                        row.container.setOnClickListener(if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                            View.OnClickListener { openDownloadedWebFile(manager, id, mimeType) }
-                        } else null)
-                        row.container.isClickable = status == DownloadManager.STATUS_SUCCESSFUL
-                        row.container.isFocusable = row.container.isClickable
                         val historical = status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED
-                        row.deleteButton.visibility = if (historical) View.VISIBLE else View.GONE
-                        row.deleteButton.isEnabled = historical
-                        row.deleteButton.contentDescription = "${tr("删除下载文件")} · $title"
-                        row.deleteButton.setOnClickListener {
-                            deleteDownloadedWebFile(manager, id, title) {
-                                rowViews.remove(id)?.let { rows.removeView(it.container) }
-                                samples.remove(id)
-                                if (rowViews.isEmpty()) emptyState.visibility = View.VISIBLE
-                            }
-                        }
+                        renderRow(id, title, status, long(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                            long(DownloadManager.COLUMN_TOTAL_SIZE_BYTES), state,
+                            if (status == DownloadManager.STATUS_SUCCESSFUL && manager != null) ({ openDownloadedWebFile(manager, id, mime) }) else null,
+                            if (historical && manager != null) ({ deleteDownloadedWebFile(manager, id, title) {} }) else null)
                     }
                 }
-                emptyState.visibility = if (visibleIds.isEmpty()) View.VISIBLE else View.GONE
-                (rowViews.keys - visibleIds).forEach { id ->
-                    rowViews.remove(id)?.let { row -> rows.removeView(row.container) }
-                    samples.remove(id)
+                records.forEach { record ->
+                    visibleIds.add(record.id)
+                    val status = when (record.phase) {
+                        ChatDownloadPhase.CONNECTING -> DownloadManager.STATUS_PENDING
+                        ChatDownloadPhase.DOWNLOADING -> DownloadManager.STATUS_RUNNING
+                        ChatDownloadPhase.COMPLETE -> DownloadManager.STATUS_SUCCESSFUL
+                        else -> DownloadManager.STATUS_FAILED
+                    }
+                    val state = when (record.phase) {
+                        ChatDownloadPhase.CONNECTING -> "正在连接下载…"
+                        ChatDownloadPhase.DOWNLOADING -> "正在下载"
+                        ChatDownloadPhase.COMPLETE -> "下载完成 · 点击打开"
+                        ChatDownloadPhase.CANCELED -> "已取消下载"
+                        ChatDownloadPhase.FAILED -> record.error ?: "文件下载失败，请点击原文件重试"
+                    }
+                    renderRow(record.id, record.name, status, record.bytes, record.total, state,
+                        if (record.phase == ChatDownloadPhase.COMPLETE) ({
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(Uri.parse(record.uri), record.mime)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(intent)
+                            }.onFailure { showToast("没有可用的应用打开此文件") }
+                        }) else null,
+                        if (record.active) ({ chatDownloads.cancel(record.id) }) else ({
+                            showConfirmDialog("删除下载文件", "${tr("将同时删除下载记录及已下载的文件，无法恢复。")}\n\n${record.name}", "删除", destructive = true) {
+                                runCatching { chatDownloads.delete(record.id) }
+                                    .onSuccess { showToast("已删除下载项") }
+                                    .onFailure { showToast("删除下载失败，请稍后重试") }
+                            }
+                        }), record.active)
                 }
-                handler.postDelayed(this, 1000L)
+                emptyState.visibility = if (visibleIds.isEmpty()) View.VISIBLE else View.GONE
+                (rowViews.keys - visibleIds).forEach { id -> rows.removeView(rowViews.remove(id)?.container); samples.remove(id) }
+                handler.postDelayed(this, 500L)
             }
         }
-        dialog.setOnDismissListener { handler.removeCallbacks(updateDownloads) }
+        dialog.setOnDismissListener {
+            handler.removeCallbacks(updateDownloads)
+            if (webDownloadsDialog === dialog) webDownloadsDialog = null
+        }
         handler.post(updateDownloads)
     }
 
@@ -7477,7 +7309,7 @@ class MainActivity : Activity() {
         refresh()
     }
 
-    private fun showBrowserDialog(title: String, populate: (LinearLayout, Dialog) -> Unit): Dialog {
+    private fun showBrowserDialog(title: String, titleSize: Int = 18, populate: (LinearLayout, Dialog) -> Unit): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val card = LinearLayout(this).apply {
@@ -7488,7 +7320,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(52)
-                addView(label(title, 18, TEXT, true).apply {
+                addView(label(title, titleSize, TEXT, true).apply {
                     maxLines = 2
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
                 }, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -7828,6 +7660,10 @@ class MainActivity : Activity() {
     }
 
     private fun isEditingAssistantAnswer(): Boolean {
+        val nativeRequest = nativeRequestFocused
+        if (nativeRequestFocusedField?.let { it.isAttachedToWindow && it.hasFocus() } == true && imeInsetVisible &&
+            nativeRequest != null && nativeRequest.belongsTo(activeThreadId, currentMode) &&
+            codexApprovals.isCurrent(nativeRequest) && !codexApprovals.isSubmitting(nativeRequest.key)) return true
         val harnessField = harnessQuestionFocusedField
         val harnessKey = harnessQuestionFocusedKey
         if (harnessField?.isAttachedToWindow == true && harnessField.hasFocus() && imeInsetVisible &&
@@ -7839,56 +7675,32 @@ class MainActivity : Activity() {
             assistantChoiceStates[assistantChoiceFocusedKey]?.delivery in setOf(ChoiceDelivery.READY, ChoiceDelivery.FAILED)
     }
 
-    private fun questionCard(heading: String = "快速选择") = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(11), dp(12), dp(11))
-        background = rounded(PANEL_INSET, dp(10), BORDER, dp(1))
-        contentDescription = tr("助手提出的选择题")
-        addView(label(heading, 12, TEXT, true), LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
-    }
+    private fun questionCard(heading: String = "快速选择") = questionControls.questionCard(heading)
 
-    private fun questionOption(option: String, description: String?, onClick: () -> Unit): Pair<LinearLayout, ImageView> {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(44)
-            setPadding(dp(9), dp(6), dp(9), dp(6))
-            isFocusable = true
-            isClickable = true
-            setOnClickListener { onClick() }
-        }
-        val check = ImageView(this).apply {
-            val resource = iconResource("check")
-            setPixelAwareImageResource(resource)
-            if (!pixelTheme || resource !in pixelIconResourceIds) imageTintList = ColorStateList.valueOf(ACCENT)
-        }
-        row.addView(check, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(7) })
-        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        copy.addView(label(option, 13, TEXT, translateUi = false).apply {
-            setLineSpacing(dp(2).toFloat(), 1.15f)
-        }, LinearLayout.LayoutParams(MATCH, WRAP))
-        description?.takeIf { it.isNotBlank() }?.let {
-            copy.addView(label(it, 11, MUTED, translateUi = false), LinearLayout.LayoutParams(MATCH, WRAP))
-        }
-        row.addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))
-        return row to check
-    }
 
-    private fun updateQuestionOption(row: LinearLayout, check: ImageView, option: String, selected: Boolean, editable: Boolean) {
-        row.background = rounded(if (selected) blendColors(PANEL_INSET, ACCENT, .15f) else PANEL,
-            dp(7), if (selected) ACCENT else BORDER, dp(1))
-        row.isEnabled = editable
-        row.isSelected = selected
-        check.visibility = if (selected) View.VISIBLE else View.INVISIBLE
-        row.contentDescription = if (selected) "${tr("已选择")} $option" else option
-    }
+    private fun questionOption(option: String, description: String?, onClick: () -> Unit) =
+        questionControls.questionOption(option, description, onClick)
 
-    private fun questionSubmitButton(title: String = "发送并继续") = label(title, 12, TEXT, true).apply {
-        gravity = Gravity.CENTER
-        setPadding(dp(12), dp(7), dp(12), dp(7))
-        minHeight = dp(44)
-        isFocusable = true
-        background = rounded(blendColors(PANEL_INSET, ACCENT, .17f), dp(7), ACCENT, dp(1))
+
+    private fun updateQuestionOption(row: LinearLayout, check: ImageView, option: String, selected: Boolean, editable: Boolean) =
+        questionControls.updateQuestionOption(row, check, option, selected, editable)
+
+
+    private fun questionSubmitButton(title: String = "发送并继续") = questionControls.questionSubmitButton(title)
+
+
+    private fun addNativeQuestionCard(threadId: String, box: LinearLayout) {
+        val viewportWidth = messageScroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val maximumWidth = ((viewportWidth - messageScroll.paddingLeft - messageScroll.paddingRight - dp(4)) * .92f).toInt()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = TAG_MESSAGE_DYNAMIC
+            addView(assistantNameView(ChatEngines.fromThreadId(threadId)), widthWrap())
+            addView(box, LinearLayout.LayoutParams(maximumWidth.coerceAtLeast(dp(120)), WRAP).apply {
+                topMargin = dp(8); gravity = Gravity.CENTER_HORIZONTAL
+            })
+        }
+        messageList.addView(column, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7); bottomMargin = dp(7) })
     }
 
     private fun isAssistantQuestionCurrent(threadId: String, turnId: String, itemId: String): Boolean {
@@ -8062,7 +7874,7 @@ class MainActivity : Activity() {
             .also { state.pendingPayload = it }
         addPendingUserMessage(scope, payload, emptyList())
         submitPayload(threadId, payload, emptyList(), scope, connectionGeneration, endpoint, token, onResult,
-            sendImmediately = asynchronous)
+            sendImmediately = asynchronous && ChatEngines.fromThreadId(threadId) != ChatEngines.ANTIGRAVITY)
         return true
     }
 
@@ -8111,57 +7923,8 @@ class MainActivity : Activity() {
 
     private fun harnessRunDetailsView(turnId: String, metrics: HarnessRunMetrics): LinearLayout {
         val key = listOf(activeConnectionId, activeThreadId.orEmpty(), turnId).joinToString("\u0000")
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(3), 0, dp(3), 0) }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(40)
-            isFocusable = true
-            setPadding(0, dp(3), dp(5), dp(3))
-        }
-        val arrow = ImageView(this).apply { imageTintList = retroIconTint(MUTED) }
-        header.addView(arrow, LinearLayout.LayoutParams(dp(14), dp(14)).apply { rightMargin = dp(4) })
-        header.addView(label("运行详情", 11, MUTED, true), LinearLayout.LayoutParams(WRAP, WRAP))
-        container.addView(header, LinearLayout.LayoutParams(WRAP, WRAP))
-        var details: LinearLayout? = null
-        fun refreshDetails() {
-            val expanded = key in expandedHarnessMetricsIds
-            arrow.setPixelAwareImageResource(iconResource(if (expanded) "chevron_up" else "chevron_right"))
-            header.contentDescription = "${tr("运行详情")}，${tr(if (expanded) "收起" else "展开")}"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) header.stateDescription = tr(if (expanded) "已展开" else "已收起")
-            if (expanded && details == null) {
-                val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, dp(3), dp(5)) }
-                fun line(text: String, color: Int = SUBTLE) {
-                    body.addView(label(text, 11, color, translateUi = false).apply {
-                        setPadding(0, dp(2), 0, dp(2))
-                        setHorizontallyScrolling(false)
-                    }, LinearLayout.LayoutParams(MATCH, WRAP))
-                }
-                line(tr(HarnessRunMetrics.phaseLabels.getValue(metrics.phase)))
-                when (metrics.continuity) {
-                    "reused" -> line(tr("进程已复用"), MUTED)
-                    "restored" -> line(tr("进程已重建"), MUTED)
-                }
-                val numbers = java.text.NumberFormat.getIntegerInstance(if (appLanguage == "en") Locale.US else Locale.SIMPLIFIED_CHINESE)
-                HarnessRunMetrics.usageLabels.forEach { (name, title) ->
-                    metrics.usage[name]?.let { line("${tr(title)}  ${numbers.format(it)}") }
-                }
-                if (metrics.usage.isNotEmpty()) {
-                    if (metrics.usagePartial) line(tr("部分请求未报告用量"), MUTED)
-                    line(tr("主 Agent 本轮已报告的用量；子任务单独统计。思考 Token 已包含在输出中。"), MUTED)
-                }
-                metrics.pressureTokens?.let { pressure ->
-                    val capacity = metrics.contextWindow?.takeIf { it > 0 }?.let {
-                        " / ${numbers.format(it)} (${metrics.contextPercent}%)"
-                    }.orEmpty()
-                    line("${tr("最近请求上下文")}  ${numbers.format(pressure)}$capacity Token")
-                }
-                details = body
-                container.addView(body, LinearLayout.LayoutParams(MATCH, WRAP))
-            }
-            details?.visibility = if (expanded) View.VISIBLE else View.GONE
-        }
-        header.setOnClickListener {
+        return HarnessTurnDetails(nativeChatUi).create(key, metrics, expandedHarnessMetricsIds,
+            if (appLanguage == "en") Locale.US else Locale.SIMPLIFIED_CHINESE) { header, toggle ->
             val scroll = messageScroll
             val previousY = scroll.scrollY
             followMessageBottom = false
@@ -8169,8 +7932,7 @@ class MainActivity : Activity() {
             pendingInitialBottomThreadId = null
             messageRenderScrollGeneration++
             val touchGeneration = ++messageScrollTouchGeneration
-            if (!expandedHarnessMetricsIds.add(key)) expandedHarnessMetricsIds.remove(key)
-            refreshDetails()
+            toggle()
             scroll.post {
                 if (header.isAttachedToWindow && messageScroll === scroll && messageScrollTouchGeneration == touchGeneration) {
                     scroll.scrollTo(scroll.scrollX, previousY)
@@ -8178,9 +7940,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        refreshDetails()
-        return container
     }
+
 
     private fun addOperationLog(turnId: String, operations: List<JSONObject>) {
         val viewportWidth = messageScroll.width.takeIf { it > 0 } ?: root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -8207,236 +7968,26 @@ class MainActivity : Activity() {
         liveActivityLabel = null
     }
 
-    private fun inlineFileChangeView(entry: FileChangeEntry, compact: Boolean = false): LinearLayout {
-        val line = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(if (compact) 3 else 10), dp(if (compact) 4 else 5), dp(if (compact) 3 else 9), dp(if (compact) 4 else 5))
-            setOnClickListener { showDiffPreview(entry) }
-            contentDescription = tr("查看更改 ${entry.path}")
-        }
-        line.addView(ImageView(this).apply {
-            setImageResource(fileDisplayIconResource(entry.path))
-            if (retroTheme) imageTintList = null
-        }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(7) })
-        line.addView(label("${if (compact) "" else "已更改 "}${entry.path.substringAfterLast('/')}", 11, ACCENT, true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        if (entry.additions > 0) line.addView(label("+${entry.additions}", 10, if (retroTheme) ANDROID1_ADDED_COLOR else if (lightTheme) Color.rgb(22, 130, 63) else Color.rgb(91, 201, 123), true))
-        if (entry.deletions > 0) line.addView(label("-${entry.deletions}", 10, if (retroTheme) ANDROID1_DELETED_COLOR else if (lightTheme) Color.rgb(190, 48, 57) else Color.rgb(239, 102, 113), true).apply { setPadding(dp(7), 0, 0, 0) })
-        return line
-    }
+    private fun inlineFileChangeView(entry: FileChangeEntry, compact: Boolean = false) =
+        fileChangesCard.inlineFileChangeView(entry, compact)
+
 
     private fun operationLogView(turnId: String, operations: List<JSONObject>, maximumWidth: Int): LinearLayout {
-        val operationKey = operations.firstOrNull()?.let { operation ->
-            operation.optString("_activityIndex").takeIf { it.isNotBlank() }
-                ?: operation.optString("id").takeIf { it.isNotBlank() }
-        } ?: "empty"
-        val logId = "$turnId:$operationKey"
-        if (logId !in revealedTerminalOutputLogIds && operations.any { isRemoteTerminalOperation(it) && it.optString("terminalOutput").isNotBlank() }) {
-            revealedTerminalOutputLogIds.add(logId)
-            expandedOperationIds.add(logId)
-        }
-        val failed = operations.count { normalizedOperationStatus(it) == "failed" }
-        val runningCount = operations.count { normalizedOperationStatus(it) == "running" }
-        val statusText = when {
-            runningCount > 0 -> "$runningCount 项进行中"
-            failed > 0 -> "$failed 项失败"
-            else -> "${operations.size} 项完成"
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(1), dp(2), dp(2))
-        }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-        }
-        val chevron = ImageView(this).apply {
-            imageTintList = retroIconTint(MUTED)
-        }
-        header.addView(chevron, LinearLayout.LayoutParams(dp(15), dp(15)).apply { rightMargin = dp(6) })
-        header.addView(ImageView(this).apply {
-            setPixelAwareImageResource(iconResource("history"))
-            imageTintList = retroIconTint(ACCENT)
-            contentDescription = "操作记录"
-        }, LinearLayout.LayoutParams(dp(17), dp(17)).apply { rightMargin = dp(6) })
-        header.addView(label("操作记录", 12, SUBTLE, true), LinearLayout.LayoutParams(WRAP, dp(25)))
-        header.addView(label(statusText, 11, if (failed > 0) ERROR else MUTED).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, dp(25), 1f))
-        container.addView(header, LinearLayout.LayoutParams(maximumWidth, WRAP))
-
-        lateinit var refreshDetails: () -> Unit
-        refreshDetails = {
-            val expanded = logId in expandedOperationIds
-            chevron.setPixelAwareImageResource(iconResource(if (expanded) "chevron_up" else "chevron_down"))
-            if (container.childCount > 1) container.removeViews(1, container.childCount - 1)
-            if (expanded) {
-                container.addView(
-                    operationDetailsView(logId, operations, maximumWidth, refreshDetails),
-                    LinearLayout.LayoutParams(maximumWidth, WRAP),
-                )
+        val entries = operations.map { operation ->
+            ActivityTimelineContent.Entry(operation.optString("_activityIndex").takeIf { it.isNotBlank() }
+                ?: operation.optString("id").takeIf { it.isNotBlank() } ?: "empty",
+                normalizedOperationStatus(operation), if (isRemoteTerminalOperation(operation)) operation.optString("terminalOutput") else "") {
+                val paths = operationPaths(operation)
+                val files = if (normalizedType(operation.optString("type")) == "filechange") parseFileChanges(operation.opt("changes")) else emptyList()
+                ActivityTimelineContent.Details(operationLabel(operation), if (files.isNotEmpty()) "" else operationDetail(operation, paths),
+                    paths, paths.firstOrNull()?.let(::isWorkspaceImagePath) == true, files)
             }
         }
-        header.setOnClickListener {
-            if (logId in expandedOperationIds) expandedOperationIds.remove(logId) else expandedOperationIds.add(logId)
-            refreshDetails()
-        }
-        refreshDetails()
-        return container
+        return ActivityTimelineContent(nativeChatUi, expandedOperationIds, revealedTerminalOutputLogIds, operationPageIndexes,
+            OPERATION_LOG_PAGE_SIZE, fileChangesCard, ::codexBrandAccent, { showFilePreview(it, null) }).create(turnId, entries, maximumWidth)
     }
 
-    private fun operationDetailsView(
-        logId: String,
-        operations: List<JSONObject>,
-        maximumWidth: Int,
-        refreshDetails: () -> Unit,
-    ): LinearLayout {
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), 0, 0, dp(3)) }
-        val firstPageCount = 8
-        val pageSize = OPERATION_LOG_PAGE_SIZE
-        val pageCount = if (operations.size <= firstPageCount) 1 else
-            1 + (operations.size - firstPageCount + pageSize - 1) / pageSize
-        val pageIndex = operationPageIndexes.getOrPut(logId) { 0 }.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        operationPageIndexes[logId] = pageIndex
-        val startIndex = if (pageIndex == 0) 0 else firstPageCount + (pageIndex - 1) * pageSize
-        val endIndex = minOf(operations.size, startIndex + if (pageIndex == 0) firstPageCount else pageSize)
-        val visibleOperations = operations.subList(startIndex.coerceAtMost(endIndex), endIndex)
-        visibleOperations.forEach { operation ->
-            val isFileChange = normalizedType(operation.optString("type")) == "filechange"
-            val changedFiles = if (isFileChange) parseFileChanges(operation.opt("changes")) else emptyList()
-            val status = normalizedOperationStatus(operation)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-                setPadding(0, dp(3), 0, dp(3))
-            }
-            val statusTint = when (status) {
-                "failed" -> ERROR
-                "running" -> if (retroTheme) codexBrandAccent() else ACCENT
-                "stopped" -> WARNING
-                else -> when {
-                    retroTheme -> ANDROID1_ADDED_COLOR
-                    lightTheme -> Color.rgb(52, 132, 75)
-                    else -> Color.rgb(119, 174, 132)
-                }
-            }
-            val statusIcon: View = if (retroTheme && status == "running") {
-                ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-                    isIndeterminate = true
-                    indeterminateTintList = ColorStateList.valueOf(statusTint)
-                }
-            } else {
-                ImageView(this).apply {
-                    setPixelAwareImageResource(when (status) {
-                        "failed" -> iconResource("alert")
-                        "running" -> R.drawable.ic_progress
-                        "stopped" -> iconResource("stop")
-                        else -> iconResource("check")
-                    })
-                    imageTintList = retroIconTint(statusTint)
-                }
-            }
-            row.addView(statusIcon, LinearLayout.LayoutParams(dp(14), dp(14)).apply { topMargin = dp(3); rightMargin = dp(7) })
-            val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            copy.addView(label(operationLabel(operation), 12, TEXT, true), widthWrap())
-            val paths = operationPaths(operation)
-            val detail = if (changedFiles.isNotEmpty()) "" else operationDetail(operation, paths)
-            if (detail.isNotBlank()) copy.addView(label(detail, 10, MUTED, translateUi = false).apply {
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                maxWidth = (maximumWidth - dp(42)).coerceAtLeast(dp(110))
-            }, widthWrap())
-            if (isRemoteTerminalOperation(operation)) {
-                val output = operation.optString("terminalOutput").takeLast(8_000)
-                    .replace(Regex("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]"), "")
-                if (output.isNotBlank()) {
-                    val outputScroll = object : ScrollView(this) {
-                        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(dp(210), View.MeasureSpec.AT_MOST))
-                        }
-                    }.apply {
-                        isVerticalScrollBarEnabled = false
-                        overScrollMode = View.OVER_SCROLL_NEVER
-                        isNestedScrollingEnabled = true
-                        background = rounded(PANEL_INSET, dp(6), BORDER, dp(1))
-                        addView(label(output, 11, TEXT, translateUi = false, pixelize = false).apply {
-                            typeface = Typeface.MONOSPACE
-                            setPadding(dp(8), dp(6), dp(8), dp(6))
-                        })
-                        var previousY = 0f
-                        setOnTouchListener { view, event ->
-                            when (event.actionMasked) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    previousY = event.y
-                                    view.parent?.requestDisallowInterceptTouchEvent(
-                                        view.canScrollVertically(-1) || view.canScrollVertically(1),
-                                    )
-                                }
-                                MotionEvent.ACTION_MOVE -> {
-                                    val direction = if (event.y < previousY) 1 else -1
-                                    view.parent?.requestDisallowInterceptTouchEvent(view.canScrollVertically(direction))
-                                    previousY = event.y
-                                }
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                                    view.parent?.requestDisallowInterceptTouchEvent(false)
-                            }
-                            false
-                        }
-                    }
-                    copy.addView(outputScroll, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
-                }
-            }
-            if (paths.isNotEmpty() && changedFiles.isEmpty()) {
-                val path = paths.first()
-                val imagePath = isWorkspaceImagePath(path)
-                copy.addView(label("${if (imagePath) "查看图片" else "打开文件"} · ${path.substringAfterLast('/')}", 10, ACCENT).apply {
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                    contentDescription = if (imagePath) "查看图片 ${path.substringAfterLast('/')}" else "打开文件 ${path.substringAfterLast('/')}"
-                    setOnClickListener { showFilePreview(path, null) }
-                }, widthWrap())
-            }
-            row.addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))
-            list.addView(row, LinearLayout.LayoutParams(maximumWidth - dp(7), WRAP))
-            changedFiles.forEach { entry ->
-                list.addView(inlineFileChangeView(entry, compact = true), LinearLayout.LayoutParams(maximumWidth - dp(28), WRAP).apply {
-                    leftMargin = dp(21)
-                })
-            }
-        }
-        if (pageCount > 1) {
-            val pager = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(20), dp(5), dp(4), dp(4))
-            }
-            if (pageIndex > 0) {
-                pager.addView(label("上一批", 11, ACCENT, true).apply {
-                    setPadding(dp(5), dp(4), dp(8), dp(4))
-                    setOnClickListener {
-                        operationPageIndexes[logId] = pageIndex - 1
-                        refreshDetails()
-                    }
-                }, LinearLayout.LayoutParams(WRAP, WRAP))
-            }
-            pager.addView(label("${startIndex + 1}–$endIndex / ${operations.size}", 10, MUTED).apply {
-                gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(0, WRAP, 1f))
-            if (pageIndex < pageCount - 1) {
-                pager.addView(label("下一批", 11, ACCENT, true).apply {
-                    setPadding(dp(8), dp(4), dp(5), dp(4))
-                    setOnClickListener {
-                        operationPageIndexes[logId] = pageIndex + 1
-                        refreshDetails()
-                    }
-                }, LinearLayout.LayoutParams(WRAP, WRAP))
-            }
-            list.addView(pager, LinearLayout.LayoutParams(maximumWidth - dp(7), WRAP))
-        }
-        return list
-    }
+
 
     private fun normalizedOperationStatus(operation: JSONObject): String {
         val status = operation.optString("status").replace("-", "").replace("_", "").lowercase(Locale.ROOT)
@@ -8953,82 +8504,13 @@ class MainActivity : Activity() {
             .coerceAtLeast(MESSAGE_IMAGE_THUMBNAIL_MAX_DIMENSION)
             .coerceAtMost(MAX_FULL_IMAGE_PREVIEW_DIMENSION)
 
-    private data class FileChangeEntry(
-        val path: String,
-        val additions: Int = 0,
-        val deletions: Int = 0,
-        val kind: String = "",
-        val diff: String = "",
-    )
-
     private fun fileChangesForTurn(turnId: String, turn: JSONObject?, thread: JSONObject?): List<FileChangeEntry> {
-        val merged = linkedMapOf<String, FileChangeEntry>()
-        val items = turn?.optJSONArray("items") ?: JSONArray()
-        for (itemIndex in 0 until items.length()) {
-            val item = items.optJSONObject(itemIndex) ?: continue
-            if (normalizedType(item.optString("type")) != "filechange") continue
-            parseFileChanges(item.opt("changes")).forEach { incoming ->
-                val previous = merged[incoming.path]
-                merged[incoming.path] = if (previous == null) incoming else previous.copy(
-                    additions = previous.additions + incoming.additions,
-                    deletions = previous.deletions + incoming.deletions,
-                    kind = incoming.kind.ifBlank { previous.kind },
-                    diff = listOf(previous.diff, incoming.diff).filter(String::isNotBlank).distinct().joinToString("\n\n"),
-                )
-            }
-        }
-        val workspaceValue = thread?.optJSONObject("devwispWorkspaceChanges")?.opt(turnId)
-        val workspaceChanges = when (workspaceValue) {
-            is JSONObject -> workspaceValue.opt("changes") ?: workspaceValue
-            else -> workspaceValue
-        }
-        parseFileChanges(workspaceChanges).forEach { incoming ->
-            val previous = merged[incoming.path]
-            merged[incoming.path] = if (previous == null) incoming else previous.copy(
-                additions = if (previous.additions > 0 || previous.deletions > 0) previous.additions else incoming.additions,
-                deletions = if (previous.additions > 0 || previous.deletions > 0) previous.deletions else incoming.deletions,
-                kind = previous.kind.ifBlank { incoming.kind },
-                diff = listOf(previous.diff, incoming.diff).filter(String::isNotBlank).distinct().joinToString("\n\n"),
-            )
-        }
-        return merged.values.toList()
+        val threadId = (thread?.opt("id") as? String)?.takeIf { it.isNotBlank() } ?: activeThreadId
+        return if (threadId == null) FileChanges.merge(FileChanges.history(turnId, turn, thread))
+            else threadFileChanges.entries(threadId, turnId, turn, thread)
     }
 
-    private fun parseFileChanges(value: Any?): List<FileChangeEntry> {
-        val raw = mutableListOf<Any?>()
-        when (value) {
-            is JSONArray -> for (index in 0 until value.length()) raw += value.opt(index)
-            is JSONObject -> {
-                val looksLikeEntry = value.has("path") || value.has("filePath") || value.has("filename")
-                if (looksLikeEntry) raw += value
-                else {
-                    val keys = value.keys()
-                    while (keys.hasNext()) {
-                        val path = keys.next()
-                        val detail = value.opt(path)
-                        raw += if (detail is JSONObject) shallowCopyObject(detail).putIfAbsentCompat("path", path) else JSONObject().put("path", path)
-                    }
-                }
-            }
-            is String -> raw += value
-        }
-        return raw.mapNotNull { entry ->
-            if (entry is String) return@mapNotNull entry.takeIf { it.isNotBlank() }?.let(::FileChangeEntry)
-            val item = entry as? JSONObject ?: return@mapNotNull null
-            val path = listOf("path", "filePath", "filename", "move_path", "movePath")
-                .map { key -> item.optString(key) }.firstOrNull { it.isNotBlank() } ?: return@mapNotNull null
-            val diff = listOf("diff", "patch", "unified_diff", "unifiedDiff").map { key -> item.optString(key) }.firstOrNull { it.isNotBlank() }.orEmpty()
-            val additions = if (item.has("additions")) item.optInt("additions") else diff.lineSequence().count { it.startsWith("+") && !it.startsWith("+++") }
-            val deletions = if (item.has("deletions")) item.optInt("deletions") else diff.lineSequence().count { it.startsWith("-") && !it.startsWith("---") }
-            FileChangeEntry(
-                path,
-                additions.coerceAtLeast(0),
-                deletions.coerceAtLeast(0),
-                item.optString("kind").ifBlank { item.optString("type") },
-                diff,
-            )
-        }
-    }
+    private fun parseFileChanges(value: Any?): List<FileChangeEntry> = FileChanges.parse(value)
 
     private fun currentRunningTurnId(): String? {
         if (!running) return null
@@ -9044,48 +8526,89 @@ class MainActivity : Activity() {
         return historyRunningId ?: liveId
     }
 
+    private fun touchesComposerFileChanges(view: View, event: MotionEvent): Boolean {
+        if (!view.isShown) return false
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return event.rawX >= location[0] && event.rawX < location[0] + view.width &&
+            event.rawY >= location[1] && event.rawY < location[1] + view.height
+    }
+
+    private fun dismissComposerFileChanges() {
+        expandedComposerFileChangesTurnId = null
+        if (::composerFileChangesPopover.isInitialized) composerFileChangesPopover.visibility = View.GONE
+        composerFileChangesChevron?.setPixelAwareImageResource(iconResource("chevron_down"))
+    }
+
     private fun positionComposerFileChanges() {
-        if (!::composerFileChanges.isInitialized || composerFileChanges.visibility != View.VISIBLE ||
-            !::composerDock.isInitialized || root.height == 0) return
+        if (!::composerFileChanges.isInitialized || !::composerSurface.isInitialized ||
+            composerSurface.width == 0 || root.height == 0) return
+        val safeWidth = (composerSurface.width - systemInsetLeft - systemInsetRight).coerceAtLeast(0)
+        val width = (safeWidth * .8f).roundToInt()
+        val left = systemInsetLeft + (safeWidth - width) / 2
+        val right = composerSurface.width - left - width
+        val summaryParams = composerFileChanges.layoutParams as LinearLayout.LayoutParams
+        if (summaryParams.width != width || summaryParams.leftMargin != left || summaryParams.rightMargin != right ||
+            summaryParams.gravity != Gravity.LEFT) {
+            summaryParams.width = width
+            summaryParams.leftMargin = left
+            summaryParams.rightMargin = right
+            summaryParams.gravity = Gravity.LEFT
+            composerFileChanges.layoutParams = summaryParams
+        }
+        if (!::composerFileChangesPopover.isInitialized || expandedComposerFileChangesTurnId == null ||
+            composerFileChanges.visibility != View.VISIBLE) return
         val rootLocation = IntArray(2)
-        val dockLocation = IntArray(2)
+        val summaryLocation = IntArray(2)
+        val inputLocation = IntArray(2)
         root.getLocationInWindow(rootLocation)
-        composerDock.getLocationInWindow(dockLocation)
-        val bottom = dockLocation[1] - rootLocation[1] - dp(3)
+        composerFileChanges.getLocationInWindow(summaryLocation)
+        composerSurface.getLocationInWindow(inputLocation)
+        val bottom = summaryLocation[1] - rootLocation[1] - dp(6)
         val headerLocation = IntArray(2)
         headerView.getLocationInWindow(headerLocation)
         val top = (headerLocation[1] - rootLocation[1] + headerView.height + dp(8)).coerceAtLeast(systemInsetTop + dp(8))
         val available = (bottom - top).coerceAtLeast(0)
-        val width = (root.width - dp(24)).coerceAtLeast(0)
-        composerFileChanges.getChildAt(0)?.let { heading ->
-            heading.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        if (available == 0 || width == 0) {
+            composerFileChangesPopover.visibility = View.INVISIBLE
+            return
+        }
+        composerFileChangesPopover.visibility = View.VISIBLE
+        val contentWidth = (width - composerFileChangesPopover.paddingLeft - composerFileChangesPopover.paddingRight).coerceAtLeast(0)
+        val panelPadding = composerFileChangesPopover.paddingTop + composerFileChangesPopover.paddingBottom
+        composerFileChangesPopover.getChildAt(0)?.let { heading ->
+            heading.measure(View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST))
-            composerFileChangesDetails?.takeIf { it.visibility == View.VISIBLE }?.let { details ->
-                val limit = min(dp(110), (available - heading.measuredHeight).coerceAtLeast(0))
-                details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            composerFileChangesDetails?.let { details ->
+                val limit = min(dp(110), (available - heading.measuredHeight - panelPadding).coerceAtLeast(0))
+                details.measure(View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST))
                 if (details.layoutParams.height != details.measuredHeight) {
                     details.layoutParams = details.layoutParams.apply { height = details.measuredHeight }
                 }
             }
         }
-        composerFileChanges.measure(
+        composerFileChangesPopover.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST),
         )
-        val height = composerFileChanges.measuredHeight
-        val params = composerFileChanges.layoutParams as FrameLayout.LayoutParams
-        if (params.height != height) {
+        val height = composerFileChangesPopover.measuredHeight
+        val params = composerFileChangesPopover.layoutParams as FrameLayout.LayoutParams
+        if (params.height != height || params.width != width) {
             params.height = height
-            composerFileChanges.layoutParams = params
+            params.width = width
+            composerFileChangesPopover.layoutParams = params
         }
-        composerFileChanges.translationY = (bottom - height).coerceAtLeast(top).toFloat()
+        composerFileChangesPopover.translationX = (inputLocation[0] - rootLocation[0] + left).toFloat()
+        composerFileChangesPopover.translationY = (bottom - height).coerceAtLeast(top).toFloat()
     }
 
     private fun updateComposerFileChanges() {
         if (!::composerFileChanges.isInitialized) return
         composerFileChangesDetails = null
+        composerFileChangesChevron = null
         composerFileChanges.removeAllViews()
+        composerFileChangesPopover.removeAllViews()
         val turns = activeThread?.optJSONArray("turns") ?: JSONArray()
         val turn = turns.optJSONObject(turns.length() - 1)
         val turnId = currentRunningTurnId().orEmpty()
@@ -9093,293 +8616,233 @@ class MainActivity : Activity() {
         val entries = if (turnId.isNotBlank()) fileChangesForTurn(turnId, activeTurn, activeThread) else emptyList()
         composerFileChanges.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
         if (entries.isEmpty()) {
-            expandedComposerFileChangesTurnId = null
+            dismissComposerFileChanges()
             return
         }
-        val additions = entries.sumOf { it.additions }
-        val deletions = entries.sumOf { it.deletions }
-        val heading = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), dp(5), dp(3), dp(5))
-        }
-        if (retroTheme) heading.addView(ImageView(this).apply {
-            setPixelAwareImageResource(iconResource("file"))
-            imageTintList = null
-            contentDescription = tr("正在编辑的文件")
-        }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) })
-        heading.addView(label("正在编辑 ${entries.size} 个文件", 11, SUBTLE, true), LinearLayout.LayoutParams(0, WRAP, 1f))
-        if (additions > 0) heading.addView(label("+$additions", 10, if (retroTheme) ANDROID1_ADDED_COLOR else if (lightTheme) Color.rgb(22, 130, 63) else Color.rgb(91, 201, 123), true))
-        if (deletions > 0) heading.addView(label("-$deletions", 10, if (retroTheme) ANDROID1_DELETED_COLOR else if (lightTheme) Color.rgb(190, 48, 57) else Color.rgb(239, 102, 113), true).apply { setPadding(dp(7), 0, 0, 0) })
-        val chevron = ImageView(this).apply {
-            imageTintList = retroIconTint(MUTED)
-            setPixelAwareImageResource(iconResource(if (expandedComposerFileChangesTurnId == turnId) "chevron_up" else "chevron_down"))
-        }
-        heading.addView(chevron, LinearLayout.LayoutParams(dp(15), dp(15)).apply { leftMargin = dp(7) })
-        composerFileChanges.addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
-        val details = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        entries.forEach { entry -> details.addView(inlineFileChangeView(entry, compact = true), LinearLayout.LayoutParams(MATCH, WRAP)) }
-        val detailsScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = entries.size > 3
-            overScrollMode = View.OVER_SCROLL_NEVER
-            visibility = if (expandedComposerFileChangesTurnId == turnId) View.VISIBLE else View.GONE
-            addView(details, FrameLayout.LayoutParams(MATCH, WRAP))
-        }
-        composerFileChanges.addView(detailsScroll, LinearLayout.LayoutParams(MATCH, if (entries.size > 3) dp(110) else WRAP))
-        composerFileChangesDetails = detailsScroll
-        heading.setOnClickListener {
-            expandedComposerFileChangesTurnId = if (expandedComposerFileChangesTurnId == turnId) null else turnId
-            detailsScroll.visibility = if (expandedComposerFileChangesTurnId == turnId) View.VISIBLE else View.GONE
-            chevron.setPixelAwareImageResource(iconResource(if (detailsScroll.visibility == View.VISIBLE) "chevron_up" else "chevron_down"))
-            positionComposerFileChanges()
-        }
+        if (expandedComposerFileChangesTurnId != turnId) expandedComposerFileChangesTurnId = null
+        composerFileChangesPopover.visibility = if (expandedComposerFileChangesTurnId == turnId) View.VISIBLE else View.GONE
+        val binding = ComposerFileList(nativeChatUi, fileChangesCard).bind(
+            entries, composerFileChanges, composerFileChangesPopover, expandedComposerFileChangesTurnId == turnId,
+            onDismiss = ::dismissComposerFileChanges,
+            onOpenFile = { entry -> dismissComposerFileChanges(); showDiffPreview(entry) },
+            onToggle = { chevron ->
+                expandedComposerFileChangesTurnId = if (expandedComposerFileChangesTurnId == turnId) null else turnId
+                val expanded = expandedComposerFileChangesTurnId == turnId
+                composerFileChangesPopover.visibility = if (expanded) View.VISIBLE else View.GONE
+                chevron.setPixelAwareImageResource(iconResource(if (expanded) "chevron_up" else "chevron_down"))
+                if (expanded) dismissComposerPreferences()
+                positionComposerFileChanges()
+            },
+        )
+        composerFileChangesChevron = binding.chevron
+        composerFileChangesDetails = binding.details
         positionComposerFileChanges()
     }
 
     private fun addFileChangeSummary(turnId: String, entries: List<FileChangeEntry>) {
-        if (entries.isEmpty()) return
-        val summaryId = "files:$turnId"
-        val additions = entries.sumOf { it.additions }
-        val deletions = entries.sumOf { it.deletions }
-        val cardBorder = if (lightTheme) Color.rgb(227, 227, 230) else Color.rgb(70, 70, 74)
-        val divider = if (lightTheme) Color.rgb(237, 237, 238) else Color.rgb(69, 69, 73)
-        val controlSurface = if (lightTheme) Color.rgb(250, 250, 251) else Color.rgb(56, 56, 59)
-        val controlBorder = if (lightTheme) Color.rgb(226, 226, 229) else Color.rgb(75, 75, 80)
-        val copyColor = if (lightTheme) Color.rgb(88, 88, 94) else Color.rgb(199, 199, 203)
-        val addedColor = if (retroTheme) ANDROID1_ADDED_COLOR else if (lightTheme) Color.rgb(51, 139, 67) else Color.rgb(121, 201, 141)
-        val deletedColor = if (retroTheme) ANDROID1_DELETED_COLOR else if (lightTheme) Color.rgb(211, 79, 73) else Color.rgb(239, 119, 111)
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(1), dp(1), dp(1), dp(1))
-            background = rounded(PANEL, dp(11), cardBorder, dp(1))
-            clipToOutline = true
-            tag = "$TAG_MESSAGE_TURN_PREFIX$turnId"
-            if (retroTheme) elevation = dp(2).toFloat()
+        fileChangesCard.create(turnId, entries)?.let { card ->
+            card.tag = "$TAG_MESSAGE_TURN_PREFIX$turnId"
+            messageList.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3); bottomMargin = dp(4) })
         }
-        val heading = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(61)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        val iconFrame = FrameLayout(this).apply {
-            background = rounded(if (retroTheme) LOLLIPOP_PRIMARY_LIGHT else if (lightTheme) Color.rgb(247, 247, 248) else Color.rgb(39, 39, 41), dp(10), cardBorder, dp(1))
-        }
-        iconFrame.addView(ImageView(this).apply {
-            setPixelAwareImageResource(iconResource("file"))
-            imageTintList = retroIconTint(if (lightTheme) Color.rgb(105, 105, 111) else Color.rgb(189, 189, 193))
-        }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-        heading.addView(iconFrame, LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(10) })
-        val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        summary.addView(label("本次已编辑 ${entries.size} 个文件", 13, TEXT, true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }, widthWrap())
-        if (additions > 0 || deletions > 0) {
-            val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            if (additions > 0) stats.addView(label("+$additions", 11, addedColor))
-            if (deletions > 0) stats.addView(label("-$deletions", 11, deletedColor).apply { setPadding(dp(7), 0, 0, 0) })
-            summary.addView(stats, widthWrap())
-        }
-        heading.addView(summary, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val detailsScroll = object : ScrollView(this) {
-            var limitHeight = false
-
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val viewportHeight = messageScroll.measuredHeight - messageScroll.paddingTop - messageScroll.paddingBottom
-                val footerHeight = if (entries.size > 1) 37 else 0
-                val cardChromeHeight = dp(61 + footerHeight + 9)
-                val maxHeight = (viewportHeight - cardChromeHeight).coerceAtLeast(0)
-                val measuredHeight = if (limitHeight) View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST) else heightMeasureSpec
-                super.onMeasure(widthMeasureSpec, measuredHeight)
-            }
-        }.apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isNestedScrollingEnabled = true
-            addView(details, FrameLayout.LayoutParams(MATCH, WRAP))
-            var previousY = 0f
-            setOnTouchListener { view, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        previousY = event.y
-                        view.parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val direction = if (event.y < previousY) 1 else -1
-                        view.parent?.requestDisallowInterceptTouchEvent(view.canScrollVertically(direction))
-                        previousY = event.y
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.parent?.requestDisallowInterceptTouchEvent(false)
-                }
-                false
-            }
-        }
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val review = label("审核", 11, copyColor).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(10), 0, dp(10), 0)
-            background = rounded(controlSurface, dp(8), controlBorder, dp(1))
-        }
-        heading.addView(review, LinearLayout.LayoutParams(WRAP, dp(32)).apply { leftMargin = dp(8) })
-        card.addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
-        card.addView(detailsScroll, LinearLayout.LayoutParams(MATCH, WRAP))
-        card.addView(footer, LinearLayout.LayoutParams(MATCH, WRAP))
-        var reviewing = false
-        lateinit var refreshRows: () -> Unit
-        fun keepExpandedCardVisible() {
-            messageScroll.post {
-                if (!card.isAttachedToWindow || !messageScroll.isAttachedToWindow) return@post
-                val cardLocation = IntArray(2)
-                val scrollLocation = IntArray(2)
-                card.getLocationOnScreen(cardLocation)
-                messageScroll.getLocationOnScreen(scrollLocation)
-                val visibleTop = scrollLocation[1] + messageScroll.paddingTop
-                val visibleBottom = scrollLocation[1] + messageScroll.height - messageScroll.paddingBottom
-                val cardTop = cardLocation[1]
-                val cardBottom = cardTop + card.height
-                val scrollDelta = when {
-                    cardTop < visibleTop -> cardTop - visibleTop
-                    cardBottom > visibleBottom -> cardBottom - visibleBottom
-                    else -> 0
-                }
-                if (scrollDelta != 0) messageScroll.smoothScrollBy(0, scrollDelta)
-            }
-        }
-        refreshRows = {
-            details.removeAllViews()
-            footer.removeAllViews()
-            val expanded = summaryId in expandedFileChangeIds
-            detailsScroll.limitHeight = expanded || reviewing
-            detailsScroll.requestLayout()
-            val visible = if (expanded || reviewing) entries else entries.take(1)
-            visible.forEach { entry ->
-                details.addView(View(this).apply { setBackgroundColor(divider) }, LinearLayout.LayoutParams(MATCH, dp(1)))
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = dp(44)
-                    setPadding(dp(12), dp(4), dp(12), dp(4))
-                    setBackgroundColor(if (lightTheme) Color.WHITE else Color.rgb(57, 57, 60))
-                }
-                row.addView(label(entry.path, 11, copyColor, translateUi = false).apply {
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                    setOnClickListener { showDiffPreview(entry) }
-                }, LinearLayout.LayoutParams(0, WRAP, 1f))
-                if (entry.additions > 0) row.addView(label("+${entry.additions}", 10, addedColor).apply { setPadding(dp(5), 0, 0, 0) })
-                if (entry.deletions > 0) row.addView(label("-${entry.deletions}", 10, deletedColor).apply { setPadding(dp(5), 0, 0, 0) })
-                val insert = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(7), 0, dp(7), 0)
-                    background = rounded(controlSurface, dp(7), controlBorder, dp(1))
-                    setOnClickListener { insertWorkspacePathIntoComposer(entry.path) }
-                    contentDescription = tr("插入 ${entry.path} 到对话")
-                }
-                insert.addView(ImageView(this).apply {
-                    setPixelAwareImageResource(if (retroTheme) iconResource("add") else R.drawable.ic_insert_conversation)
-                    imageTintList = retroIconTint(copyColor)
-                }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(3) })
-                insert.addView(label("插入对话", 10, copyColor), LinearLayout.LayoutParams(WRAP, WRAP))
-                row.addView(insert, LinearLayout.LayoutParams(WRAP, dp(28)).apply { leftMargin = dp(8) })
-                details.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
-                if (reviewing) details.addView(label("", 10, MUTED, translateUi = false, pixelize = false).apply {
-                    text = highlightedReviewDiff(entry.diff.ifBlank { tr("文件已更新，点击文件名查看文件") })
-                    typeface = Typeface.MONOSPACE
-                    maxLines = 10
-                    setPadding(dp(12), dp(7), dp(12), dp(7))
-                    setBackgroundColor(if (lightTheme) Color.rgb(250, 250, 250) else Color.rgb(37, 37, 39))
-                    setOnClickListener { showDiffPreview(entry) }
-                }, LinearLayout.LayoutParams(MATCH, WRAP))
-            }
-            if (entries.size > 1) {
-                footer.addView(View(this).apply { setBackgroundColor(divider) }, LinearLayout.LayoutParams(MATCH, dp(1)))
-                val more = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = dp(36)
-                    setPadding(dp(12), 0, dp(12), 0)
-                    setOnClickListener {
-                        val expanding = !expanded && !reviewing
-                        if (expanding) expandedFileChangeIds.add(summaryId) else expandedFileChangeIds.remove(summaryId)
-                        reviewing = false
-                        review.text = tr("审核")
-                        refreshRows()
-                        detailsScroll.scrollTo(0, 0)
-                        if (expanding) keepExpandedCardVisible()
-                    }
-                }
-                more.addView(label(if (expanded || reviewing) "收起文件" else "查看另外 ${entries.size - 1} 个文件", 11, copyColor), LinearLayout.LayoutParams(WRAP, WRAP))
-                more.addView(ImageView(this).apply {
-                    setPixelAwareImageResource(iconResource(if (expanded || reviewing) "chevron_up" else "chevron_down"))
-                    imageTintList = retroIconTint(copyColor)
-                }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { leftMargin = dp(5) })
-                footer.addView(more, LinearLayout.LayoutParams(MATCH, WRAP))
-            }
-        }
-        review.setOnClickListener {
-            reviewing = !reviewing
-            review.text = tr(if (reviewing) "收起审核" else "审核")
-            refreshRows()
-            detailsScroll.scrollTo(0, 0)
-            if (reviewing) keepExpandedCardVisible()
-        }
-        refreshRows()
-        messageList.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3); bottomMargin = dp(4) })
     }
 
-    private fun highlightedReviewDiff(diff: String): SpannableStringBuilder {
-        val result = SpannableStringBuilder()
-        diff.lineSequence().forEachIndexed { index, line ->
-            if (index > 0) result.append('\n')
-            val start = result.length
-            result.append(line)
-            val kind = when {
-                line.startsWith("+") && !line.startsWith("+++") -> "added"
-                line.startsWith("-") && !line.startsWith("---") -> "deleted"
-                line.startsWith("@@") -> "hunk"
-                else -> "context"
-            }
-            val colors = when (kind) {
-                "added" -> Pair(if (retroTheme) ANDROID1_ADDED_COLOR else if (lightTheme) Color.rgb(12, 119, 53) else Color.rgb(92, 218, 128), if (lightTheme) Color.rgb(223, 246, 228) else Color.rgb(24, 58, 36))
-                "deleted" -> Pair(if (retroTheme) ANDROID1_DELETED_COLOR else if (lightTheme) Color.rgb(184, 35, 47) else Color.rgb(255, 104, 116), if (lightTheme) Color.rgb(252, 226, 229) else Color.rgb(67, 31, 38))
-                "hunk" -> Pair(ACCENT, if (lightTheme) Color.rgb(231, 236, 250) else Color.rgb(36, 43, 63))
-                else -> null
-            }
-            if (colors != null && result.length > start) {
-                result.setSpan(ForegroundColorSpan(colors.first), start, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                result.setSpan(BackgroundColorSpan(colors.second), start, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+
+
+    private fun approvalCard() = requestCard.create(TAG_MESSAGE_DYNAMIC)
+
+
+    private fun renderBackgroundCodexRequests() {
+        val background = codexApprovals.pending().filter { !it.belongsTo(activeThreadId, currentMode) }
+        if (background.isEmpty()) return
+        val notice = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = TAG_MESSAGE_DYNAMIC }
+        background.mapNotNull { it.threadId }.distinct().forEach { threadId ->
+            val thread = findThread(threadId) ?: JSONObject().put("id", threadId).put("engine", "codex")
+            notice.addView(smallButton("${tr("打开待处理请求的对话")} · ${threadTitle(thread)}") {
+                if (queueEditPending || queueEditItem != null) { showStatus("请先保存或取消排队消息编辑"); return@smallButton }
+                selectThread(thread)
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(4) })
+        }
+        if (background.any { it.threadId == null }) notice.addView(
+            label("有无法定位对话的 Codex 请求，请在电脑网页处理", 12, WARNING), widthWrap())
+        messageList.addView(notice, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7); bottomMargin = dp(7) })
+    }
+
+    /** Native questions and MCP forms share the existing question controls and acknowledged inbox. */
+    private fun renderCodexRequestForm(request: CodexApprovalRequest) {
+        val connection = connectionGeneration
+        val draft = codexApprovals.draft(request) ?: return
+        val toolQuestion = request.method == CodexRequestForms.TOOL_QUESTIONS
+        val box = questionCard(if (toolQuestion) "Codex 需要你的回答" else "MCP 工具需要你的批准")
+        val submitting = codexApprovals.isSubmitting(request.key)
+        fun editable() = connection == connectionGeneration && request.belongsTo(activeThreadId, currentMode) &&
+            codexApprovals.isCurrent(request) && !codexApprovals.isSubmitting(request.key)
+        fun actionable() = editable() && socketConnected && codexApprovalSocketReady
+        val submit = questionSubmitButton(if (submitting) "正在提交决定…" else if (toolQuestion) "发送并继续" else "允许一次")
+        fun updateSubmit() {
+            submit.isEnabled = actionable() && CodexRequestForms.response(request, draft) != null
+            submit.alpha = if (submit.isEnabled) 1f else .5f
+        }
+        fun fieldInput(title: String, value: String, secret: Boolean, numeric: Boolean = false, onChange: (String) -> Unit): EditText {
+            return editField(title, value, if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+                minHeight = dp(44)
+                maxLines = if (secret || numeric) 1 else 4
+                filters = arrayOf(android.text.InputFilter.LengthFilter(30_000))
+                isEnabled = !submitting
+                if (secret) {
+                    isSaveEnabled = false
+                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                }
+                setOnFocusChangeListener { _, focused ->
+                    if (focused) { nativeRequestFocusedField = this; nativeRequestFocused = request }
+                    else handler.post { if (!isEditingAssistantAnswer()) flushDeferredMessageRender() }
+                }
+                addTextChangedListener(SimpleTextWatcher { text -> if (editable()) { onChange(text); updateSubmit() } })
             }
         }
-        return result
+        if (toolQuestion) {
+            val questions = CodexRequestForms.questions(request.params)
+            if (questions == null) box.addView(label("工具问题格式无法显示，可以取消这次请求。", 12, WARNING), widthWrap())
+            questions?.forEachIndexed { index, q ->
+                val answer = draft.optJSONObject(q.id) ?: JSONObject().also { draft.put(q.id, it) }
+                box.addView(label(q.header.ifBlank { q.question }, 13, TEXT, true, translateUi = false),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = if (index == 0) 0 else dp(12); bottomMargin = dp(6) })
+                if (q.header.isNotBlank()) box.addView(label(q.question, 12, SUBTLE, translateUi = false),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+                val rows = mutableListOf<Triple<String, LinearLayout, ImageView>>()
+                fun selectionChanged() {
+                    rows.forEach { (value, row, check) -> updateQuestionOption(row, check, if (value == CodexRequestForms.OTHER) tr("其他") else value,
+                        answer.optString("selected") == value, !submitting) }
+                    updateSubmit()
+                }
+                q.options.forEach { option ->
+                    val (row, check) = questionOption(option.label, option.description) {
+                        if (editable()) { answer.put("selected", option.label); selectionChanged() }
+                    }
+                    rows += Triple(option.label, row, check)
+                    box.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+                }
+                if (q.other || q.options.isEmpty()) {
+                    if (q.options.isNotEmpty()) {
+                        val (row, check) = questionOption(tr("其他"), null) {
+                            if (editable()) { answer.put("selected", CodexRequestForms.OTHER); selectionChanged() }
+                        }
+                        rows += Triple(CodexRequestForms.OTHER, row, check)
+                        box.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+                    }
+                    box.addView(fieldInput("填写你的回答…", answer.optString("custom"), q.secret) { text ->
+                        answer.put("custom", text).put("selected", CodexRequestForms.OTHER)
+                        selectionChanged()
+                    }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+                }
+                selectionChanged()
+            }
+        } else {
+            val params = request.params
+            (params.opt("serverName") as? String)?.let { box.addView(label(it, 11, MUTED, translateUi = false), widthWrap()) }
+            box.addView(label((params.opt("message") as? String) ?: (params.opt("description") as? String)
+                ?: tr("MCP 服务器请求你确认当前操作。"), 12, TEXT, translateUi = false).apply { setTextIsSelectable(true) },
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            val form = CodexRequestForms.mcpForm(params)
+            if (form == null) box.addView(label("App 暂不支持这种 MCP 验证请求，可拒绝或取消后在电脑端处理。", 12, WARNING), widthWrap())
+            if (form != null) {
+                CodexRequestForms.applyDefaults(form, draft)
+                for (field in form.fields) {
+                    box.addView(label(field.title + if (field.required) " *" else "", 12, TEXT, true, translateUi = false),
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10); bottomMargin = dp(5) })
+                    val choices = if (field.choices.isNotEmpty()) field.choices else if (field.type == "boolean") listOf(true, false) else emptyList()
+                    if (choices.isNotEmpty()) {
+                        val rows = mutableListOf<Triple<Any, LinearLayout, ImageView>>()
+                        val titles = mutableMapOf<Any, String>()
+                        fun selectionChanged() {
+                            rows.forEach { (value, row, check) -> updateQuestionOption(row, check, titles[value].orEmpty(),
+                                draft.has(field.name) && draft.opt(field.name) == value, !submitting) }
+                            updateSubmit()
+                        }
+                        choices.forEachIndexed { i, value ->
+                            val title = field.schema.optJSONArray("enumNames")?.optString(i)?.takeIf { it.isNotBlank() }
+                                ?: if (value is Boolean) tr(if (value) "是" else "否") else value.toString()
+                            titles[value] = title
+                            val (row, check) = questionOption(title, null) {
+                                if (editable()) {
+                                    if (draft.opt(field.name) == value && !field.required) draft.remove(field.name)
+                                    else draft.put(field.name, value)
+                                    selectionChanged()
+                                }
+                            }
+                            rows += Triple(value, row, check)
+                            box.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+                        }
+                        selectionChanged()
+                    } else box.addView(fieldInput(field.title, draft.opt(field.name)?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty(),
+                        field.schema.optString("format") == "password", field.type in setOf("integer", "number")) { value ->
+                        if (value.isEmpty() && !field.required) draft.remove(field.name) else draft.put(field.name, value)
+                    }, LinearLayout.LayoutParams(MATCH, WRAP))
+                    if (field.description.isNotBlank()) box.addView(label(field.description, 11, MUTED, translateUi = false),
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3) })
+                }
+            }
+        }
+        submit.setOnClickListener {
+            if (actionable()) CodexRequestForms.response(request, draft)?.let { respondCodexRequest(request, it, connection) }
+        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        fun action(title: String, response: JSONObject) = questionSubmitButton(title).apply {
+            isEnabled = actionable()
+            alpha = if (isEnabled) 1f else .5f
+            setOnClickListener { if (actionable()) respondCodexRequest(request, response, connection) }
+        }
+        if (!toolQuestion) actions.addView(action("拒绝", JSONObject().put("action", "decline")),
+            LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        actions.addView(action("取消", if (toolQuestion) JSONObject().put("answers", JSONObject()) else JSONObject().put("action", "cancel")),
+            LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        actions.addView(submit, LinearLayout.LayoutParams(0, WRAP, 1f))
+        box.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        if (!toolQuestion && request.approvalScope != null && CodexRequestForms.mcpForm(request.params)?.fields?.isEmpty() == true) {
+            listOf("此工具始终允许" to "tool", "该 MCP 服务器始终允许" to "server").forEach { (title, scope) ->
+                box.addView(questionSubmitButton(title).apply {
+                    isEnabled = actionable()
+                    alpha = if (isEnabled) 1f else .5f
+                    setOnClickListener { if (actionable()) CodexRequestForms.response(request, draft)?.let {
+                        respondCodexRequest(request, it, connection, scope)
+                    } }
+                }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+            }
+        }
+        if (submitting || codexApprovals.hasFailed(request.key)) box.addView(
+            label(if (submitting) "正在提交决定…" else "权限决定未获确认，请重试或等待同步", 11, WARNING),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7) })
+        else box.addView(label("填写所有必填项并选择有效答案后提交", 11, MUTED),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7) })
+        updateSubmit()
+        request.threadId?.let { addNativeQuestionCard(it, box) }
     }
 
-    private fun approvalCard(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(10), dp(12), dp(9))
-        background = rounded(
-            if (retroTheme) PANEL_INSET else if (lightTheme) Color.rgb(250, 245, 232) else Color.rgb(43, 37, 27),
-            dp(12),
-            if (retroTheme) BORDER else if (lightTheme) Color.rgb(224, 205, 163) else Color.rgb(98, 77, 44),
-            dp(1),
-        )
-        tag = TAG_MESSAGE_DYNAMIC
-    }
-
-    private fun renderApproval(approval: JSONObject) {
+    private fun renderApproval(approval: CodexApprovalRequest) {
+        val connection = connectionGeneration
+        val submitting = codexApprovals.isSubmitting(approval.key)
+        val actionable = !submitting && socketConnected && codexApprovalSocketReady
         val box = approvalCard()
         box.addView(label("需要批准", 13, WARNING, true), widthWrap())
-        val params = approval.optJSONObject("params") ?: JSONObject()
+        val params = approval.params
         box.addView(label(params.optString("reason").ifBlank { params.optString("command") }.ifBlank { tr("Codex 请求执行一项需要批准的操作。") }, 12, TEXT, translateUi = false).apply {
             setPadding(0, dp(5), 0, dp(7)); setTextIsSelectable(true)
         }, widthWrap())
+        if (submitting) box.addView(label("正在提交决定…", 12, MUTED), widthWrap())
+        else if (codexApprovals.hasFailed(approval.key)) {
+            box.addView(label("权限决定未获确认，请重试或等待同步", 12, WARNING), widthWrap())
+        }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        actions.addView(textIconAction("拒绝", "close", "拒绝") { respondApproval("decline") }, LinearLayout.LayoutParams(WRAP, dp(34)).apply { rightMargin = dp(6) })
-        actions.addView(textIconAction("允许一次", "check", "允许一次") { respondApproval("accept") }, LinearLayout.LayoutParams(WRAP, dp(34)))
+        actions.addView(textIconAction("拒绝", "close", "拒绝") { respondApproval(approval, "decline", connection) }.apply {
+            isEnabled = actionable
+            alpha = if (actionable) 1f else .5f
+        }, LinearLayout.LayoutParams(WRAP, dp(34)).apply { rightMargin = dp(6) })
+        actions.addView(textIconAction("允许一次", "check", "允许一次") { respondApproval(approval, "accept", connection) }.apply {
+            isEnabled = actionable
+            alpha = if (actionable) 1f else .5f
+        }, LinearLayout.LayoutParams(WRAP, dp(34)))
         box.addView(actions, widthWrap())
         messageList.addView(box, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7); bottomMargin = dp(7) })
     }
@@ -9387,7 +8850,12 @@ class MainActivity : Activity() {
     private fun renderClaudePermission(request: ClaudePermissionRequest) {
         val box = approvalCard()
         val connection = connectionGeneration
-        box.addView(label(if (ChatEngines.fromThreadId(request.key.threadId) == ChatEngines.DEEPSEEK) "DeepSeek 需要你的批准" else "Claude 需要你的批准", 13, WARNING, true), widthWrap())
+        val heading = when (ChatEngines.fromThreadId(request.key.threadId)) {
+            ChatEngines.ANTIGRAVITY -> "Antigravity 需要你的批准"
+            ChatEngines.DEEPSEEK -> "DeepSeek 需要你的批准"
+            else -> "Claude 需要你的批准"
+        }
+        box.addView(label(heading, 13, WARNING, true), widthWrap())
         box.addView(label(request.reason.ifBlank { "${ChatEngines.label(ChatEngines.fromThreadId(request.key.threadId))} ${tr("请求执行一项需要批准的操作。")}" }, 12, TEXT,
             translateUi = false).apply {
             setPadding(0, dp(5), 0, dp(5))
@@ -9444,7 +8912,9 @@ class MainActivity : Activity() {
         val planReview = (0 until questions.length()).any {
             questions.getJSONObject(it).optJSONObject("intent")?.optString("kind") == "plan-review"
         }
-        val box = questionCard(if (planReview) "DeepSeek 计划审核" else "快速选择")
+        val box = questionCard(if (planReview) {
+            if (ChatEngines.fromThreadId(request.key.threadId) == ChatEngines.ANTIGRAVITY) "Antigravity 计划审核" else "DeepSeek 计划审核"
+        } else "快速选择")
         val submitting = harnessQuestions.isSubmitting(request.key)
         fun isCurrent() = connection == connectionGeneration && activeThreadId == request.key.threadId &&
             harnessQuestions.request(request.key) != null && !harnessQuestions.isSubmitting(request.key)
@@ -9564,21 +9034,11 @@ class MainActivity : Activity() {
         box.addView(label(if (submitting) "正在发送答案…" else "发送后 AI 会继续回复", 11, MUTED),
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7) })
         updateSubmit()
-        val viewportWidth = messageScroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val maximumWidth = ((viewportWidth - messageScroll.paddingLeft - messageScroll.paddingRight - dp(4)) * .92f).toInt()
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            tag = TAG_MESSAGE_DYNAMIC
-            addView(assistantNameView(ChatEngines.DEEPSEEK), widthWrap())
-            addView(box, LinearLayout.LayoutParams(maximumWidth.coerceAtLeast(dp(120)), WRAP).apply {
-                topMargin = dp(8); gravity = Gravity.CENTER_HORIZONTAL
-            })
-        }
-        messageList.addView(column, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7); bottomMargin = dp(7) })
+        addNativeQuestionCard(request.key.threadId, box)
     }
 
     private fun renderQueue() {
-        if (!::queuePanel.isInitialized || !::queueContent.isInitialized) return
+        if (!::queuePanel.isInitialized || !::queueViewport.isInitialized) return
         if (queueTouchActive) {
             queueRenderDirty = true
             return
@@ -9593,114 +9053,47 @@ class MainActivity : Activity() {
         val count = visibleQueue.size
         if (count == 0) {
             queuePanel.visibility = View.GONE
-            queueContent.visibility = View.GONE
+            queueViewport.visibility = View.GONE
+            queueViewport.scrollTo(0, 0)
             return
         }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        if (retroTheme) header.addView(ImageView(this).apply {
-            setPixelAwareImageResource(iconResource("send"))
-            imageTintList = null
-            contentDescription = "排队消息"
-        }, LinearLayout.LayoutParams(dp(17), dp(17)).apply { rightMargin = dp(6) })
-        header.addView(label("排队消息 · $count", 12, SUBTLE, true), LinearLayout.LayoutParams(0, dp(24), 1f))
-        header.addView(iconButton(if (queueExpanded) "chevron_up" else "chevron_down", if (queueExpanded) "收起排队消息" else "展开排队消息") {
+        val header = composerQueue.header(count, queueExpanded) {
             queueExpanded = !queueExpanded
             renderQueue()
-        }.apply { setPadding(dp(5), dp(5), dp(5), dp(5)) }, LinearLayout.LayoutParams(dp(24), dp(24)))
+        }
         queuePanel.addView(header, widthWrap())
         queueContent.removeAllViews()
         updateQueuePanelVisibility()
-        if (!queueExpanded) return
+        if (!queueExpanded) {
+            queueViewport.scrollTo(0, 0)
+            return
+        }
         for (index in 0 until count) {
             val item = visibleQueue[index]
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(if (retroTheme) 10 else 4), dp(if (retroTheme) 8 else 5), dp(if (retroTheme) 10 else 4), dp(if (retroTheme) 8 else 5))
-                if (retroTheme) {
-                    background = rounded(Color.WHITE, dp(2), BORDER, dp(1))
-                    elevation = dp(1).toFloat()
-                }
-            }
             val text = (if (showTranslatedMessages()) item.optString("text")
                 else item.optString("originalText").ifBlank { item.optString("text") })
                 .ifBlank { item.optString("requestText") }
-            val queueMessageTextColor = if (pixelTheme) PIXEL_INK else TEXT
-            card.addView(label("${index + 1}.  ${text.ifBlank { tr("（附件消息）") }}", 12, queueMessageTextColor, translateUi = false).apply {
-                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setTextIsSelectable(true)
-            }, widthWrap())
-            val images = item.optJSONArray("images")
-            if (images != null && images.length() > 0) {
-                val previews = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                for (imageIndex in 0 until images.length()) {
-                    val image = images.optJSONObject(imageIndex) ?: continue
-                    previews.addView(queuedImageThumbnail(image), LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                        rightMargin = dp(5)
-                    })
-                }
-                val imageScroll = HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                    addView(previews, FrameLayout.LayoutParams(WRAP, MATCH))
-                }
-                card.addView(imageScroll, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(5) })
-            }
             val queueNotice = when {
                 item.optBoolean("editing") -> "正在编辑 · 自动发送已暂停，可点铅笔取回编辑"
                 item.has("sendAttempt") && !item.isNull("sendAttempt") -> "送达状态待核对，请先查看聊天记录"
                 item.optString("blockedReason").isNotBlank() -> item.optString("blockedReason")
                 scheduledTimeLabel(item.optString("scheduledAt")) != null -> "定于 ${scheduledTimeLabel(item.optString("scheduledAt"))} 发送"
+                index == 0 && running && currentMode == ChatEngines.ANTIGRAVITY -> "当前回复结束后自动发送"
                 index == 0 && running -> "当前回复结束后自动发送；可点箭头尝试立即发送"
                 else -> null
             }
-            if (queueNotice != null) card.addView(label(queueNotice, 10, if (pixelTheme) Color.rgb(126, 91, 36) else WARNING), LinearLayout.LayoutParams(MATCH, WRAP))
             val claudeQueueItem = item.has("claudeModel") || item.has("claudeEffort") || currentMode == "claude-code"
             val rawModel = item.optString(if (claudeQueueItem) "claudeModel" else "model")
             val rawEffort = item.optString(if (claudeQueueItem) "claudeEffort" else "effort")
             val queuedModel = if (rawModel.isBlank() || rawModel == "default") "Default"
+                else if (currentMode == ChatEngines.ANTIGRAVITY) antigravityModelLabel(rawModel)
                 else if (claudeQueueItem) claudeModelLabel(rawModel) else modelLabel(rawModel)
             val queuedEffort = if (rawEffort.isBlank() || rawEffort == "default") "Default"
                 else effortLabel(rawEffort)
-            val details = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            details.addView(label("$queuedModel  ·  $queuedEffort", 10, if (pixelTheme) Color.rgb(74, 88, 106) else MUTED).apply {
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, dp(44), 1f))
-            val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-            controls.addView(iconButton("edit", "修改排队消息") { editQueuedMessage(item) }.apply {
-                setPixelAwareImageResource(if (retroTheme) iconResource("edit") else R.drawable.ic_queue_edit)
-                setPadding(dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12))
-                installQueueActionTouchGuard(this)
-            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(8) })
-            controls.addView(iconButton("check", "立即发送") { sendQueuedNow(item) }.apply {
-                setPixelAwareImageResource(if (retroTheme) iconResource("send") else R.drawable.ic_queue_send)
-                imageTintList = retroIconTint(iconTint("send"))
-                setPadding(dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12))
-                installQueueActionTouchGuard(this)
-            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(8) })
-            controls.addView(iconButton("delete", "删除排队消息") { removeQueuedMessage(item) }.apply {
-                setPixelAwareImageResource(if (retroTheme) iconResource("delete") else R.drawable.ic_queue_delete)
-                setPadding(dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12), dp(if (retroTheme) 10 else 12))
-                installQueueActionTouchGuard(this)
-            }, LinearLayout.LayoutParams(dp(44), dp(44)))
-            details.addView(controls, LinearLayout.LayoutParams(WRAP, dp(44)))
-            card.addView(details, LinearLayout.LayoutParams(MATCH, dp(44)))
+            val card = composerQueue.item(ComposerQueue.Item(index + 1, text, queueNotice, queuedModel, queuedEffort,
+                item.optJSONArray("images"), AntigravityMode.supportsImmediateSend(currentMode, running || activeThread?.let(::isThreadRunning) == true)),
+                ::queuedImageThumbnail, { editQueuedMessage(item) }, { sendQueuedNow(item) }, { removeQueuedMessage(item) })
             queueContent.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(3) })
-        }
-    }
-
-    private fun installQueueActionTouchGuard(button: View) {
-        button.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> queueTouchActive = true
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    queueTouchActive = false
-                    if (queueRenderDirty) view.post { renderQueue() }
-                }
-            }
-            false
         }
     }
 
@@ -10090,6 +9483,7 @@ class MainActivity : Activity() {
         android.view.inputmethod.BaseInputConnection.removeComposingSpans(composerInput.text)
         val text = composerInput.text.toString().trim()
         if (text.isBlank() && selectedFiles.isEmpty()) return
+        if (!validateAntigravityDraft()) return
         if (translatedText == null && translateDraftBeforeSubmit(text) { scheduleCurrentMessage(scheduledAt, it) }) return
         val threadId = activeThreadId
         val requestId = UUID.randomUUID().toString()
@@ -10188,6 +9582,7 @@ class MainActivity : Activity() {
         android.view.inputmethod.BaseInputConnection.removeComposingSpans(composerInput.text)
         val text = composerInput.text.toString().trim()
         if (text.isBlank() && selectedFiles.isEmpty()) return
+        if (!validateAntigravityDraft()) return
         if (translatedText == null && translateDraftBeforeSubmit(text) { sendCurrentMessage(it) }) return
         val threadId = activeThreadId
         val requestId = UUID.randomUUID().toString()
@@ -10296,7 +9691,7 @@ class MainActivity : Activity() {
             try {
                 val api = RemoteApi(sendEndpoint, sendToken)
                 val queuePath = "/api/v1/codex/queue/${RemoteApi.encodePath(threadId)}"
-                val response = postSubmissionWithRetry(api, queuePath, payload, sendImmediately)
+                val response = postSubmissionWithRetry(api, queuePath, payload, sendImmediately && ChatEngines.fromThreadId(threadId) != ChatEngines.ANTIGRAVITY)
                 handler.post {
                     val sent = response.optBoolean("sent", false)
                     if (!sent) removePendingUserMessage(outgoingScope, payload.optString("id"))
@@ -10397,18 +9792,17 @@ class MainActivity : Activity() {
         val hasDraft = ::composerInput.isInitialized && (composerInput.text.isNotBlank() || selectedFiles.isNotEmpty())
         val canContinue = activeThreadId?.let { threadTitleKey(it) in pausedThreadKeys } == true
         sendButton.isEnabled = !sendBusy
-        sendButton.setPixelAwareImageResource(if (retroTheme) iconResource(when {
+        val showReplyStopIcon = running && !sendBusy && !editingQueue && !hasDraft
+        sendButton.setPixelAwareImageResource(if (showReplyStopIcon) R.drawable.ic_composer_pause else if (retroTheme) iconResource(when {
             sendBusy -> "refresh"
             editingQueue -> "check"
             hasDraft -> "send"
-            running -> "pause"
             canContinue -> "play"
             else -> "send"
         }) else when {
             sendBusy -> R.drawable.ic_composer_wait
             editingQueue -> R.drawable.ic_composer_confirm
             hasDraft -> R.drawable.ic_composer_send
-            running -> R.drawable.ic_composer_pause
             canContinue -> R.drawable.ic_composer_continue
             else -> R.drawable.ic_composer_send
         })
@@ -10628,6 +10022,7 @@ class MainActivity : Activity() {
             showStatus("消息内容和附件不能同时为空")
             return
         }
+        if (save && !validateAntigravityDraft()) return
         if (save && translatedText == null && translateDraftBeforeSubmit(text) { finishQueueEdit(true, it) }) return
         val updated = if (save) {
             val outgoingText = translatedText ?: text
@@ -10682,6 +10077,10 @@ class MainActivity : Activity() {
     }
 
     private fun sendQueuedNow(item: JSONObject) {
+        if (!AntigravityMode.supportsImmediateSend(currentMode, running || activeThread?.let(::isThreadRunning) == true)) {
+            showStatus("Antigravity 回复中，消息会在当前回复结束后自动发送")
+            return
+        }
         if (queueEditPending || queueEditItem != null) {
             showStatus("请先保存或取消正在编辑的排队消息")
             return
@@ -10771,6 +10170,7 @@ class MainActivity : Activity() {
         persistCurrentDraft()
         rememberCurrentConnectionSelection()
         currentMode = targetMode
+        if (targetMode == ChatEngines.ANTIGRAVITY) refreshAntigravityStatus()
         restoreComposerInputHeight()
         sidebarSelectionMode = false
         selectedSidebarThreadIds.clear()
@@ -10987,11 +10387,13 @@ class MainActivity : Activity() {
         val effortKey = ChatEngines.effortKey(currentMode)
         val selectedModel = preference(modelKey)
         val model = when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> antigravityModelLabel(selectedModel)
             ChatEngines.DEEPSEEK -> selectedModel ?: deepseekStatus.optString("model").ifBlank { "DeepSeek" }
             "claude-code" -> claudeModelLabel(selectedModel)
             else -> modelLabel(selectedModel)
         }
         val permission = when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> approvalLabel(AntigravityMode.selectedPermission(preference("antigravityApprovalPolicy")))
             ChatEngines.DEEPSEEK -> ChatEngines.permissions.firstOrNull { it.first == (preference("deepseekPermissionMode") ?: "workspace-write") }?.second ?: "工作区写入"
             "codex" -> approvalLabel(preference("approvalPolicy"))
             else -> claudePermissionLabel(preference("claudePermissionMode"))
@@ -11178,6 +10580,7 @@ class MainActivity : Activity() {
         ComposerPreferenceSection.AGENT -> selectedDeepseekAgent()
         ComposerPreferenceSection.EFFORT -> preference(ChatEngines.effortKey(currentMode)) ?: "default"
         ComposerPreferenceSection.PERMISSION -> when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> AntigravityMode.selectedPermission(preference("antigravityApprovalPolicy"))
             ChatEngines.DEEPSEEK -> preference("deepseekPermissionMode") ?: "workspace-write"
             "codex" -> preference("approvalPolicy") ?: "on-request"
             else -> preference("claudePermissionMode") ?: "default"
@@ -11186,6 +10589,7 @@ class MainActivity : Activity() {
 
     private fun composerPreferenceChoices(section: ComposerPreferenceSection): List<Pair<String, String>> = when (section) {
         ComposerPreferenceSection.MODEL -> when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> antigravityModelChoices()
             ChatEngines.DEEPSEEK -> (listOf("default" to ("${tr("电脑端默认模型")} · ${deepseekStatus.optString("model").ifBlank { "DeepSeek" }}")) +
                 listOfNotNull(preference("deepseekModel"), "deepseek-v4-flash", "deepseek-v4-pro").distinct().map { it to it })
             "codex" -> listOf("default" to "默认") + (0 until models.length()).mapNotNull { index ->
@@ -11203,6 +10607,7 @@ class MainActivity : Activity() {
         }
         ComposerPreferenceSection.EFFORT -> {
             val values = when (currentMode) {
+                ChatEngines.ANTIGRAVITY -> antigravityEffortChoices()
                 ChatEngines.DEEPSEEK -> {
                     val model = preference("deepseekModel") ?: deepseekStatus.optString("model")
                     val supported = deepseekStatus.optJSONObject("reasoningEffortsByModel")?.optJSONArray(model)
@@ -11225,6 +10630,7 @@ class MainActivity : Activity() {
             (listOf("default" to "Default") + values).distinctBy { it.first }
         }
         ComposerPreferenceSection.PERMISSION -> when (currentMode) {
+            ChatEngines.ANTIGRAVITY -> listOf("on-request" to "请求批准", "never" to "完全访问")
             ChatEngines.DEEPSEEK -> ChatEngines.permissions.filter { it.first != "plan" || selectedDeepseekAgent() != "minimal" }
             "codex" -> listOf("on-request" to "请求批准", "untrusted" to "帮我批准", "never" to "完全访问")
             else -> listOf("default" to "本机默认权限", "manual" to "手动确认", "acceptEdits" to "自动接受编辑",
@@ -11237,6 +10643,7 @@ class MainActivity : Activity() {
             ComposerPreferenceSection.MODEL -> {
                 savePreference(ChatEngines.modelKey(currentMode), value.takeIf { it != "default" })
                 if (currentMode == "codex") savePreference("effort", modelDefaultEffort(value))
+                if (currentMode == ChatEngines.ANTIGRAVITY) savePreference("antigravityEffort", null)
                 if (currentMode == ChatEngines.DEEPSEEK) savePreference("deepseekEffort", null)
             }
             ComposerPreferenceSection.AGENT -> {
@@ -11247,6 +10654,7 @@ class MainActivity : Activity() {
             }
             ComposerPreferenceSection.EFFORT -> savePreference(ChatEngines.effortKey(currentMode), value.takeIf { it != "default" })
             ComposerPreferenceSection.PERMISSION -> when (currentMode) {
+                ChatEngines.ANTIGRAVITY -> savePreference("antigravityApprovalPolicy", value)
                 ChatEngines.DEEPSEEK -> savePreference("deepseekPermissionMode", value)
                 "codex" -> {
                     savePreference("approvalPolicy", value)
@@ -11529,52 +10937,15 @@ class MainActivity : Activity() {
 
         val settingsAccent = if (retroTheme) LOLLIPOP_PRIMARY else ASSISTANT_NAME_ACCENT
         fun section(title: String, description: String = ""): LinearLayout {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(5), dp(12), dp(5))
-                background = if (retroTheme) rounded(PANEL, dp(2), BORDER, dp(1)).also { elevation = 0f }
+            val background = if (retroTheme) rounded(PANEL, dp(2), BORDER, dp(1))
                 else rounded(if (themeName == "custom") colorWithAlpha(OPAQUE_PANEL, .72f) else PANEL, dp(18))
-            }
-            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val expanded = title in expandedSettingsSections
-            val heading = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                isClickable = true
-                isFocusable = true
-                contentDescription = "${tr(title)}，${tr(if (expanded) "收起" else "展开")}"
-            }
-            if (retroTheme) {
-                heading.addView(ImageView(this).apply {
-                    setPixelAwareImageResource(iconResource(settingsSectionIcon(title)))
-                    imageTintList = null
-                    contentDescription = "$title 设置"
-                }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(12) })
-            }
-            heading.addView(label(title, 14, TEXT, true), LinearLayout.LayoutParams(0, WRAP, 1f))
-            val arrow = ImageView(this).apply {
-                setPixelAwareImageResource(iconResource(if (expanded) "chevron_up" else "chevron_down"))
-                imageTintList = retroIconTint(MUTED)
-            }
-            heading.addView(arrow, LinearLayout.LayoutParams(dp(18), dp(18)))
-            heading.setOnClickListener {
-                val open = body.visibility != View.VISIBLE
-                body.visibility = if (open) View.VISIBLE else View.GONE
-                arrow.setPixelAwareImageResource(iconResource(if (open) "chevron_up" else "chevron_down"))
-                heading.contentDescription = "${tr(title)}，${tr(if (open) "收起" else "展开")}"
+            val binding = ThemeSettingsPanel(nativeChatUi).section(title, description, settingsSectionIcon(title),
+                title in expandedSettingsSections, background) { open ->
                 if (open) expandedSettingsSections += title else expandedSettingsSections -= title
+                prefs.edit().putStringSet(KEY_EXPANDED_SETTINGS_SECTIONS, expandedSettingsSections.toSet()).apply()
             }
-            card.addView(heading, LinearLayout.LayoutParams(MATCH, dp(if (retroTheme) 48 else 44)))
-            if (description.isNotBlank()) {
-                body.addView(label(description, 11, MUTED).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(if (retroTheme) dp(34) else 0, 0, 0, dp(7))
-                }, widthWrap())
-            }
-            body.visibility = if (expanded) View.VISIBLE else View.GONE
-            card.addView(body, widthWrap())
-            content.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
-            return body
+            content.addView(binding.card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            return binding.body
         }
 
         val appearance = section("主题", "选择工作区色彩；自定义主题支持背景图片与颜色。")
@@ -12677,45 +12048,15 @@ class MainActivity : Activity() {
         return 0
     }
 
-    private fun settingsActionRow(title: String, description: String, action: () -> Unit): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(2), dp(7), dp(2), dp(7))
-        background = if (retroTheme) lollipopRipple() else ColorDrawable(Color.TRANSPARENT)
-        isClickable = true
-        isFocusable = false
-        setOnClickListener { action() }
-        val copy = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        copy.addView(label(title, 12, SUBTLE, true), widthWrap())
-        copy.addView(label(description, 10, MUTED), widthWrap())
-        addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addView(ImageView(this@MainActivity).apply {
-            setPixelAwareImageResource(iconResource("chevron_right"))
-            imageTintList = retroIconTint(MUTED)
-        }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(6) })
-    }
+    private fun settingsActionRow(title: String, description: String, action: () -> Unit): View =
+        ThemeSettingsPanel(nativeChatUi).actionRow(title, description,
+            if (retroTheme) lollipopRipple() else ColorDrawable(Color.TRANSPARENT), action)
 
-    private fun settingsThemeColorRow(title: String, description: String, value: String, fallback: String, action: () -> Unit): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(58)
-        setPadding(dp(9), dp(7), dp(9), dp(7))
-        background = rounded(colorWithAlpha(OPAQUE_PANEL, .42f), dp(9), colorWithAlpha(BORDER, .65f), dp(1))
-        isClickable = true
-        isFocusable = true
-        contentDescription = "$title，当前 $value，点按选择颜色"
-        setOnClickListener { action() }
-        val copy = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        copy.addView(label(title, 12, TEXT, true), widthWrap())
-        copy.addView(label(description, 10, MUTED), widthWrap())
-        addView(copy, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val color = runCatching { Color.parseColor(value) }.getOrElse { Color.parseColor(fallback) }
-        addView(View(this@MainActivity).apply {
-            background = rounded(color, dp(6), BORDER, dp(1))
-            contentDescription = "$title 色块"
-        }, LinearLayout.LayoutParams(dp(32), dp(28)).apply { leftMargin = dp(8) })
-        addView(label(value.uppercase(Locale.ROOT), 10, TEXT).apply { typeface = Typeface.MONOSPACE }, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(6) })
-    }
+
+    private fun settingsThemeColorRow(title: String, description: String, value: String, fallback: String, action: () -> Unit): View =
+        ThemeSettingsPanel(nativeChatUi).colorRow(title, description, value, fallback,
+            rounded(colorWithAlpha(OPAQUE_PANEL, .42f), dp(9), colorWithAlpha(BORDER, .65f), dp(1)), action)
+
 
     private fun settingsThemeImageRow(hasImage: Boolean): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -13110,6 +12451,7 @@ class MainActivity : Activity() {
     }
 
     private fun reconnect() {
+        tokenUsagePanel?.disconnected()
         if (endpoint.isBlank() || token.isBlank()) {
             showConnectionPage("当前连接没有有效的配对信息，请重新配对。")
             return
@@ -13137,6 +12479,7 @@ class MainActivity : Activity() {
                     refreshPins()
                     refreshClaudeStatus()
                     refreshDeepseekStatus()
+                    refreshAntigravityStatus()
                     refreshModels()
                     if (activeThreadId != null) {
                         refreshActiveThread(false)
@@ -13373,35 +12716,9 @@ class MainActivity : Activity() {
                 val entry = children.optJSONObject(index) ?: continue
                 val isDirectory = entry.optString("kind") == "directory"
                 val relativePath = entry.optString("path")
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(3 + depth * 15), dp(4), dp(2), dp(4))
-                    background = if (retroTheme) lollipopRipple() else rounded(Color.TRANSPARENT, dp(7))
-                }
-                if (isDirectory) {
-                    row.addView(ImageView(this).apply {
-                        setPixelAwareImageResource(iconResource(if (relativePath in expandedDirectories) "chevron_down" else "chevron_right"))
-                        imageTintList = retroIconTint(MUTED)
-                        contentDescription = if (relativePath in expandedDirectories) "已展开" else "已收起"
-                    }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { rightMargin = dp(3) })
-                } else {
-                    row.addView(View(this), LinearLayout.LayoutParams(dp(17), dp(1)))
-                }
-                row.addView(ImageView(this).apply {
-                    val fileIcon = fileDisplayIconResource(entry.optString("name"))
-                    setPixelAwareImageResource(if (isDirectory) iconResource("folder") else fileIcon)
-                    imageTintList = if (isDirectory && !retroTheme) ColorStateList.valueOf(ACCENT) else null
-                    contentDescription = if (isDirectory) "文件夹" else fileGlyph(entry.optString("name"))
-                }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(7) })
-                row.addView(label(entry.optString("name"), 13, TEXT, translateUi = false).apply {
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                }, LinearLayout.LayoutParams(0, WRAP, 1f))
-                if (!isDirectory) row.addView(
-                    label(formatFileSize(entry.optLong("size")), 9, MUTED),
-                    LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(4) },
-                )
+                val row = WorkspaceExplorer(nativeChatUi).treeRow(entry.optString("name"), isDirectory, depth,
+                    relativePath in expandedDirectories, formatFileSize(entry.optLong("size")), fileGlyph(entry.optString("name")),
+                    if (retroTheme) lollipopRipple() else rounded(Color.TRANSPARENT, dp(7)))
                 val fullPath = absolutePath(relativePath)
                 if (fullPath.isNotBlank() && !composerInput.text.toString().contains(fullPath)) {
                     row.addView(sidebarIconButton("add", "加入输入框 ${entry.optString("name")}") {
@@ -14513,7 +13830,7 @@ class MainActivity : Activity() {
         }
         header.addView(terminalRestartButton, LinearLayout.LayoutParams(WRAP, dp(32)).apply { rightMargin = dp(5) })
         terminalHandoffButton = smallButton("正在查询…") { toggleTerminalHandoff() }.apply {
-            visibility = if (terminalThreadId == null) View.GONE else View.VISIBLE
+            visibility = if (terminalThreadId == null || !AntigravityMode.supportsTerminalHandoff(ChatEngines.fromThreadId(terminalThreadId.orEmpty()))) View.GONE else View.VISIBLE
             minWidth = dp(70)
             maxWidth = dp(110)
             maxLines = 1
@@ -14703,6 +14020,7 @@ class MainActivity : Activity() {
 
     private fun refreshTerminalHandoffStatus() {
         val threadId = terminalThreadId ?: return
+        if (!AntigravityMode.supportsTerminalHandoff(ChatEngines.fromThreadId(threadId))) return
         if (!foreground || terminalOverlay == null) return
         if (terminalHandoffRequestPending || terminalHandoffBusy) {
             scheduleTerminalHandoffRefresh()
@@ -14730,6 +14048,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyTerminalHandoffStatus(result: JSONObject) {
+        if (!AntigravityMode.supportsTerminalHandoff(ChatEngines.fromThreadId(terminalThreadId.orEmpty()))) return
         terminalHandoffLoaded = true
         terminalHandoffSupported = result.optBoolean("supported")
         terminalHandoffEnabled = terminalHandoffSupported && result.optBoolean("enabled")
@@ -14772,6 +14091,7 @@ class MainActivity : Activity() {
     }
 
     private fun toggleTerminalHandoff() {
+        if (!AntigravityMode.supportsTerminalHandoff(ChatEngines.fromThreadId(terminalThreadId.orEmpty()))) return
         val threadId = terminalThreadId ?: return
         if (terminalHandoffBusy || !terminalHandoffLoaded) return
         if (!terminalHandoffSupported) {
@@ -15441,6 +14761,7 @@ class MainActivity : Activity() {
 
     private fun connectSocket() {
         if (token.isBlank() || socket != null) return
+        codexApprovalSocketReady = false
         val generation = connectionGeneration
         val socketToken = token
         val url = endpoint.replaceFirst(Regex("^http"), "ws") + "/api/v1/codex/ws"
@@ -15454,6 +14775,10 @@ class MainActivity : Activity() {
                 webSocket.send(JSONObject().put("type", "codex.client.hello").put("protocol_version", 1)
                     .put("token", socketToken).put("thread_id", activeThreadId).toString())
                 handler.post {
+                    if (socket !== webSocket || generation != connectionGeneration) return@post
+                    val hadApprovals = codexApprovals.pending().isNotEmpty()
+                    codexApprovals.clear(preserveDrafts = true)
+                    if (hadApprovals) renderMessages(false)
                     handler.removeCallbacks(socketHeartbeatRunnable)
                     handler.postDelayed(socketHeartbeatRunnable, 20_000)
                     renderHeader()
@@ -15478,6 +14803,10 @@ class MainActivity : Activity() {
                     outstandingSocketPing = null
                     handler.removeCallbacks(socketHeartbeatRunnable)
                     handler.post {
+                        if (generation == connectionGeneration && socket == null) {
+                            tokenUsagePanel?.disconnected()
+                            if (codexApprovals.failSubmitting()) renderMessages(false)
+                        }
                         renderHeader()
                         scheduleSocketReconnect()
                     }
@@ -15490,7 +14819,13 @@ class MainActivity : Activity() {
                     socket = null
                     outstandingSocketPing = null
                     handler.removeCallbacks(socketHeartbeatRunnable)
-                    handler.post { renderHeader(); scheduleSocketReconnect() }
+                    handler.post {
+                        if (generation == connectionGeneration && socket == null) {
+                            tokenUsagePanel?.disconnected()
+                            if (codexApprovals.failSubmitting()) renderMessages(false)
+                        }
+                        renderHeader(); scheduleSocketReconnect()
+                    }
                 }
             }
         })
@@ -15498,14 +14833,16 @@ class MainActivity : Activity() {
 
     private fun handleSocketEvent(event: JSONObject) {
         when (event.optString("type")) {
+            "antigravity.config.changed", "antigravity.status.changed" -> refreshAntigravityStatus()
             "deepseek.config.changed" -> refreshDeepseekStatus()
-            "deepseek/question/request" -> {
+            "deepseek/question/request", "agent/question/request" -> {
+                if (event.optString("type") == "agent/question/request") sharedQuestionsSupported = true
                 HarnessQuestionRequest.fromJson(event.optJSONObject("params") ?: JSONObject())?.let { request ->
                     harnessQuestionsSupported = true
                     if (harnessQuestions.receive(request) && request.key.threadId == activeThreadId) refreshClaudePermissionViews()
                 }
             }
-            "deepseek/question/resolved" -> {
+            "deepseek/question/resolved", "agent/question/resolved" -> {
                 val params = event.optJSONObject("params") ?: return
                 if (harnessQuestions.resolve(HarnessQuestionKey(params.optString("threadId"), params.optString("questionId")))) refreshClaudePermissionViews()
             }
@@ -15514,10 +14851,18 @@ class MainActivity : Activity() {
                 if (event.optString("id") == outstandingSocketPing) outstandingSocketPing = null
             }
             "connection" -> {
+                codexApprovals.forgetResolved()
+                codexApprovalSocketReady = event.optBoolean("connected")
+                if (!codexApprovalSocketReady) {
+                    val hadApprovals = codexApprovals.pending().isNotEmpty()
+                    codexApprovals.clear(preserveDrafts = true)
+                    if (hadApprovals) renderMessages(false)
+                }
                 runtime = JSONObject(event.toString())
                 refreshClaudePermissions()
                 refreshHarnessQuestions()
                 refreshDeepseekStatus()
+                refreshAntigravityStatus()
                 handler.post { renderHeader() }
             }
             "claude/permission/request" -> {
@@ -15534,22 +14879,17 @@ class MainActivity : Activity() {
                     refreshClaudePermissionViews()
                 }
             }
-            "error" -> handler.post { showStatus(event.optString("message", "Codex 请求失败")) }
+            "error" -> {
+                if (codexApprovals.failSubmitting()) renderMessages(false)
+                showStatus(event.optString("message", "Codex 请求失败"))
+            }
             "server_request" -> {
-                val method = event.optString("method")
-                if (method in setOf("item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval")) {
-                    pendingApproval = JSONObject(event.toString())
-                    handler.post { renderMessages(false) }
-                }
+                if (codexApprovals.receive(event)) renderMessages(false)
             }
             "server_request.resolved" -> {
-                val approval = pendingApproval
-                if (approval != null && approval.opt("request_id") == event.opt("request_id")) {
-                    pendingApproval = null
-                    handler.post { renderMessages(false) }
-                }
+                if (codexApprovals.resolve(event.opt("request_id"))) renderMessages(false)
             }
-            "threads.changed", "claude.threads.changed", "deepseek.threads.changed" -> scheduleThreadListRefresh()
+            "threads.changed", "claude.threads.changed", "deepseek.threads.changed", "antigravity.threads.changed" -> scheduleThreadListRefresh()
             "thread.history.changed" -> {
                 val threadId = event.optString("threadId")
                 if (threadId == activeThreadId && event.optString("revision") != activeThread?.optString("historyRevision")) {
@@ -15573,11 +14913,21 @@ class MainActivity : Activity() {
         val params = event.optJSONObject("params") ?: JSONObject()
         val threadId = eventThreadId(params) ?: activeThreadId.takeIf { targetsActiveThread(params) }
         val turnId = eventTurnId(params)
+        val turnFinished = threadId != null && turnId != null && finishedTurnStates.containsKey("$threadId:$turnId")
+        // Final edit snapshots may arrive after completion; old live patches cannot revive them.
+        if ((!turnFinished || method == "item/completed" || method == "turn/workspaceChanges") &&
+            threadFileChanges.observe(method, threadId, turnId, params) && threadId == activeThreadId) {
+            if (foreground) {
+                updateComposerFileChanges()
+                if (turnId != currentRunningTurnId()) renderMessages(false, turnId)
+            } else backgroundThreadDirty = true
+        }
         if (threadId != null && turnId != null && finishedTurnStates.containsKey("$threadId:$turnId") &&
             method != "turn/completed" && method != "turn/workspaceChanges") {
             if (threadId == activeThreadId) scheduleActiveThreadRefresh()
             return
         }
+        tokenUsagePanel?.observe(method, params)
         when (method) {
             "deepseek/turn/telemetry" -> {
                 if (currentMode == ChatEngines.DEEPSEEK && targetsActiveThread(params)) scheduleActiveThreadRefresh()
@@ -15625,6 +14975,8 @@ class MainActivity : Activity() {
                         turnId?.let(::completeLiveReplyTurn)
                         clearKnownEmptyThread(eventThread.orEmpty())
                         renderHeader()
+                        renderMessages(false)
+                        updateComposerFileChanges()
                         refreshActiveThread(false)
                         refreshQueue(false)
                     }
@@ -15658,7 +15010,7 @@ class MainActivity : Activity() {
                     else backgroundThreadDirty = true
                 }
             }
-            "turn/plan/updated", "reasoning/summaryTextDelta" -> {
+            "turn/plan/updated", "reasoning/summaryTextDelta", "item/reasoning/textDelta" -> {
                 if (targetsActiveThread(params)) {
                     if (foreground) run {
                         if (!targetsActiveThread(params)) return@run
@@ -15820,21 +15172,31 @@ class MainActivity : Activity() {
         val revision = harnessQuestions.revision
         val api = RemoteApi(endpoint, token)
         harnessQuestionRefreshInFlight = true
+        var sharedSupported = sharedQuestionsSupported
         io.execute {
             val result = runCatching {
-                val items = api.get("/api/v1/deepseek/questions").getJSONArray("requests")
+                val snapshot = if (sharedSupported) {
+                    try { api.get(AgentQuestionRoutes.SHARED) }
+                    catch (error: RemoteApiException) {
+                        if (error.statusCode !in setOf(404, 405)) throw error
+                        sharedSupported = false
+                        api.get(AgentQuestionRoutes.LEGACY_DEEPSEEK)
+                    }
+                } else api.get(AgentQuestionRoutes.LEGACY_DEEPSEEK)
+                val items = snapshot.getJSONArray("requests")
                 (0 until items.length()).map { HarnessQuestionRequest.fromJson(items.getJSONObject(it))
-                    ?: throw IOException("无效的 DeepSeek 提问") }
+                    ?: throw IOException(tr("无效的 Agent 提问")) }
             }
             handler.post {
                 if (connection != connectionGeneration || isFinishing || isDestroyed) return@post
                 harnessQuestionRefreshInFlight = false
+                if (harnessQuestions.revision == revision) sharedQuestionsSupported = sharedSupported
                 result.onSuccess { snapshot ->
                     val before = harnessQuestions.forThread(activeThreadId)
                     harnessQuestions.reconcile(snapshot, revision)
                     if (before != harnessQuestions.forThread(activeThreadId)) refreshClaudePermissionViews()
                 }.onFailure { error ->
-                    if (error is RemoteApiException && error.statusCode in setOf(404, 405)) harnessQuestionsSupported = false
+                    if (harnessQuestions.revision == revision && error is RemoteApiException && error.statusCode in setOf(404, 405)) harnessQuestionsSupported = false
                 }
             }
         }
@@ -15852,7 +15214,7 @@ class MainActivity : Activity() {
         refreshClaudePermissionViews()
         io.execute {
             val result = runCatching {
-                val value = api.post("/api/v1/deepseek/threads/${RemoteApi.encodePath(key.threadId)}/questions/${RemoteApi.encodePath(key.questionId)}", response)
+                val value = api.post(AgentQuestionRoutes.answer(key) { RemoteApi.encodePath(it) }, response)
                 if (!value.optBoolean("answered")) throw IOException("回答没有送达，请重试。")
                 if (reply != null) synchronized(prefs) {
                     val saved = runCatching { JSONArray(prefs.getString(replyStorageKey, "[]")) }.getOrDefault(JSONArray())
@@ -15916,10 +15278,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun respondApproval(decision: String) {
-        val requestId = pendingApproval?.opt("request_id") ?: return
-        socket?.send(JSONObject().put("type", "approval.response").put("request_id", requestId).put("decision", decision).toString())
-        pendingApproval = null
+    private fun respondApproval(request: CodexApprovalRequest, decision: String, connection: Long) {
+        respondCodexRequest(request, decision, connection)
+    }
+
+    private fun respondCodexRequest(request: CodexApprovalRequest, response: Any, connection: Long, remember: String? = null) {
+        if (connection != connectionGeneration || !request.belongsTo(activeThreadId, currentMode)) return
+        val attempt = codexApprovals.beginDecision(request, activeThreadId, currentMode) ?: return
+        nativeRequestFocusedField?.takeIf { it.hasFocus() }?.let { field ->
+            android.view.inputmethod.BaseInputConnection.removeComposingSpans(field.text)
+            (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(field.windowToken, 0)
+            field.clearFocus()
+        }
+        val accepted = codexApprovalSocketReady && socketConnected &&
+            socket?.send(CodexRequestForms.frame(request, response, remember).toString()) == true
+        if (!accepted) {
+            codexApprovals.failDecision(request.key, attempt)
+            showStatus("权限决定没有送达，请重试")
+        } else handler.postDelayed({
+            if (connection == connectionGeneration && codexApprovals.failDecision(request.key, attempt)) {
+                renderMessages(false)
+            }
+        }, 30_000)
         renderMessages(false)
     }
 
@@ -15963,9 +15343,12 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_WEB_DOWNLOAD_STORAGE) {
             val pending = pendingWebDownload
+            val chatDownload = pendingChatDownload
             pendingWebDownload = null
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && pending != null) {
-                enqueueWebDownload(pending)
+            pendingChatDownload = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                if (pending != null) enqueueWebDownload(pending)
+                if (chatDownload != null) beginChatFileDownload(chatDownload)
             } else {
                 showToast("未获得存储权限，无法保存到下载目录")
             }
@@ -16036,6 +15419,7 @@ class MainActivity : Activity() {
 
     private fun assistantModelDisplay(value: String): String = when {
         value == "default" -> tr("本机默认模型")
+        currentMode == ChatEngines.ANTIGRAVITY -> antigravityModelLabel(value)
         currentMode == "claude-code" -> claudeModelLabel(value)
         else -> modelLabel(value)
     }
@@ -16186,60 +15570,25 @@ class MainActivity : Activity() {
         attachmentScroll.visibility = if (selectedFiles.isEmpty()) View.GONE else View.VISIBLE
         selectedFiles.toList().forEach { file ->
             if (file.optString("kind") == "image") {
-                val frame = FrameLayout(this)
                 val previewData = file.optString("thumbnail").ifBlank { file.optString("data") }
                 val cacheKey = "attachment:${file.optString("name")}:${file.optString("data").length}:${file.optString("data").take(40).hashCode()}"
                 val bitmap = messageImageCache.get(cacheKey) ?: runCatching {
                     decodeSampledBitmap(android.util.Base64.decode(previewData, android.util.Base64.DEFAULT), 160)
                         ?.also { messageImageCache.put(cacheKey, it) }
                 }.getOrNull()
-                val image = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    background = rounded(PANEL_INSET, dp(8), BORDER, dp(1))
-                    bitmap?.let(::setImageBitmap)
-                    contentDescription = file.optString("name")
-                    clipToOutline = true
-                    isClickable = true
-                    setOnClickListener {
-                        showImageDialogWhileLoading(bitmap) {
-                            decodeBase64Image(file.optString("data"), fullImagePreviewMaximumDimension())
-                        }
-                    }
-                }
-                frame.addView(image, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM or Gravity.START))
-                val remove = label("×", 15, TEXT, true).apply {
-                    gravity = Gravity.CENTER
-                    includeFontPadding = false
-                    background = rounded(PANEL, dp(10), BORDER, dp(1))
-                    contentDescription = "移除 ${file.optString("name")}"
-                    setOnClickListener {
-                        selectedFiles.remove(file)
-                        renderAttachmentStrip()
-                    }
-                }
-                frame.addView(remove, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.TOP or Gravity.END))
+                val frame = ComposerAttachments(nativeChatUi).image(file.optString("name"), bitmap,
+                    onPreview = { showImageDialogWhileLoading(bitmap) {
+                        decodeBase64Image(file.optString("data"), fullImagePreviewMaximumDimension())
+                    } },
+                    onRemove = { selectedFiles.remove(file); renderAttachmentStrip() })
                 attachmentStrip.addView(frame, LinearLayout.LayoutParams(dp(60), dp(60)).apply {
                     rightMargin = dp(5)
                 })
             } else {
-                val chip = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(9), dp(3), dp(7), dp(3))
-                    background = rounded(PANEL_INSET, dp(8))
+                val chip = ComposerAttachments(nativeChatUi).document(file.optString("name")) {
+                    selectedFiles.remove(file)
+                    renderAttachmentStrip()
                 }
-                chip.addView(label(file.optString("name"), 10, SUBTLE, translateUi = false).apply {
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(dp(150), WRAP))
-                chip.addView(label("×", 14, MUTED, true).apply {
-                    gravity = Gravity.CENTER
-                    contentDescription = "移除 ${file.optString("name")}"
-                    setOnClickListener {
-                        selectedFiles.remove(file)
-                        renderAttachmentStrip()
-                    }
-                }, LinearLayout.LayoutParams(dp(22), dp(28)))
                 attachmentStrip.addView(chip, LinearLayout.LayoutParams(WRAP, dp(42)).apply {
                     rightMargin = dp(5)
                 })
@@ -16591,6 +15940,7 @@ class MainActivity : Activity() {
     }
 
     private fun brandIconTint(engine: String): Int = when {
+        engine == ChatEngines.ANTIGRAVITY -> if (lightTheme) Color.rgb(34, 103, 194) else Color.rgb(137, 185, 255)
         engine == ChatEngines.DEEPSEEK -> if (lightTheme) Color.rgb(61, 90, 224) else Color.rgb(130, 153, 255)
         engine != "claude-code" -> codexBrandAccent()
         themeName == "lollipop" -> Color.rgb(177, 112, 83)
@@ -16599,37 +15949,26 @@ class MainActivity : Activity() {
     }
 
     private fun setBrandIcon(view: ImageView, engine: String, basePadding: Int? = null) {
+        view.clearColorFilter()
         view.setImageResource(when (engine) {
+            ChatEngines.ANTIGRAVITY -> R.drawable.ic_brand_antigravity
             ChatEngines.DEEPSEEK -> R.drawable.ic_brand_deepseek
             "claude-code" -> R.drawable.ic_brand_claude
             else -> R.drawable.ic_brand_codex
         })
-        view.imageTintList = ColorStateList.valueOf(brandIconTint(engine))
+        view.imageTintList = if (engine == ChatEngines.ANTIGRAVITY) null else ColorStateList.valueOf(brandIconTint(engine))
+        view.scaleType = ImageView.ScaleType.FIT_CENTER
         if (basePadding != null) {
-            // The wide whale needs more room to match the other marks optically.
-            val padding = dp((basePadding - if (engine == ChatEngines.DEEPSEEK) 2 else 0).coerceAtLeast(0))
+            // Match the marks optically while keeping their original proportions.
+            val allowance = when (engine) { ChatEngines.DEEPSEEK -> 2; ChatEngines.ANTIGRAVITY -> 1; else -> 0 }
+            val padding = dp((basePadding - allowance).coerceAtLeast(0))
             view.setPadding(padding, padding, padding, padding)
         }
     }
 
-    private fun assistantNameView(engine: String): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        val nameColor = if (engine == currentMode) ASSISTANT_NAME_ACCENT else brandIconTint(engine)
-        val mark = ImageView(this@MainActivity).apply {
-            setBrandIcon(this, engine)
-            imageTintList = ColorStateList.valueOf(nameColor)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        // A shared slot aligns names while preserving each logo's aspect ratio.
-        val iconSlot = FrameLayout(this@MainActivity).apply {
-            val size = dp(if (engine == ChatEngines.DEEPSEEK) 16 else 14)
-            addView(mark, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
-        }
-        addView(iconSlot, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(4) })
-        addView(label(ChatEngines.label(engine), 11, nameColor, true), LinearLayout.LayoutParams(WRAP, WRAP))
-    }
+    private fun assistantNameView(engine: String): LinearLayout = messageBubble.assistantName(engine,
+        if (engine == currentMode) ASSISTANT_NAME_ACCENT else brandIconTint(engine),
+        { view, mode -> setBrandIcon(view, mode) })
 
     private fun codexBrandAccent(): Int = when (themeName) {
         "lollipop" -> Color.rgb(111, 157, 197)
@@ -16644,6 +15983,7 @@ class MainActivity : Activity() {
         "聊天翻译" -> "language"
         "系统通知" -> "notifications"
         "连接" -> "link"
+        "Antigravity" -> "antigravity"
         "本机配对" -> "lock"
         "关于" -> "info"
         else -> "settings"
@@ -16653,6 +15993,7 @@ class MainActivity : Activity() {
         if (pixelTheme) pixelIconResource(icon)?.let { return it }
         if (themeName == "lollipop") return when (icon) {
             "codex" -> R.drawable.ic_brand_codex
+            "antigravity" -> R.drawable.ic_brand_antigravity
             "deepseek" -> R.drawable.ic_brand_deepseek
             "claude" -> R.drawable.ic_brand_claude
             "chat" -> R.drawable.ic_android1_chat
@@ -16709,6 +16050,7 @@ class MainActivity : Activity() {
         }
         return when (icon) {
         "codex" -> R.drawable.ic_brand_codex
+        "antigravity" -> R.drawable.ic_brand_antigravity
         "deepseek" -> R.drawable.ic_brand_deepseek
         "claude" -> R.drawable.ic_brand_claude
         "menu" -> R.drawable.ic_menu
@@ -17018,6 +16360,7 @@ class MainActivity : Activity() {
         private const val KEY_FONT_SIZE = "native_chat_font_size"
         private const val KEY_GLOBAL_FONT_ADJUSTMENT = "native_global_font_adjustment"
         private const val KEY_THEME = "native_theme"
+        private const val KEY_EXPANDED_SETTINGS_SECTIONS = "native_expanded_settings_sections"
         private const val KEY_CUSTOM_BACKGROUND = "native_custom_background_color"
         private const val KEY_CUSTOM_TEXT = "native_custom_text_color"
         private const val KEY_BACKGROUND_TRANSPARENCY = "native_background_transparency"

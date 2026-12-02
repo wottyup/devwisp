@@ -32,18 +32,12 @@ test('invalid timestamps fall back to the older section; createdAt works when up
 
 const history = { ...thread('old-member', 1), name: '你是协同群聊成员 Claude 3。群内成员：Codex 1, Claude 3。' }
 
-test('legacy member histories fold together without entering keyboard or bulk selection rows', () => {
+test('former member histories are ordinary selectable native chats', () => {
   const entries = [history, thread('ordinary', 0)]
-  const grouped = groupSidebarThreads(entries, new Set(), now)
-  assert.deepEqual(grouped.flatMap((section) => section.threads).map((entry) => entry.id), ['ordinary'])
-  assert.deepEqual(grouped.at(-1), { label: '群聊成员记录', count: 1, threads: [], collapsed: true })
-  assert.equal(entries[0], history, 'folding must preserve the original history')
-})
-
-test('expanding or searching reveals the original member conversation with its real ID', () => {
-  const grouped = groupSidebarThreads([history], new Set(), now, true)
-  assert.equal(grouped[0].collapsed, false)
-  assert.equal(grouped[0].threads[0], history)
+  const sections = groupSidebarThreads(entries, new Set(), now)
+  assert.deepEqual(sections.flatMap(section => section.threads).map(entry => entry.id), ['ordinary', 'old-member'])
+  assert.equal(sections[1].collapsed, false)
+  assert.equal(sections[1].threads[0], history)
 })
 
 test('pinned, renamed, running and ordinary collaboration mentions keep normal navigation', () => {

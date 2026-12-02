@@ -1,50 +1,52 @@
 const paneLayoutStorageKey = 'devwisp.pane-layout'
 const layoutStorageNames = ['sessionStorage', 'localStorage'] as const
-export const maxConcurrentPaneCount = 5
+export const maxConcurrentPaneCount = 10
 
-export type WorkspacePane = { kind: 'chat'; index: number } | { kind: 'collaboration'; id: string | null }
-export const workspacePaneKey = (pane: WorkspacePane) => pane.kind === 'chat' ? `chat:${pane.index}` : `group:${pane.id ?? ''}`
+export type WorkspacePane = { kind: 'chat'; index: number }
+export const workspacePaneKey = (pane: WorkspacePane) => `chat:${pane.index}`
 
 export interface PersistedPaneLayout {
   openPaneIndexes: number[]
   selectedPaneIndex: number
   threadIdsByPane: Record<string, string>
   enginesByPane: Record<string, 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'>
-  collaborationIds?: string[]
-  selectedCollaborationId?: string
   panes?: WorkspacePane[]
   selectedWorkspacePane?: string
 }
 
+export function resolveDisplayedWorkspacePanes(panes: WorkspacePane[], activePane: WorkspacePane, singlePaneMode: boolean): WorkspacePane[] {
+  if (!singlePaneMode) return panes
+  const matched = panes.find((pane) => pane.index === activePane.index)
+  return [matched ?? activePane]
+}
+
 export function restoreWorkspacePanes(layout: PersistedPaneLayout | null): WorkspacePane[] {
-  if (layout?.panes?.length) return layout.panes
-  // Earlier builds stored two separate workspaces. Restore the selected group
-  // workspace, or the original chat slots, without inventing extra windows.
-  if (layout?.selectedCollaborationId && layout.collaborationIds?.length) {
-    return layout.collaborationIds.map((id) => ({ kind: 'collaboration', id }))
-  }
+  const panes = layout?.panes?.filter((pane) => pane.kind === 'chat')
+  if (panes?.length) return panes
   return (layout?.openPaneIndexes.length ? layout.openPaneIndexes : [0]).map((index) => ({ kind: 'chat', index }))
 }
+
+const validIndex = (index: unknown): index is number => typeof index === 'number'
+  && Number.isInteger(index) && index >= 0 && index < maxConcurrentPaneCount
 
 function parsePaneLayout(value: string | null): PersistedPaneLayout | null {
   if (!value) return null
   const parsed = JSON.parse(value) as Record<string, unknown>
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-
-  // Pane IDs are stable slots. A narrower viewport must not discard panes
-  // opened on desktop, including layouts whose first pane is no longer 0.
-  const openPaneIndexes = Array.isArray(parsed.openPaneIndexes)
-    ? [...new Set(parsed.openPaneIndexes.filter((index): index is number => typeof index === 'number'
-      && Number.isInteger(index) && index >= 0 && index < maxConcurrentPaneCount))]
-    : []
+  if (!Array.isArray(parsed.openPaneIndexes) && !Array.isArray(parsed.panes)) return null
+  const savedPanes = Array.isArray(parsed.panes) ? parsed.panes : []
+  const chatIndexes = savedPanes.flatMap((pane) => pane && pane.kind === 'chat' && validIndex(pane.index) ? [pane.index as number] : [])
+  // Retired workspace panes are discarded; their original native chat slots survive.
+  const openPaneIndexes = [...new Set([...(Array.isArray(parsed.openPaneIndexes) ? parsed.openPaneIndexes.filter(validIndex) : []), ...chatIndexes])]
+  if (!openPaneIndexes.length) openPaneIndexes.push(0)
   const requestedSelection = parsed.selectedPaneIndex
-  const selectedPaneIndex = typeof requestedSelection === 'number' && openPaneIndexes.includes(requestedSelection)
-    ? requestedSelection : openPaneIndexes[0] ?? 0
+  const selectedPaneIndex = validIndex(requestedSelection) && openPaneIndexes.includes(requestedSelection)
+    ? requestedSelection : openPaneIndexes[0]
   const savedThreads = parsed.threadIdsByPane && typeof parsed.threadIdsByPane === 'object' && !Array.isArray(parsed.threadIdsByPane)
     ? parsed.threadIdsByPane as Record<string, unknown> : {}
   const threadIdsByPane = Object.fromEntries(openPaneIndexes.flatMap((index) => {
     const threadId = savedThreads[String(index)]
-    return typeof threadId === 'string' && threadId.trim().length > 0 && threadId.length <= 512
+    return typeof threadId === 'string' && threadId.trim().length > 0 && threadId.length <= 512 && !threadId.trim().startsWith('collaboration:')
       ? [[String(index), threadId.trim()]] : []
   }))
   const savedEngines = parsed.enginesByPane && typeof parsed.enginesByPane === 'object' && !Array.isArray(parsed.enginesByPane)
@@ -54,35 +56,13 @@ function parsePaneLayout(value: string | null): PersistedPaneLayout | null {
     const engine = savedEngines[String(index)]
     if (engine === 'codex' || engine === 'claude-code' || engine === 'deepseek-harness' || engine === 'antigravity') enginesByPane[String(index)] = engine
   }
-  const collaborationIds = Array.isArray(parsed.collaborationIds)
-    ? [...new Set(parsed.collaborationIds.filter((id): id is string => typeof id === 'string'
-      && id.trim().length > 0 && id.length <= 512).map((id) => id.trim()))].slice(0, maxConcurrentPaneCount)
-    : []
-  const selectedCollaborationId = typeof parsed.selectedCollaborationId === 'string'
-    && collaborationIds.includes(parsed.selectedCollaborationId) ? parsed.selectedCollaborationId : undefined
-  const panes: WorkspacePane[] = []
-  if (Array.isArray(parsed.panes)) {
-    const seen = new Set<string>()
-    for (const entry of parsed.panes) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-      const pane = entry as WorkspacePane
-      if (pane.kind === 'chat' ? !openPaneIndexes.includes(pane.index)
-        : pane.kind !== 'collaboration' || (pane.id !== null && !collaborationIds.includes(pane.id))) continue
-      const key = workspacePaneKey(pane)
-      if (seen.has(key)) continue
-      seen.add(key)
-      panes.push(pane.kind === 'chat' ? { kind: 'chat', index: pane.index } : { kind: 'collaboration', id: pane.id })
-      if (panes.length >= maxConcurrentPaneCount) break
-    }
+  const orderedIndexes = [...new Set([...chatIndexes, ...openPaneIndexes])]
+  const panes: WorkspacePane[] = orderedIndexes.map((index) => ({ kind: 'chat', index }))
+  return {
+    openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, panes,
+    selectedWorkspacePane: panes.some((pane) => workspacePaneKey(pane) === parsed.selectedWorkspacePane)
+      ? parsed.selectedWorkspacePane as string : `chat:${selectedPaneIndex}`,
   }
-  if (!openPaneIndexes.length && !collaborationIds.length && !panes.length) return null
-  const layout: PersistedPaneLayout = { openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, collaborationIds, selectedCollaborationId }
-  if (panes.length) {
-    layout.panes = panes
-    layout.selectedWorkspacePane = panes.some((pane) => workspacePaneKey(pane) === parsed.selectedWorkspacePane)
-      ? parsed.selectedWorkspacePane as string : workspacePaneKey(panes[0])
-  }
-  return layout
 }
 
 export function readPersistedPaneLayout(): PersistedPaneLayout | null {
@@ -100,11 +80,11 @@ export function readPersistedPaneLayout(): PersistedPaneLayout | null {
 
 export function savePersistedPaneLayout(layout: PersistedPaneLayout) {
   if (typeof window === 'undefined') return
-  const value = JSON.stringify(layout)
+  const normalized = parsePaneLayout(JSON.stringify(layout))
+  if (!normalized) return
+  const value = JSON.stringify(normalized)
   for (const storageName of layoutStorageNames) {
     try {
-      // The tab snapshot survives reload without another tab overwriting it.
-      // Keep the shared copy for reopening the site and for older builds.
       window[storageName].setItem(paneLayoutStorageKey, value)
     } catch {
       // A full localStorage must not prevent the session snapshot being saved.

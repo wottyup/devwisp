@@ -31,9 +31,9 @@ def normalize_usage(raw: Any, *, fresh_input: bool, allow_zero: bool = False) ->
     aliases = {
         'inputTokens': ('inputTokens', 'input_tokens', 'prompt_tokens'),
         'outputTokens': ('outputTokens', 'output_tokens', 'completion_tokens'),
-        'cacheReadTokens': ('cacheReadTokens', 'cachedInputTokens', 'cache_read_input_tokens', 'cacheReadInputTokens', 'prompt_cache_hit_tokens'),
-        'cacheWriteTokens': ('cacheWriteTokens', 'cache_creation_input_tokens', 'cacheCreationInputTokens'),
-        'reasoningTokens': ('reasoningTokens', 'reasoningOutputTokens', 'reasoning_output_tokens'),
+        'cacheReadTokens': ('cacheReadTokens', 'cachedReadTokens', 'cachedInputTokens', 'cache_read_input_tokens', 'cacheReadInputTokens', 'prompt_cache_hit_tokens'),
+        'cacheWriteTokens': ('cacheWriteTokens', 'cachedWriteTokens', 'cache_creation_input_tokens', 'cacheCreationInputTokens'),
+        'reasoningTokens': ('reasoningTokens', 'thoughtTokens', 'reasoningOutputTokens', 'reasoning_output_tokens'),
         'totalTokens': ('totalTokens', 'total_tokens'),
     }
     values = {key: next((n for alias in names if (n := count(raw.get(alias))) is not None), None)
@@ -164,6 +164,8 @@ class LocalUsageStore:
             if old:
                 values = [max(a, b) if a is not None and b is not None else a if b is None else b
                           for a, b in zip(values, (old[key] for key in _COLUMNS))]
+            if not any(value is not None for value in values):
+                return  # A placeholder message is not a usage measurement.
             if values[0] is not None and values[1] is not None:
                 values[-1] = values[0] + values[1]
             resolved_model = model or (old['model'] if old else turn['model'])
@@ -218,19 +220,23 @@ class LocalUsageStore:
         # Final CLI results and individual messages describe overlapping work.
         # Select one scope per turn, never add both. Prefer the complete result
         # when it covers at least as much reported work as individual messages.
-        cte = '''WITH candidates AS (
+        reported = f"COALESCE({','.join(_COLUMNS)}) IS NOT NULL"
+        cte = f'''WITH candidates AS (
             SELECT * FROM usage_turns WHERE started_at>=:since AND started_at<:until
                 AND (:engine='' OR engine=:engine)
                 AND (:thread='' OR thread_id=:thread)
+        ), reported AS (
+            SELECT s.* FROM usage_samples s JOIN candidates t USING(engine,thread_id,turn_id)
+            WHERE {reported}
         ), scores AS (
             SELECT s.engine,s.thread_id,s.turn_id,
                 SUM(CASE WHEN scope='request' THEN COALESCE(total_tokens,COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) ELSE 0 END) request_tokens,
                 SUM(CASE WHEN scope='summary' THEN COALESCE(total_tokens,COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) ELSE 0 END) summary_tokens,
                 SUM(scope='summary' AND total_tokens IS NOT NULL) summaries
-            FROM usage_samples s JOIN candidates t USING(engine,thread_id,turn_id)
+            FROM reported s
             GROUP BY s.engine,s.thread_id,s.turn_id
         ), effective AS (
-            SELECT s.* FROM usage_samples s JOIN scores USING(engine,thread_id,turn_id)
+            SELECT s.* FROM reported s JOIN scores USING(engine,thread_id,turn_id)
             WHERE s.scope=CASE WHEN summaries>0 AND summary_tokens>=request_tokens THEN 'summary' ELSE 'request' END
         ), samples AS (
             SELECT * FROM effective WHERE :model='' OR model=:model
@@ -262,7 +268,7 @@ class LocalUsageStore:
             daily = rows(f'''SELECT strftime('%Y-%m-%d',started_at/1000,'unixepoch',:tz) day,
                 COUNT(*) turns,{sums} FROM turns GROUP BY day ORDER BY day''')
             recent = rows('SELECT * FROM turns ORDER BY started_at DESC,engine,thread_id,turn_id LIMIT :limit OFFSET :offset')
-            model_options = [row[0] for row in self._db.execute('SELECT DISTINCT model FROM usage_samples ORDER BY model')]
+            model_options = [row[0] for row in self._db.execute(f'SELECT DISTINCT model FROM usage_samples WHERE {reported} ORDER BY model')]
             enabled_at = self._db.execute("SELECT value FROM usage_meta WHERE key='enabled_at'").fetchone()[0]
             revision = self._db.execute("SELECT value FROM usage_meta WHERE key='revision'").fetchone()[0]
 

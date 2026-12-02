@@ -1,6 +1,15 @@
 export const streamingRevealFrameMs = 24
 export const streamingRevealSmallChunkLimit = 12
 
+// While a turn is streaming, the revealed prefix must never shrink. A
+// snapshot reconcile can briefly expose shorter or replaced text (e.g. a
+// rewritten final answer); rewinding already-shown characters reads as
+// flicker or an echo. Prefer the longer held text until the stream either
+// extends past it or finalizes.
+export function streamingRevealHoldProgress(incomingText, shownText) {
+  return incomingText.length >= shownText.length ? incomingText : shownText
+}
+
 export function streamingRevealDurationMs(pendingLength) {
   if (pendingLength <= streamingRevealSmallChunkLimit) return 0
   return Math.min(360, Math.max(140, pendingLength * 3))

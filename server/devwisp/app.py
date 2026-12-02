@@ -31,13 +31,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator, model_validator
 from watchfiles import awatch
 
 from .browser_history_sync import BrowserHistorySync
 from .browser_payload import browser_event, browser_thread, browser_thread_summary
 from .thread_activity import thread_activity
-from .deepseek_harness import DeepSeekHarnessServer, is_deepseek_thread_id
+from .deepseek_harness import DeepSeekHarnessServer, HarnessWebToolsUnsupported, is_deepseek_thread_id
 from .antigravity import AntigravityServer, is_antigravity_thread_id
 from .claude_code import (
     ClaudeCodeError,
@@ -59,9 +59,7 @@ from .codex_app_server import (
     CodexThreadNotFoundError,
 )
 from .shared_state import QueueConflictError, SharedQueueService, SharedStateStore
-from .collaboration_api import install_collaboration
-from .collaboration_groups import CollaborationDispatchNotStarted
-from .collaboration_queue import CollaborationQueueEngine, GroupEngineSettings
+from .project_addresses import install_project_addresses
 from .mcp_approvals import MCPApprovalError, MCPApprovalNotFoundError, MCPApprovalStore
 from .ssh_mcp_settings import SshMcpSettingsError, SshMcpSettingsStore
 from .native_engine_config import NativeEngineConfigError, NativeEngineConfigStore
@@ -77,6 +75,11 @@ from .translation import TranslationError, TranslationService
 from .codex_proxy_usage import CodexProxyUsageError, fetch_usage as fetch_codex_proxy_usage
 from .new_api_usage import NewAPIUsageError, fetch_usage as fetch_new_api_usage
 from .local_usage import LocalUsageStore
+from .web_tools import WebToolsService
+from .web_tools_api import install_web_tools
+from .web_tools_mcp import WebToolsBroker
+from .web_tools_policy import WebToolsPolicy, enabled
+from .web_tools_settings import WebToolsSettingsStore
 
 logger = logging.getLogger(__name__)
 
@@ -486,6 +489,14 @@ class TurnRequest(BaseModel):
     claude_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     claude_permission_mode: Literal["default", "manual", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"] = "default"
     request_id: str | None = Field(default=None, min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    web_tools: WebToolsPolicy | None = None
+
+    @field_validator('web_tools', mode='before')
+    @classmethod
+    def valid_web_tools(cls, value):
+        if value is None:
+            raise ValueError('网页工具策略必须包含 search 和 fetch 布尔值。')
+        return value
 
 
 class SteerRequest(BaseModel):
@@ -504,6 +515,14 @@ class SteerRequest(BaseModel):
     claude_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     claude_permission_mode: Literal["default", "manual", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"] = "default"
     request_id: str | None = Field(default=None, min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    web_tools: WebToolsPolicy | None = None
+
+    @field_validator('web_tools', mode='before')
+    @classmethod
+    def valid_web_tools(cls, value):
+        if value is None:
+            raise ValueError('网页工具策略必须包含 search 和 fetch 布尔值。')
+        return value
 
 
 class QueuedImage(BaseModel):
@@ -541,12 +560,19 @@ class QueuedMessageRequest(BaseModel):
     claudeModel: str | None = Field(default=None, max_length=200)
     claudeEffort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     claudePermissionMode: Literal["default", "manual", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"] | None = None
-    collaborationSettings: dict[Literal['codex', 'claude-code', 'deepseek-harness'], GroupEngineSettings] | None = None
-    collaborationRecipientIds: list[str] | None = Field(default=None, min_length=1, max_length=12)
     sendAttempt: dict[str, Any] | None = None
     translation: QueuedTranslationConfig | None = None
     translationStatus: Literal["pending", "failed"] | None = None
     translationError: str | None = Field(default=None, max_length=1000)
+    webTools: WebToolsPolicy | None = None
+
+
+    @field_validator('webTools', mode='before')
+    @classmethod
+    def valid_web_tools(cls, value):
+        if value is None:
+            raise ValueError('网页工具策略必须包含 search 和 fetch 布尔值。')
+        return value
 
     @field_validator("scheduledAt")
     @classmethod
@@ -1129,19 +1155,22 @@ def workspace_text_line_count(content: str) -> int:
     return line_count
 
 
-def workspace_file_preview(base: Path, relative_path: str) -> dict[str, str | int | bool]:
-    if not relative_path or len(relative_path) > WORKSPACE_TREE_MAX_PATH_LENGTH:
+def workspace_preview_path(base: Path, path: str) -> Path:
+    """Resolve a read-only preview without changing the selected workspace."""
+    if not path or len(path) > WORKSPACE_TREE_MAX_PATH_LENGTH or "\x00" in path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件路径无效或过长")
-    normalized_parts = relative_path.replace("\\", "/").split("/")
-    if relative_path.startswith(("/", "\\")) or (len(relative_path) > 1 and relative_path[1] == ":"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请使用工作目录内的相对路径")
-    if any(part in {"", ".", ".."} for part in normalized_parts):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件路径无效")
-    candidate = workspace_path(base, relative_path)
     try:
-        resolved_relative = candidate.relative_to(base)
-    except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不能访问工作目录以外的文件") from error
+        candidate = Path(path).expanduser()
+        return (candidate if candidate.is_absolute() else base / candidate).resolve()
+    except PermissionError as error:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无法读取该路径") from error
+    except (OSError, RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件路径无效") from error
+
+
+def workspace_file_preview(base: Path, relative_path: str) -> dict[str, str | int | bool]:
+    candidate = workspace_preview_path(base, relative_path)
+    in_workspace = candidate.is_relative_to(base)
     try:
         if not candidate.is_file():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
@@ -1165,7 +1194,8 @@ def workspace_file_preview(base: Path, relative_path: str) -> dict[str, str | in
     if workspace_text_line_count(content) > WORKSPACE_FILE_PREVIEW_MAX_LINES:
         raise HTTPException(status_code=413, detail="文件行数过多，暂不支持预览")
     return {
-        "path": resolved_relative.as_posix(),
+        "path": candidate.relative_to(base).as_posix() if in_workspace else str(candidate),
+        **({"readOnly": True} if not in_workspace else {}),
         "content": content,
         "size": len(content_bytes),
         "revision": hashlib.sha256(content_bytes).hexdigest(),
@@ -1173,32 +1203,12 @@ def workspace_file_preview(base: Path, relative_path: str) -> dict[str, str | in
     }
 
 
-def workspace_image_preview(base: Path, relative_path: str, managed_image_root: Path | None = None) -> dict[str, str | int]:
-    if not relative_path or len(relative_path) > WORKSPACE_TREE_MAX_PATH_LENGTH:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片路径无效或过长")
-    is_absolute = relative_path.startswith(("/", "\\")) or (len(relative_path) > 1 and relative_path[1] == ":")
-    if is_absolute:
-        try:
-            candidate = Path(relative_path).expanduser().resolve()
-            allowed_root = managed_image_root.resolve() if managed_image_root is not None else None
-            in_managed_image_root = allowed_root is not None and candidate.is_relative_to(allowed_root)
-            in_codex_clipboard = (
-                candidate.parent == Path(tempfile.gettempdir()).resolve()
-                and candidate.stem.startswith("codex-clipboard-")
-                and candidate.suffix.lower() in IMAGE_MEDIA_TYPES
-            )
-            if not in_managed_image_root and not in_codex_clipboard:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请使用工作目录内的相对路径")
-        except HTTPException:
-            raise
-        except (OSError, RuntimeError, ValueError) as error:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不能访问工作目录以外的图片") from error
-    else:
-        normalized_parts = relative_path.replace("\\", "/").split("/")
-        if any(part in {"", ".", ".."} for part in normalized_parts):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片路径无效")
-        candidate = workspace_path(base, relative_path)
-    return _image_preview_payload(base, candidate, managed_image_root)
+def workspace_image_preview(base: Path, relative_path: str, managed_image_root: Path | None = None) -> dict[str, str | int | bool]:
+    candidate = workspace_preview_path(base, relative_path)
+    payload = _image_preview_payload(base, candidate, managed_image_root)
+    if not candidate.is_relative_to(base):
+        return {**payload, "path": str(candidate), "readOnly": True}
+    return payload
 
 
 IMAGE_VIEW_PATH_KEYS = {
@@ -1333,13 +1343,21 @@ def workspace_file_content_bytes(current: dict[str, Any], content: str) -> bytes
 
 
 def workspace_file_save(base: Path, relative_path: str, content: str, expected_revision: str) -> dict[str, str | int | bool]:
+    # Preview is intentionally broader than editing. Validate the original
+    # workspace-only save boundary before reading or comparing any content.
+    if not relative_path or len(relative_path) > WORKSPACE_TREE_MAX_PATH_LENGTH or "\x00" in relative_path:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件路径无效或过长")
+    if relative_path.startswith(("/", "\\")) or (len(relative_path) > 1 and relative_path[1] == ":"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请使用工作目录内的相对路径")
+    if any(part in {"", ".", ".."} for part in relative_path.replace("\\", "/").split("/")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件路径无效")
+    candidate = workspace_path(base, relative_path)
     current = workspace_file_preview(base, relative_path)
     current_revision = current["revision"]
     if not isinstance(current_revision, str) or not hmac.compare_digest(current_revision, expected_revision):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="文件已被其他操作修改，请重新读取后再保存")
     content_bytes = workspace_file_content_bytes(current, content)
 
-    candidate = workspace_path(base, relative_path)
     temporary_path: Path | None = None
     try:
         original_mode = stat.S_IMODE(candidate.stat().st_mode)
@@ -1884,6 +1902,23 @@ def create_app(
     deepseek = DeepSeekHarnessServer(configured_workspace, state_path.parent / "deepseek-harness.sqlite3", app_server._emit)
     antigravity = AntigravityServer(configured_workspace, state_path.parent / "antigravity.sqlite3", app_server._emit)
     local_usage = LocalUsageStore(state_path.parent / "chat-usage.sqlite3")
+    web_tools_settings = WebToolsSettingsStore(auth.state_path.parent)
+    web_tools = WebToolsService(web_tools_settings)
+    async def record_web_tool_activity(event: dict[str, Any]) -> None:
+        thread_id = event.get('threadId')
+        if not isinstance(thread_id, str):
+            return
+        if is_claude_thread_id(thread_id):
+            await claude_code.record_web_tool_activity(event)
+        elif is_deepseek_thread_id(thread_id):
+            await deepseek.record_web_tool_activity(event)
+        elif is_antigravity_thread_id(thread_id):
+            await antigravity.record_web_tool_activity(event)
+
+    web_tools_broker = WebToolsBroker(web_tools, on_activity=record_web_tool_activity)
+    claude_code.enable_web_tools(web_tools_broker)
+    deepseek.enable_web_tools(web_tools_broker)
+    antigravity.enable_web_tools(web_tools_broker)
     async def publish_local_usage(engine: str, thread_id: str) -> None:
         snapshot = await asyncio.to_thread(local_usage.query, engine=engine, thread_id=thread_id, limit=1)
         await app_server._emit({'type': 'notification', 'method': 'usage/local/updated', 'params': {
@@ -1902,6 +1937,14 @@ def create_app(
 
     def is_local_thread(thread_id: str) -> bool:
         return is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)
+
+    def validate_web_policy(thread_id: str, policy: WebToolsPolicy | dict | None, *,
+                            preset: str | None = None, check_preset: bool = False) -> None:
+        if enabled(policy) and not (is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+            raise HTTPException(status_code=422, detail='当前引擎暂不支持 DevWisp 共享网页工具。')
+        if enabled(policy) and check_preset and is_deepseek_thread_id(thread_id):
+            if reason := deepseek.web_tools_restriction(thread_id, preset):
+                raise HTTPException(status_code=422, detail=reason)
 
     native_config = NativeEngineConfigStore(
         app_server._history_home / "config.toml",
@@ -1964,66 +2007,11 @@ def create_app(
             except Exception:
                 logger.exception("Could not clean expired chat images")
 
-    async def send_collaboration_member(member, prompt, payload, steer, cwd, readonly=False):
-        settings = (payload.get('collaborationSettings') or {}).get(member['engine'], {})
-        constrained = readonly or bool(member.get('groupWorkflow') and not member.get('groupOperation'))
-        model = settings.get('model') or member.get('model') or None
-        effort = settings.get('effort') or None
-        images = [TurnImage(name=image['name'], media_type=image['mediaType'], data=image['data']) for image in payload.get('images', [])]
-        pdf_ids = [item['sourceFileId'] for item in payload.get('documents', []) if item.get('sourceFileId')]
-        thread_id = member['threadId']
-        if member['engine'] == 'codex':
-            if not steer:
-                try:
-                    await app_server.prepare_thread_for_turn(thread_id, cwd=Path(cwd))
-                except CodexRuntimeError as error:
-                    logger.warning('Could not prepare collaboration member %s before sending', thread_id, exc_info=True)
-                    raise CollaborationDispatchNotStarted('成员会话初始化失败，消息尚未发送；检查成员会话后可以继续重试。') from error
-            image_paths = save_turn_images(images, image_directory, max_storage_bytes=MAX_STORED_IMAGE_BYTES, storage_lock=image_storage_lock)
-            try:
-                prompt = prompt_with_original_pdfs(prompt, pdf_ids, pdf_attachments)
-                if steer:
-                    result = await app_server.steer_turn(thread_id, prompt, image_paths)
-                    turn_id = result.get('turnId') or result.get('turn', {}).get('id')
-                else:
-                    result = await app_server.start_turn(thread_id, prompt, image_paths, model=model, effort=effort,
-                        approval_policy='untrusted' if constrained else settings.get('approvalPolicy') or 'untrusted', cwd=Path(cwd),
-                        sandbox_policy=({'type': 'readOnly' if readonly else 'workspaceWrite'}
-                                        if constrained or not settings.get('approvalPolicy') else None))
-                    turn_id = result.get('turn', {}).get('id')
-                if not turn_id:
-                    raise CodexRuntimeError('引擎没有返回回合编号')
-                return turn_id
-            except Exception:
-                for path in image_paths:
-                    with suppress(FileNotFoundError):
-                        path.unlink()
-                raise
-        native = deepseek if member['engine'] == 'deepseek-harness' else claude_code
-        temporary, prepared, paths, attachments = prepare_claude_turn_files(prompt, images, pdf_ids, pdf_attachments, claude_attachment_root(thread_id))
-        options = {'display_prompt': prompt, 'image_paths': paths, 'attachment_paths': attachments, 'temporary_directory': temporary}
-        if steer:
-            options['request_id'] = payload['id']
-        if not steer:
-            options.update(model=model, effort=effort)
-            if member['engine'] == 'deepseek-harness':
-                mode = 'workspace-write' if constrained else settings.get('deepseekPermissionMode') or 'workspace-write'
-                options['deepseek_permission_mode'] = 'read-only' if readonly else mode
-                if settings.get('deepseekAgentPreset'):
-                    options['deepseek_agent_preset'] = settings['deepseekAgentPreset']
-            else:
-                mode = 'default' if constrained else settings.get('claudePermissionMode') or 'default'
-                options['permission_mode'] = 'plan' if readonly else mode
-        try:
-            return await (native.steer_turn if steer else native.start_turn)(thread_id, prepared, **options)
-        except Exception:
-            if temporary is not None:
-                shutil.rmtree(temporary, ignore_errors=True)
-            raise
 
     async def send_queued_turn(thread_id: str, payload: dict[str, Any], steer: bool) -> str | None:
+        validate_web_policy(thread_id, payload.get('webTools'), preset=payload.get('deepseekAgentPreset'), check_preset=True)
         if thread_id.startswith('collaboration:'):
-            return await shared_queue.collaboration_engine.deliver(thread_id, payload, steer)
+            raise CodexRuntimeError('群功能已移除，旧群消息不会发送。')
         images = [TurnImage(name=image["name"], media_type=image["mediaType"], data=image["data"]) for image in payload["images"]]
         pdf_ids = [document["sourceFileId"] for document in payload.get("documents", []) if document.get("sourceFileId")]
         if is_local_thread(thread_id):
@@ -2040,6 +2028,7 @@ def create_app(
                     attachment_paths=attachment_paths,
                     temporary_directory=turn_directory,
                     request_id=payload["id"],
+                    web_tools=payload.get('webTools'),
                     model=payload.get("model") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeModel"),
                     effort=payload.get("effort") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeEffort"),
                     **({"deepseek_agent_preset": payload.get("deepseekAgentPreset"), "deepseek_permission_mode": payload.get("deepseekPermissionMode") or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(payload.get("approvalPolicy"), "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
@@ -2107,6 +2096,7 @@ def create_app(
                 logger.info("Removed DevWisp's obsolete global Claude permission hook")
         except PermissionPromptError:
             logger.exception("Could not remove the obsolete global Claude permission hook")
+        await web_tools_broker.start()
         await terminal_handoff.start()
         await permission_broker.start()
         try:
@@ -2121,7 +2111,6 @@ def create_app(
         image_reaper = asyncio.create_task(reap_expired_message_images())
         terminal_reaper = asyncio.create_task(reap_tmux_terminal_sessions())
         shared_queue.start()
-        collaboration.start()
         try:
             yield
         finally:
@@ -2131,11 +2120,11 @@ def create_app(
             terminal_reaper.cancel()
             with suppress(asyncio.CancelledError):
                 await terminal_reaper
-            await collaboration.close()
             await shared_queue.close()
             await antigravity.close()
             await deepseek.close()
             await claude_code.close()
+            await web_tools_broker.close()
             for terminal_session in tuple(terminal_sessions):
                 await terminal_session.close()
             history_watcher.cancel()
@@ -2151,7 +2140,11 @@ def create_app(
             shared_state.close()
             shutil.rmtree(runtime_directory, ignore_errors=True)
 
-    app = FastAPI(title="DevWisp", version="0.152.0-dev.1", lifespan=lifespan)
+    try:
+        application_version = json.loads((Path(__file__).resolve().parents[2] / 'package.json').read_text())['version']
+    except (OSError, ValueError, KeyError):
+        application_version = '0.161.0-dev.1'
+    app = FastAPI(title="DevWisp", version=application_version, lifespan=lifespan)
     app.state.codex = app_server
     app.state.claude_code = claude_code
     app.state.deepseek = deepseek
@@ -2162,11 +2155,8 @@ def create_app(
     app.state.pdf_attachments = pdf_attachments
     app.state.message_image_directory = image_directory
     app.state.shared_state = shared_state
+    app.state.project_addresses = install_project_addresses(app, shared_state.connection)
     app.state.shared_queue = shared_queue
-    collaboration = install_collaboration(app, shared_state.connection, app_server, claude_code, deepseek, workspace_base_for_cwd, shared_queue, send_collaboration_member)
-    collaboration.health_url = native_gateway_url.rstrip('/') + '/health'
-    shared_queue.collaboration_engine = CollaborationQueueEngine(collaboration, shared_queue, send_collaboration_member)
-    app.state.collaboration = collaboration
     app.state.mcp_approvals = mcp_approvals
     app.state.ssh_mcp_settings = ssh_mcp_settings
     app.state.terminal_handoff = terminal_handoff
@@ -2175,6 +2165,10 @@ def create_app(
     app.state.native_config = native_config
     app.state.native_profiles = native_profiles
     app.state.native_gateway = native_gateway
+    app.state.web_tools_settings = web_tools_settings
+    app.state.web_tools = web_tools
+    app.state.web_tools_broker = web_tools_broker
+    install_web_tools(app, app.state.web_tools_settings, app.state.web_tools)
     browser_history_sync = BrowserHistorySync()
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(
@@ -2188,7 +2182,7 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
-        if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/")):
+        if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/", "/api/v1/web-tools/")):
             # Pydantic's default error body can echo the submitted API key.
             return JSONResponse({"detail": "配置字段无效或缺失，请检查填写内容后重试。"}, status_code=422)
         return await request_validation_exception_handler(request, error)
@@ -2201,25 +2195,13 @@ def create_app(
             token = authorization.removeprefix("Bearer ").strip()
             if not auth.accepts(token):
                 return JSONResponse({"detail": "需要配对码"}, status_code=status.HTTP_401_UNAUTHORIZED)
-        if request.method in {"POST", "DELETE", "PUT", "PATCH"}:
-            owned = re.fullmatch(r"/api/v1/codex/(threads|queue|terminal/handoff)/([^/]+)(?:/(.*))?", request.url.path)
-            if owned:
-                if owned[1] == 'queue' and owned[2].startswith('collaboration:'):
-                    try:
-                        collaboration.group(owned[2].removeprefix('collaboration:'))
-                    except (KeyError, ValueError):
-                        return JSONResponse({'detail': '协同群聊不存在'}, status_code=404)
-                # A request may already be waiting when a conversation is
-                # adopted. Recheck ownership inside the same admission lock.
-                async with collaboration.member_lock(owned[2]):
-                    if collaboration.store.owner(owned[2]):
-                        action = owned[3] or ""
-                        allowed = owned[1] == "threads" and (action in {"resume", "name", "pin"} or action.startswith("permission/"))
-                        if not allowed:
-                            return JSONResponse({"detail": "这是协同任务的成员会话，请在协同工作区补充要求或暂停任务。"}, status_code=409)
-                    return await call_next(request)
+        if request.url.path.startswith('/api/v1/collaboration/'):
+            return JSONResponse({'detail': '群功能已移除，原成员会话仍可单独使用。'}, status_code=410)
+        retired = re.fullmatch(r'/api/v1/codex/(?:threads|queue|terminal/handoff)/(collaboration:[^/]+)(?:/.*)?', request.url.path)
+        if retired:
+            return JSONResponse({'detail': '群功能已移除，旧群消息不会发送。'}, status_code=410)
         response = await call_next(request)
-        if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/")):
+        if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/", "/api/v1/web-tools/")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -2590,6 +2572,20 @@ def create_app(
     async def deepseek_questions() -> dict[str, Any]:
         return {"requests": deepseek.questions.requests()}
 
+    @app.get("/api/v1/questions")
+    async def agent_questions() -> dict[str, Any]:
+        return {"requests": deepseek.questions.requests() + antigravity.questions.requests()}
+
+    @app.post("/api/v1/questions/{thread_id}/{question_id}")
+    async def answer_agent_question(thread_id: str, question_id: str, body: dict[str, Any]) -> dict[str, bool]:
+        try:
+            if not (is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+                raise ClaudeCodeError('该对话不支持此问题，请刷新后重试。')
+            local_engine(thread_id).questions.respond(thread_id, question_id, body)
+        except ClaudeCodeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+        return {"answered": True}
+
     @app.post("/api/v1/deepseek/threads/{thread_id}/questions/{question_id}")
     async def answer_deepseek_question(thread_id: str, question_id: str, body: dict[str, Any]) -> dict[str, bool]:
         try:
@@ -2761,7 +2757,7 @@ def create_app(
         )
 
     @app.get("/api/v1/codex/workspace/image")
-    async def workspace_image(cwd: str | None = None, path: str = "") -> dict[str, str | int]:
+    async def workspace_image(cwd: str | None = None, path: str = "") -> dict[str, str | int | bool]:
         base = workspace_base_for_cwd(app_server.workspace, cwd)
         return workspace_image_preview(base, path, image_directory)
 
@@ -2832,10 +2828,10 @@ def create_app(
                     if thread_id in workspaces:
                         summary["cwd"] = workspaces[thread_id]
                 result.append(summary)
-            return [thread for thread in [*result, *claude_threads] if not collaboration.store.owner(thread["id"])]
+            return [*result, *claude_threads]
         except CodexRuntimeError as error:
             logger.warning("Could not list Codex threads while returning Claude Code chats: %s", error)
-            return [thread for thread in claude_threads if not collaboration.store.owner(thread["id"])]
+            return claude_threads
 
     @app.get("/api/v1/codex/models")
     async def list_models() -> list[dict[str, Any]]:
@@ -2917,8 +2913,11 @@ def create_app(
                 claude_code.schedule_native_refresh()
                 thread = await local_engine(thread_id).read_thread(thread_id)
                 if turn_id is not None or activity_only:
+                    # Local engines share this event callback/cache with Codex;
+                    # their plain history omits ordinary live tool operations.
+                    thread = app_server._live_activity.overlay(thread)
                     return thread_activity(thread, turn_id)
-                thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread) if not collaboration.store.owner(thread_id) else None
+                thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread)
                 response = browser_history_sync.response(thread, since)
                 return tail_thread_history(response, tail_turns if since is None else None)
             except ClaudeThreadNotFoundError as error:
@@ -2936,7 +2935,7 @@ def create_app(
             if turn_id is not None or activity_only:
                 return thread_activity(thread, turn_id)
             thread = browser_thread(thread)
-            thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread) if not collaboration.store.owner(thread_id) else None
+            thread["continuationTurnId"] = shared_queue.continuation_turn_id(thread_id, thread)
             thread["canInterrupt"] = app_server.can_interrupt_thread(thread_id)
             if revision is not None:
                 thread.setdefault("historyRevision", revision)
@@ -3027,11 +3026,7 @@ def create_app(
 
     def queue_payload(thread_id: str, body: QueuedMessageRequest) -> dict:
         payload = body.model_dump(exclude_none=True)
-        if thread_id.startswith('collaboration:'):
-            try:
-                return shared_queue.collaboration_engine.prepare_payload(thread_id, payload)
-            except ValueError as error:
-                raise HTTPException(422, str(error)) from error
+        validate_web_policy(thread_id, payload.get('webTools'), preset=payload.get('deepseekAgentPreset'), check_preset=True)
         return payload
 
     @app.post("/api/v1/codex/queue/{thread_id}/submit")
@@ -3331,16 +3326,13 @@ def create_app(
         thread_id: str, direct: bool, callback: Callable[[], Awaitable[dict[str, Any]]], *, ensure_idle: bool = False,
     ) -> dict[str, Any]:
         async with shared_queue.delivery_lock(thread_id):
-            # Idempotent callbacks survive HTTP disconnects. Check again here
-            # in case adoption completed after their requester disappeared.
-            if collaboration.store.owner(thread_id):
-                raise HTTPException(status_code=409, detail="这是协同任务的成员会话，请在协同工作区补充要求或暂停任务。")
             if direct and ensure_idle and await shared_queue._active_turn_id(thread_id):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="回复已经开始，请重新发送。")
             return await callback()
 
     @app.post("/api/v1/codex/threads/{thread_id}/turns")
     async def start_turn(thread_id: str, body: TurnRequest) -> dict[str, Any]:
+        validate_web_policy(thread_id, body.web_tools, preset=body.deepseek_agent_preset, check_preset=True)
         prompt = body.prompt.strip()
         if not prompt and not body.images and not body.pdf_attachments:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="请填写消息或附加图片")
@@ -3359,6 +3351,7 @@ def create_app(
                         attachment_paths=attachment_paths,
                         temporary_directory=turn_directory,
                         request_id=body.request_id,
+                        web_tools=body.web_tools.model_dump() if body.web_tools else None,
                         model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
                         effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
                         **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
@@ -3381,6 +3374,8 @@ def create_app(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
             except ClaudeThreadNotFoundError as error:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+            except HarnessWebToolsUnsupported as error:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
             except ClaudeCodeError as error:
                 raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
@@ -3412,17 +3407,21 @@ def create_app(
 
     @app.post("/api/v1/codex/threads/{thread_id}/continue")
     async def continue_interrupted_turn(thread_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        if collaboration.store.owner(thread_id):
-            raise HTTPException(status_code=409, detail="这是协同任务的成员会话，请在协同工作区继续任务。")
         interrupted_turn_id = body.get("interrupted_turn_id") if body else None
         if interrupted_turn_id is not None and (not isinstance(interrupted_turn_id, str) or not interrupted_turn_id.strip() or len(interrupted_turn_id) > 512):
             raise HTTPException(status_code=422, detail="中断回复编号无效。")
+        if body is not None and 'webTools' in body:
+            try:
+                policy = WebToolsPolicy.model_validate(body['webTools'])
+            except ValidationError as error:
+                raise HTTPException(status_code=422, detail='网页工具策略无效。') from error
+            validate_web_policy(thread_id, policy, preset=body.get('deepseekAgentPreset'), check_preset=True)
         payload = None
         if is_local_thread(thread_id):
             try:
                 payload = QueuedMessageRequest.model_validate(body).model_dump(exclude_none=True)
             except ValidationError as error:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=error.errors()) from error
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=error.errors(include_context=False)) from error
         try:
             turn_id = await shared_queue.continue_paused(thread_id, payload, interrupted_turn_id=interrupted_turn_id)
         except QueueConflictError as error:
@@ -3443,6 +3442,7 @@ def create_app(
 
     @app.post("/api/v1/codex/threads/{thread_id}/steer")
     async def steer_turn(thread_id: str, body: SteerRequest) -> dict[str, str | None]:
+        validate_web_policy(thread_id, body.web_tools)
         prompt = body.prompt.strip()
         if not prompt and not body.images and not body.pdf_attachments:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="请填写消息或附加图片")
@@ -3461,6 +3461,7 @@ def create_app(
                         attachment_paths=attachment_paths,
                         temporary_directory=turn_directory,
                         request_id=body.request_id,
+                        web_tools=body.web_tools.model_dump() if body.web_tools else None,
                         model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
                         effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
                         **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
@@ -3492,6 +3493,8 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         except ClaudeThreadNotFoundError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except HarnessWebToolsUnsupported as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
         except ClaudeCodeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
@@ -3524,6 +3527,8 @@ def create_app(
             queue.put_nowait({"type": "claude/permission/request", "params": params})
         for params in deepseek.questions.requests():
             queue.put_nowait({"type": "deepseek/question/request", "params": params})
+        for params in antigravity.questions.requests():
+            queue.put_nowait({"type": "agent/question/request", "params": params})
         send_lock = asyncio.Lock()
         tasks: list[asyncio.Task[None]] = []
 

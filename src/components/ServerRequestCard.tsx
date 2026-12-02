@@ -1,10 +1,11 @@
-import { QuestionFields } from './QuestionFields'
-import { QuestionAnswerImages, useQuestionAnswerImages } from './QuestionAnswerImages'
-import { ui, useUiLanguage } from '../lib/uiLanguage'
+import { Check, X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { AlertTriangle, Check, X } from 'lucide-react'
-import type { MCPApprovalScope } from '../lib/devwispClient'
 import { codexApprovalType } from '../lib/approvalTypeMemory'
+import type { MCPApprovalScope } from '../lib/devwispClient'
+import { ui, useUiLanguage } from '../lib/uiLanguage'
+import { ApprovalCard } from './ApprovalCard'
+import { QuestionAnswerImages, useQuestionAnswerImages } from './QuestionAnswerImages'
+import { QuestionFields } from './QuestionFields'
 
 type Decision = 'accept' | 'decline' | 'cancel'
 type RequestResponse = Decision | Record<string, unknown>
@@ -197,8 +198,7 @@ export function ServerRequestCard({ token, request, source, sourceIsCurrent, onO
   const isToolQuestion = request.method === 'item/tool/requestUserInput'
   const rememberType = codexApprovalType(request)
   const title = isMcp ? ui('MCP 工具需要你的批准') : isToolQuestion ? ui('Codex 需要你的回答') : ui('Codex 需要你的批准')
-  return <div className="approval-card" role="alert">
-    <div className="approval-card__heading"><AlertTriangle size={17} /><strong>{title}</strong></div>
+  return <ApprovalCard title={title}>
     {source ? <button className="approval-card__source" type="button" onClick={onOpenSource} disabled={sourceIsCurrent} title={sourceIsCurrent ? ui('来自当前对话') : ui('打开请求审批的对话')}>{ui("来自：")}{source}</button> : null}
     {isMcp ? <McpElicitationFields params={request.params} approvalScope={request.approvalScope} onRespond={onRespond} />
       : isToolQuestion ? <ToolQuestionFields token={token} questions={toolQuestions(request.params.questions)} onRespond={onRespond} />
@@ -213,5 +213,5 @@ export function ServerRequestCard({ token, request, source, sourceIsCurrent, onO
           </div>
           {rememberType ? <small>{ui(rememberType.label)} · {ui('在本浏览器所有聊天中生效，可在设置 → 自动批准中撤销。')}</small> : null}
         </>}
-  </div>
+  </ApprovalCard>
 }

@@ -2,7 +2,7 @@ import { QuestionFields } from './QuestionFields'
 import { QuestionAnswerImages, useQuestionAnswerImages } from './QuestionAnswerImages'
 import { useRef, useState } from 'react'
 import { Check, X } from 'lucide-react'
-import { ui, useUiLanguage } from '../lib/uiLanguage'
+import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
 import type { HarnessQuestionRequest, HarnessQuestionResponse } from '../lib/devwispClient'
 
 interface Props {
@@ -13,6 +13,7 @@ interface Props {
 
 export function HarnessQuestionCard({ token, request, onRespond }: Props) {
   useUiLanguage()
+  const engine = request.threadId.startsWith('antigravity:') ? 'Antigravity' : 'DeepSeek'
   const [answers, setAnswers] = useState<Record<string, { selected: string[]; custom?: string }>>({})
   const [submitting, setSubmitting] = useState(false)
   const [customOpen, setCustomOpen] = useState<Record<string, boolean>>({})
@@ -41,10 +42,10 @@ export function HarnessQuestionCard({ token, request, onRespond }: Props) {
   const complete = request.questions.length > 0 && request.questions.every((q) =>
     customOpen[q.id] && !q.multiSelect ? Boolean(answers[q.id]?.custom?.trim() || images.has(q.id))
       : Boolean(answers[q.id]?.selected.length || answers[q.id]?.custom?.trim() || (!q.options?.length || customOpen[q.id]) && images.has(q.id)))
-  return <form className="message-choices" aria-label={ui('DeepSeek 提问与计划审核')} onSubmit={(event) => { event.preventDefault(); void respond() }} onKeyDown={(event) => {
+  return <form className="message-choices" aria-label={uiFormat('{0} 提问与计划审核', engine)} onSubmit={(event) => { event.preventDefault(); void respond() }} onKeyDown={(event) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void respond(true) }
   }}>
-    <div className="message-choices__heading"><strong>{request.questions.some((q) => q.intent?.kind === 'plan-review') ? ui('DeepSeek 计划审核') : ui('快速选择')}</strong></div>
+    <div className="message-choices__heading"><strong>{request.questions.some((q) => q.intent?.kind === 'plan-review') ? uiFormat('{0} 计划审核', engine) : ui('快速选择')}</strong></div>
     <div className="message-choices__groups">
       {request.questions.map((q) => <QuestionFields key={q.id} title={q.header || q.question}
         description={q.header ? q.question : undefined} detail={q.detail} multiple={q.multiSelect} disabled={submitting || images.busy}

@@ -32,19 +32,25 @@ export function clampOverlayRect(rect: OverlayRect, bounds: OverlayBounds): Over
   }
 }
 
-export function defaultOverlayRect(bounds: OverlayBounds): OverlayRect {
+export function defaultOverlayRect(bounds: OverlayBounds, placement: 'center' | 'right' = 'center'): OverlayRect {
   const rect = clampOverlayRect({ x: 0, y: 0, width: Math.min(960, bounds.width * .86), height: Math.min(720, bounds.height * .82) }, bounds)
-  return { ...rect, x: (bounds.width - rect.width) / 2, y: (bounds.height - rect.height) / 2 }
+  return { ...rect, x: (bounds.width - rect.width) / (placement === 'right' ? 1 : 2), y: (bounds.height - rect.height) / 2 }
 }
 
-export function resizeOverlayRect(rect: OverlayRect, deltaWidth: number, deltaHeight: number, bounds: OverlayBounds): OverlayRect {
+export function resizeOverlayRect(rect: OverlayRect, deltaWidth: number, deltaHeight: number, bounds: OverlayBounds, edge: 'left' | 'right' = 'right', verticalEdge: 'top' | 'bottom' = 'bottom'): OverlayRect {
   const start = clampOverlayRect(rect, bounds)
-  const availableWidth = bounds.width - start.x
-  const availableHeight = bounds.height - start.y
+  const right = start.x + start.width
+  const availableWidth = edge === 'left' ? right : bounds.width - start.x
+  const bottom = start.y + start.height
+  const availableHeight = verticalEdge === 'top' ? bottom : bounds.height - start.y
+  const width = clamp(start.width + (edge === 'left' ? -deltaWidth : deltaWidth), Math.min(minimumWidth, availableWidth), availableWidth)
+  const height = clamp(start.height + (verticalEdge === 'top' ? -deltaHeight : deltaHeight), Math.min(minimumHeight, availableHeight), availableHeight)
   return {
     ...start,
-    width: clamp(start.width + deltaWidth, Math.min(minimumWidth, availableWidth), availableWidth),
-    height: clamp(start.height + deltaHeight, Math.min(minimumHeight, availableHeight), availableHeight),
+    y: verticalEdge === 'top' ? bottom - height : start.y,
+    x: edge === 'left' ? right - width : start.x,
+    width,
+    height,
   }
 }
 

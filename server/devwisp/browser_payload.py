@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .web_activity import web_activity
+from .web_tools_policy import display_policy_snapshot
+
 
 def _pick(value: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
     return {key: value[key] for key in fields if key in value}
@@ -138,7 +141,8 @@ def browser_item(item: dict[str, Any]) -> dict[str, Any]:
             result["commandActions"] = command_actions
     elif item_type in {"mcptoolcall", "dynamictoolcall", "collabagenttoolcall"}:
         result.update(_pick(item, ("server", "tool", "name", "namespace")))
-        terminal_tool = item.get("server") in {"devwisp_terminal", "code_remote_terminal"} or any(
+        server = item.get("server")
+        terminal_tool = (isinstance(server, str) and server in {"devwisp_terminal", "code_remote_terminal"}) or any(
             server_name in str(item.get("tool", ""))
             for server_name in ("devwisp_terminal", "code_remote_terminal")
         )
@@ -169,6 +173,13 @@ def browser_item(item: dict[str, Any]) -> dict[str, Any]:
             result["arguments"] = safe_arguments
     elif item_type == "websearch":
         result.update(_pick(item, ("query",)))
+    activity = web_activity(item)
+    if activity is not None:
+        result['webActivity'] = activity
+        # ACP fetch is the only generic native kind used to recognise a web
+        # request; keep it so repeated projection remains idempotent.
+        if item.get('server') == 'antigravity' and item.get('nativeKind') == 'fetch':
+            result['nativeKind'] = 'fetch'
     return result
 
 
@@ -177,6 +188,9 @@ def browser_turn(turn: dict[str, Any], *, include_items: bool) -> dict[str, Any]
         "id", "threadId", "status", "startedAt", "completedAt", "durationMs", "error",
         "model", "effort", "reasoningEffort", "reasoning_effort",
     ))
+    policy = display_policy_snapshot(turn.get('webTools'))
+    if policy is not None:
+        result['webTools'] = policy
     if include_items:
         result["items"] = [
             browser_item(item)

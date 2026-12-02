@@ -11,9 +11,11 @@ from .claude_code import ClaudeCodeError
 
 
 class HarnessQuestionBroker:
-    def __init__(self, emit: Any, record_answer: Callable[[dict, dict], dict] | None = None) -> None:
+    def __init__(self, emit: Any, record_answer: Callable[[dict, dict], dict] | None = None,
+                 *, event_prefix: str = 'deepseek') -> None:
         self.emit = emit
         self.record_answer = record_answer
+        self.event_prefix = event_prefix
         self.pending: dict[str, tuple[dict, asyncio.Future]] = {}
 
     def requests(self, thread_id: str | None = None) -> list[dict]:
@@ -29,7 +31,7 @@ class HarnessQuestionBroker:
         future = asyncio.get_running_loop().create_future()
         self.pending[question_id] = (request, future)
         try:
-            await self.emit({'type': 'deepseek/question/request', 'params': request})
+            await self.emit({'type': f'{self.event_prefix}/question/request', 'params': request})
             while True:
                 if future.done():
                     response, event = future.result()
@@ -43,7 +45,7 @@ class HarnessQuestionBroker:
             self.pending.pop(question_id, None)
             if not future.done():
                 future.cancel()
-            await self.emit({'type': 'deepseek/question/resolved', 'params': {
+            await self.emit({'type': f'{self.event_prefix}/question/resolved', 'params': {
                 'threadId': thread_id, 'questionId': question_id}})
 
     def respond(self, thread_id: str, question_id: str, response: dict) -> None:

@@ -91,7 +91,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.workspace-browser-panel').clientWidth > 320)
   const columns = () => grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length)
   const wideColumns = await columns()
-  const corner = window.getByRole('button', { name: '调整浮窗大小', exact: true })
+  const corner = window.getByRole('button', { name: '从右下角调整浮窗大小', exact: true })
   await corner.focus()
   for (let i = 0; i < 7; i++) await corner.press('Shift+ArrowLeft')
   assert(await columns() < wideColumns, 'column count follows window width')

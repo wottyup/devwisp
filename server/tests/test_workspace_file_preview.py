@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import os
 import tempfile
 import unittest
@@ -13,12 +14,17 @@ from devwisp.app import (
     WORKSPACE_FILE_PREVIEW_MAX_BYTES,
     WORKSPACE_FILE_PREVIEW_MAX_LINES,
     WORKSPACE_TREE_MAX_ENTRIES,
+    WORKSPACE_TREE_MAX_PATH_LENGTH,
+    MAX_IMAGE_BYTES,
     WorkspaceFileSaveRequest,
     create_app,
     workspace_base_for_cwd,
     workspace_directory_tree,
     workspace_file_preview,
     workspace_file_save,
+    workspace_image_preview,
+    workspace_download_path,
+    codex_viewed_image_preview,
 )
 
 
@@ -109,14 +115,39 @@ class WorkspaceFilePreviewTests(unittest.TestCase):
             self.assertEqual(rejected.exception.status_code, 403)
             self.assertEqual(outside.read_text(encoding="utf-8"), "outside")
 
-    def test_rejects_parent_traversal_and_absolute_paths(self) -> None:
-        with self.assertRaises(HTTPException) as traversal:
-            workspace_file_preview(self.workspace, "../outside.txt")
-        with self.assertRaises(HTTPException) as absolute:
-            workspace_file_preview(self.workspace, str(self.workspace / "inside.txt"))
+    def test_previews_external_absolute_and_parent_paths_as_read_only(self) -> None:
+        base = self.workspace / "project"
+        base.mkdir()
+        outside = self.workspace / "AGENTS.md"
+        outside.write_text("Temporary preview fixture.\n", encoding="utf-8")
+        for path in (str(outside), "../AGENTS.md"):
+            with self.subTest(path=path):
+                preview = workspace_file_preview(base, path)
+                self.assertEqual(preview["path"], str(outside.resolve()))
+                self.assertEqual(preview["content"], "Temporary preview fixture.\n")
+                self.assertIs(preview["readOnly"], True)
+                with self.assertRaises(HTTPException) as rejected:
+                    workspace_file_save(base, path, "must not overwrite", str(preview["revision"]))
+                self.assertEqual(rejected.exception.status_code, 400)
+                with self.assertRaises(HTTPException):
+                    workspace_download_path(base, path)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "Temporary preview fixture.\n")
 
-        self.assertEqual(traversal.exception.status_code, 400)
-        self.assertEqual(absolute.exception.status_code, 400)
+    def test_absolute_internal_preview_keeps_the_existing_editable_relative_path(self) -> None:
+        source = self.workspace / "inside.txt"
+        source.write_text("before", encoding="utf-8")
+        preview = workspace_file_preview(self.workspace, str(source))
+        self.assertEqual(preview["path"], "inside.txt")
+        self.assertNotIn("readOnly", preview)
+        workspace_file_save(self.workspace, str(preview["path"]), "after", str(preview["revision"]))
+        self.assertEqual(source.read_text(encoding="utf-8"), "after")
+
+    def test_external_save_is_rejected_before_any_preview_read(self) -> None:
+        for path in (str(self.workspace / "outside.txt"), "../outside.txt"):
+            with self.subTest(path=path), patch("devwisp.app.workspace_file_preview") as preview:
+                with self.assertRaises(HTTPException):
+                    workspace_file_save(self.workspace, path, "bad write", "0" * 64)
+                preview.assert_not_called()
 
     def test_reads_hidden_and_previously_ignored_paths(self) -> None:
         (self.workspace / ".env").write_text("secret", encoding="utf-8")
@@ -164,7 +195,7 @@ class WorkspaceFilePreviewTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 404)
 
-    def test_rejects_symlinks_that_resolve_outside_the_workspace(self) -> None:
+    def test_previews_external_symlink_targets_with_the_resolved_path(self) -> None:
         with tempfile.TemporaryDirectory() as outside_directory:
             outside = Path(outside_directory) / "outside.txt"
             outside.write_text("outside", encoding="utf-8")
@@ -174,10 +205,57 @@ class WorkspaceFilePreviewTests(unittest.TestCase):
             except (OSError, NotImplementedError):
                 self.skipTest("symbolic links are unavailable")
 
-            with self.assertRaises(HTTPException) as error:
-                workspace_file_preview(self.workspace, "linked.txt")
+            preview = workspace_file_preview(self.workspace, "linked.txt")
+            self.assertEqual(preview["path"], str(outside.resolve()))
+            self.assertIs(preview["readOnly"], True)
 
-            self.assertEqual(error.exception.status_code, 403)
+    def test_external_images_preview_without_loosening_codex_view_provenance(self) -> None:
+        base = self.workspace / "project"
+        base.mkdir()
+        image = self.workspace / "outside.png"
+        content = b"\x89PNG\r\n\x1a\nfixture-image"
+        image.write_bytes(content)
+        for path in (str(image), "../outside.png"):
+            with self.subTest(path=path):
+                preview = workspace_image_preview(base, path)
+                self.assertEqual(preview["path"], str(image.resolve()))
+                self.assertEqual(preview["data"], base64.b64encode(content).decode("ascii"))
+                self.assertIs(preview["readOnly"], True)
+                with self.assertRaises(HTTPException) as rejected:
+                    codex_viewed_image_preview(base, path, {"turns": []})
+                self.assertEqual(rejected.exception.status_code, 404)
+        internal = base / "inside.png"
+        internal.write_bytes(content)
+        preview = workspace_image_preview(base, internal.name)
+        self.assertEqual(preview["path"], internal.name)
+        self.assertNotIn("readOnly", preview)
+
+    def test_external_previews_keep_format_size_and_permission_checks(self) -> None:
+        base = self.workspace / "project"
+        base.mkdir()
+        cases = [("binary.bin", b"bad\x00text", workspace_file_preview, 415),
+                 ("non-utf8.txt", b"\xff\xfe", workspace_file_preview, 415),
+                 ("huge.txt", b"x" * (WORKSPACE_FILE_PREVIEW_MAX_BYTES + 1), workspace_file_preview, 413),
+                 ("lines.txt", b"\n" * (WORKSPACE_FILE_PREVIEW_MAX_LINES + 1), workspace_file_preview, 413),
+                 ("bad.png", b"plain text", workspace_image_preview, 415),
+                 ("huge.png", b"\x89PNG\r\n\x1a\n" + b"x" * MAX_IMAGE_BYTES, workspace_image_preview, 413)]
+        for name, content, preview, status in cases:
+            target = self.workspace / name
+            target.write_bytes(content)
+            with self.subTest(path=name), self.assertRaises(HTTPException) as rejected:
+                preview(base, str(target))
+            self.assertEqual(rejected.exception.status_code, status)
+        for preview in (workspace_file_preview, workspace_image_preview):
+            with self.subTest(preview=preview.__name__), self.assertRaises(HTTPException) as missing:
+                preview(base, "../missing.txt")
+            self.assertEqual(missing.exception.status_code, 404)
+            with patch.object(Path, "open", side_effect=PermissionError), self.assertRaises(HTTPException) as denied:
+                preview(base, str(self.workspace / "bad.png"))
+            self.assertEqual(denied.exception.status_code, 403)
+            for path in ("", "bad\x00path", "x" * (WORKSPACE_TREE_MAX_PATH_LENGTH + 1)):
+                with self.subTest(path=path[:20]), self.assertRaises(HTTPException) as invalid:
+                    preview(base, path)
+                self.assertEqual(invalid.exception.status_code, 400)
 
     def test_rejects_binary_and_non_utf8_files(self) -> None:
         (self.workspace / "binary.dat").write_bytes(b"hello\x00world")
@@ -218,6 +296,32 @@ class WorkspaceFileSaveApiTests(unittest.IsolatedAsyncioTestCase):
             if getattr(route, "path", None) == "/api/v1/codex/workspace/file"
             and "POST" in getattr(route, "methods", set())
         )
+        self.file_endpoint = next(route.endpoint for route in self.app.routes
+                                  if getattr(route, "path", None) == "/api/v1/codex/workspace/file" and "GET" in getattr(route, "methods", set()))
+        self.image_endpoint = next(route.endpoint for route in self.app.routes
+                                   if getattr(route, "path", None) == "/api/v1/codex/workspace/image")
+
+    async def test_preview_routes_keep_cwd_and_mark_external_files_read_only(self) -> None:
+        root = Path(self.temporary_directory.name).resolve()
+        base = root / "project"
+        base.mkdir()
+        outside = root / "AGENTS.md"
+        outside.write_text("Temporary API fixture.", encoding="utf-8")
+        image = root / "outside.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+        for path in (str(outside), "../AGENTS.md"):
+            preview = await self.file_endpoint(cwd=str(base), path=path)
+            self.assertEqual(preview["path"], str(outside))
+            self.assertIs(preview["readOnly"], True)
+            with self.assertRaises(HTTPException) as rejected:
+                await self.save_endpoint(WorkspaceFileSaveRequest(cwd=str(base), path=path,
+                                                                content="must not write", revision=str(preview["revision"])))
+            self.assertEqual(rejected.exception.status_code, 400)
+        for path in (str(image), "../outside.png"):
+            preview = await self.image_endpoint(cwd=str(base), path=path)
+            self.assertEqual(preview["path"], str(image))
+            self.assertIs(preview["readOnly"], True)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "Temporary API fixture.")
 
     async def test_workspace_save_route_writes_to_the_selected_workspace(self) -> None:
         source = Path(self.temporary_directory.name) / "project.txt"

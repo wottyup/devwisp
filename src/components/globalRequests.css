@@ -12,3 +12,12 @@
 .global-request__fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 .global-request__fields > .approval-card, .global-request__fields > .message-choices { width: 100%; max-height: none; margin: 0; }
 .global-requests-trigger { position: fixed; z-index: 500; top: calc(16px + var(--native-status-bar-inset, 0px)); left: 50%; max-width: calc(100% - 32px); transform: translateX(-50%); box-shadow: 0 5px 20px #0005; }
+.inline-question-host { min-width: 0; }
+.inline-question-host:empty { display: none; }
+.inline-question-entry { min-width: 0; margin-top: 12px; }
+.inline-question-entry .global-request__source { color: var(--muted); font-size: .85em; }
+.inline-question-inbox { position: fixed; z-index: 499; top: calc(64px + var(--native-status-bar-inset, 0px)); left: 50%; transform: translateX(-50%); display: grid; gap: 6px; max-width: calc(100% - 32px); max-height: 30dvh; overflow: auto; }
+.inline-question-inbox button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-raised); color: inherit; font: inherit; font-size: 12px; overflow-wrap: anywhere; cursor: pointer; }
+.top-floating-stack > .global-requests-trigger { position: relative; top: auto; left: auto; max-width: 100%; transform: none; pointer-events: auto; }
+
+.global-request__error { color: var(--error-color, #b42318); overflow-wrap: anywhere; }

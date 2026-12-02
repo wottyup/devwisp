@@ -1,5 +1,214 @@
 # Changelog
 
+## 0.171.2-dev.1
+
+- 修复网络恢复后旧对话仍停留在加载失败状态的问题，重新读取对话并保留草稿。
+
+## 0.171.1-dev.1
+
+- 适度收窄桌面单窗口输入框，保持聊天正文宽度和居中布局。
+
+## 0.171.0-dev.1
+
+- 支持只读预览当前对话工作目录以外的文本和图片文件。
+
+## 0.170.5-dev.1
+
+- 优化对话输出时设置页和用量页面的滚动响应，返回对话时保留草稿和回复。
+
+## 0.170.4-dev.1
+
+- 优化检索来源列表的信息层次、滚动与关闭操作，适配桌面和手机，并沿用当前主题与字体设置。
+- 优化对话持续输出时设置页的滚动流畅度。
+
+## 0.170.3-dev.1
+
+- 修复已取得的检索来源在后续更新或刷新后消失的问题，保持来源按对话和轮次独立显示。
+
+## 0.170.2-dev.1
+
+- 适度加宽桌面单窗口的聊天内容与输入框，保持居中；手机和多窗口布局保持原有宽度。
+
+## 0.170.1-dev.1
+
+- 移除 DeepSeek 输入框重复的共享搜索和网页读取入口，保留原生网页工具，普通发送不再受旧共享工具偏好影响。
+
+## 0.170.0-dev.1
+
+- 移除群聊入口和群协作功能，统一使用单聊及并发单聊窗口。
+- 保留已有聊天记录，原群成员会话可作为普通单聊继续使用。
+- 旧群窗口自动恢复到单聊，旧群排队消息停止发送。
+
+## [0.169.2-dev.1] - Remove unavailable shared-search and webpage-reading controls from the Codex composer while preserving supported chats
+
+## [0.169.1-dev.1] - Keep manager replies visible when a group is paused, separate source edits from build output in group file summaries, and simplify shared-web-tool hints
+
+## [0.169.0-dev.1] - Add shared search and webpage reading for Claude Code, supported DeepSeek Harness presets and Antigravity 1.5.16, with provider settings, source previews and tool choices preserved for queued and scheduled messages
+
+## [0.168.3-dev.1] - Show the current replying member names beside the group composer target, following handoffs and concurrent replies and clearing when work finishes
+
+## [0.168.2-dev.1] - Show live Claude, DeepSeek and Antigravity operations in team progress instead of reporting no operations while members are working
+
+## [0.168.1-dev.1] - Restore team communication when existing Codex chats join a group, preserve their history, and stop before sending when automatic tool reconnection fails instead of repeating manager reminders
+
+## [0.168.0-dev.1] - Configure each team member's model, thinking level and permissions independently, retain explicit same-engine batch settings, and preserve member choices in temporary, scheduled and queued messages
+
+## [0.167.8-dev.1] - Exclude empty model placeholders from Token usage breakdowns and filters while retaining measured usage, partial counts and unreported turns
+
+## [0.167.7-dev.1] - Show the shared edited-file summary in group chats as soon as actual edits exist, with line totals, inline review, expandable files and insertion into the current group conversation
+
+## [0.167.6-dev.1] - Improve desktop sidebar resizing responsiveness while preserving saved widths, keyboard controls and theme layouts
+
+## [0.167.5-dev.1] - Restore added and deleted line counts in group results, show unavailable historical counts honestly, and open file contents and recorded diffs from both the group workspace and member workspaces
+
+## [0.167.4-dev.1] - Restore the collapsed sidebar engine-status summary and expand all four connection details on demand
+
+## [0.167.3-dev.1] - Resize desktop floating windows from all four corners while keeping the opposite corner fixed, preserving saved layouts and respecting screen boundaries
+
+## [0.167.2-dev.1] - Focus group chats on the latest reply or verified manager result, keep conclusions and risks visible with the full process folded, and move member management and task status into group settings
+
+## [0.167.1-dev.1] - Place project addresses beside sidebar usage and settings, and open the editable table in a resizable right-side floating window with remembered desktop layout
+
+## [0.167.0-dev.1] - Add a shared project address book with editable cells and column names, dynamic rows and columns, clickable links, automatic saving and recovery of unsaved changes
+
+## [0.166.7-dev.1] - Move each concurrent chat’s queued-message count into its top tab, including inactive individual and team chats, while keeping titles and status controls readable
+
+## [0.166.6-dev.1] - Make custom-theme headers and file panels transparent, align edited-file details and shared overlays with module opacity, and remove extra glass layers across chats
+
+## [0.166.5-dev.1] - Make custom-theme sidebar and settings page backgrounds fully transparent without blur while retaining control and interaction styling
+
+## [0.166.4-dev.1] - Assign team development notes, review documents and acceptance reports to the manager, with member results shared through chat and necessary process documents kept in docs
+
+## [0.166.3-dev.1] - Separate consecutive edited-file cards and activity records in team member history with consistent spacing across themes and screen sizes
+
+## [0.166.2-dev.1] - Have team managers delegate development to other members and verify their results by default, while allowing direct implementation when explicitly addressed or alone in the group
+
+## [0.166.1-dev.1] - Keep the shared input visible while team chats load or retry in concurrent windows, preserving drafts and preventing sends until the group is ready
+
+## [0.166.0-dev.1] - Add a group task-status window with live member activity, dispatch counts and manager conclusions, retain task dependencies, and keep concurrent chats and message drafts usable
+
+## [0.165.17-dev.1] - Keep group communication working across successive replies and member handoffs without reusing expired turn permissions
+
+## [0.165.16-dev.1] - Keep single and team chat windows separated while concurrent conversations reload and their histories are loading
+
+## [0.165.15-dev.1] - Synchronize unread reply-completion dots across the sidebar and concurrent window tabs, clear them when a conversation is viewed, and distinguish running replies from completed unread replies
+
+## [0.165.14-dev.1] - Choose Codex, Claude Code, DeepSeek or Antigravity directly from the sidebar’s new-chat icon menu, with a shared group-chat entry and no need to switch the current mode first
+
+## [0.165.13-dev.1] - Fix the web recovery loop when reopening more than five concurrent chat windows, preserving their conversations, drafts and selected window
+
+## [0.165.12-dev.1] - Show each concurrent chat’s queued-message count beside its title, including inactive windows and team chats, and hide the count when its queue is empty
+
+## [0.165.11-dev.1] - Restore the running-status text shimmer in dark and light web themes, matching the app’s neutral colors and respecting reduced-motion preferences
+
+## [0.165.10-dev.1] - Make desktop file-browser dragging more responsive across themes and during streamed replies, retaining saved window geometry and restoring text updates after each gesture
+
+## [0.165.9-dev.1] - Preserve Antigravity model and thinking selections across page refreshes, delayed catalog loading and temporarily unavailable model lists
+
+## [0.165.8-dev.1] - Show Antigravity questions inside their source chat instead of the approvals dialog, retaining answer drafts across navigation and concurrent windows while keeping permission decisions separate
+
+## [0.165.7-dev.1] - Keep Antigravity and shared streamed replies steady while text grows by following resized content before paint, preserving manual scrolling and Markdown formatting
+
+## [0.165.6-dev.1] - Show only Token speed in the composer footer, using a dash when no rate is measurable and removing thinking, tool and sampling status labels
+
+## [0.165.5-dev.1] - Preserve Antigravity's completed file-change cards after native edits, reconnects and incomplete workspace scans, with accurate final diffs and no duplicate file counts
+
+## [0.165.4-dev.1] - Prefer natural paragraphs in ordinary Antigravity replies and reduce unnecessary headings, bullet lists and nested outlines
+
+## [0.165.3-dev.1] - Guide Antigravity to explain results clearly and keep unnecessary filenames, selectors and code out of ordinary reply prose
+
+## [0.165.2-dev.1] - Render Antigravity and all AI replies with shared headings, paragraph spacing and nested lists across live messages, history, translations and team chats
+
+## [0.165.1-dev.1] - Allow existing Antigravity chats to create or join team chats from the sidebar without the obsolete preview restriction
+
+## [0.165.0-dev.1] - Add Antigravity to team chats with new or existing members, native model and thinking choices, tool approvals, interactive questions, member handoffs and pause/continue
+
+## [0.164.9-dev.1] - Stop repeated permission prompts for built-in group communication while preserving command, file and third-party tool approvals
+
+## [0.164.8-dev.1] - Open changed files and diffs directly from group results, keep member questions and approvals visible, and distinguish active work, pending stops and unfinished outcomes clearly
+
+## [0.164.7-dev.1] - Limit direct chat-file downloads to installers and archives, keeping source files and other ordinary references free of download controls
+
+## [0.164.6-dev.1] - Separate shortcut-reference cards and group headings in settings with consistent spacing on desktop and mobile
+
+## [0.164.5-dev.1] - Restore the input box’s top border in custom themes, including while focused or generating a reply
+
+## Android [0.138.4-dev.1] - Use Enter to insert line breaks in chat drafts and send messages only through the composer send button
+
+## Android [0.138.3-dev.1] - Restore full-width settings content and shared native rows so saved computer connections and their actions use the available card width
+
+## Android [0.138.2-dev.1] - Keep settings sections collapsed by default and remember expanded or collapsed sections across App restarts and updates
+
+## Android [0.138.1-dev.1] - Restore Antigravity’s shared edited-files summary with live updates, review and insert actions, accurate file totals and final reverted-change handling
+
+## Android [0.138.0-dev.1] - Answer native Codex questions and MCP authorization forms in the App, keep requests in their source chats, and correct Claude connection status and Antigravity question branding
+
+## Android [0.137.1-dev.1] - Transfer chat files through the App with visible progress and cancellation, preserve download history, and fail clearly when a connection stalls
+
+## Android [0.137.0-dev.1] - Download files and packages directly from AI reply links and paths, and place user-message time, copy and resend together in one compact row
+
+## [0.164.4-dev.1] - Download files directly from AI reply links and paths across chat modes, resolving each file in its source conversation and retaining retryable download errors
+
+## [0.164.3-dev.1] - Remove the overlapping Chat/Teamwork sidebar row and keep one All/Individual/Groups selector for conversation browsing
+
+## [0.164.2-dev.1] - Replace group mode with one message-driven session, normal native tools for every member, automatic handoffs and rework, a focused manager result and collapsible activity; retain original chats and permissions
+
+## [0.164.1-dev.1] - Resume settled existing group rounds through member handoffs, preserve accepted work and route review-only write restrictions back to implementers without treating them as project blockers
+
+## [0.164.0-dev.1] - Let group members exchange addressed messages and hand off work automatically, route manager feedback directly into rework, preserve unread messages and show completion only after an explicit current review
+
+## [0.163.4-dev.1] - Continue authorized unfinished group work after corrective feedback, preserve deliberate stops across progress replies and hide empty resume records and duplicate status answers
+
+## [0.163.3-dev.1] - Put manager-reviewed group results first, fold collaboration records, keep review blockers visible and refresh acceptance after new follow-up work
+
+## [0.163.2-dev.1] - Group member execution records under one entry per member, organize historical sessions by round and load replies, operations and files only when expanded
+
+## [0.163.1-dev.1] - Show each group pause reason once while preserving distinct error details, member replies and continuation controls
+
+## [0.163.0-dev.1] - Separate individual and group chat browsing with combined type, engine and search filters, and remember the collapsible pinned section
+
+## [0.162.2-dev.1] - Show sending dates for user and AI group messages, retain each AI reply’s elapsed time across refreshes, recover available native history timing and keep timestamps visible in all themes
+
+## Android [0.136.8-dev.1] - Keep command approvals visible until the computer confirms them, allow retry after delivery failures, and prevent duplicate or unrelated requests from replacing each other
+
+## Android [0.136.7-dev.1] - Hide unknown and synthetic placeholders from model usage details while preserving totals and explaining usage without a valid model name
+
+## Android [0.136.6-dev.1] - Reduce excess height and vertical padding in the single-line editing-files summary above the composer
+
+## Android [0.136.5-dev.1] - Restore the original Antigravity gradient icon in sidebar conversations, empty states and completion notices
+
+## [0.162.0-dev.1] - Share pre-join text from existing conversations with fellow group members, preserve each original chat, backfill older groups and clearly mark excerpts or unavailable history
+
+## Android [0.136.4-dev.1] - Show a solid square for the active reply action and align schedule, attachment and send controls with equal widths and spacing
+
+## [0.161.0-dev.1] - Let group members discuss, edit the shared project and verify each other’s work in one continuous conversation, automatically continue approved tasks, preserve single-chat permissions and recover older work without repeated start prompts
+
+## Android [0.136.3-dev.1] - Limit expanded queued messages to a two-message viewport with vertical scrolling so long queues leave room for chat
+
+## Android [0.136.2-dev.1] - Separate Token usage model details with dividers and spacing, align metric labels and complete counts in two columns, and use consistent heading typography
+
+## Android [0.136.1-dev.1] - Center the editing-files summary at the same narrowed width as its expanded floating details panel
+
+## Android [0.136.0-dev.1] - Remove the separate Antigravity account settings, login terminal and quota controls from the App; chats use the connected computer’s existing service and account state
+
+## Android [0.135.3-dev.1] - Reduce vertical padding and excess height below the single-line usage metrics so the composer sits closer to the bottom
+
+## Android [0.135.2-dev.1] - Attach the editing-files summary above the input without covering chat activity, and show expanded file details in a separate centered panel about 20% narrower than the input
+
+## Android [0.135.1-dev.1] - Display composer Token usage and live speed inline, and show complete Token counts in the composer and sidebar without K, M or B abbreviations
+
+## Android [0.135.0-dev.1] - Show current-chat Token usage and live output speed below the composer, with today and all-time usage in the sidebar and tappable model details
+
+## [0.160.2-dev.1] - Record native Antigravity prompt token usage in chat, daily and total statistics, including cache and thinking counts, without counting context occupancy or replayed history as consumption
+
+## [0.160.1-dev.1] - Automatically return failed group acceptance to the responsible implementers, pass concrete findings to repairs, recheck affected dependents and repeat read-only acceptance within the existing retry limit
+
+## Android [0.134.0-dev.2] - Answer and recover Antigravity interactive questions with the existing choice cards, preserve replies in chat history and show native thinking status
+
+## Android [0.134.0-dev.1] - Add Antigravity mode with native chats, account models and reasoning choices, permission approvals, a reusable login terminal and account quota in settings
+
+## [0.160.0-dev.1] - Share Antigravity thinking, plan and tool states, live file changes, engine-labeled approvals and interactive questions with the existing chat components; preserve answers as user messages and recover pending questions after reconnecting
+
 ## [0.159.1-dev.1] - Keep remembered group approvals silent by restoring the shared request dialog, while preserving manual handling for new requests and failed automatic decisions
 
 ## [0.159.0-dev.1] - View Antigravity account plan, remaining and used model-group quota, reset times and refresh status directly in settings

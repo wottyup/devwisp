@@ -1,0 +1,109 @@
+.web-tools-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.web-tools-load-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.web-tools-load-error .native-config__message--error {
+  margin: 0;
+}
+
+.web-tools-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.web-tools-fields .native-config__field input,
+.web-tools-fields .native-config__field .translation-select {
+  width: 100%;
+}
+
+.web-tools-row-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.web-tools-key-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.web-tools-key-hint {
+  font-size: 0.9em;
+  opacity: 0.85;
+}
+
+.web-tools-key-hint--warn {
+  opacity: 1;
+  color: var(--accent, inherit);
+}
+
+.web-tools-dirty-hint {
+  font-size: 0.9em;
+  opacity: 0.85;
+}
+
+.web-tools-actions {
+  margin-top: 4px;
+}
+
+.web-tools-capabilities {
+  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.web-tools-capabilities h3 {
+  font-size: 0.95em;
+  margin: 0 0 4px;
+}
+
+.web-tools-capability {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.92em;
+}
+
+.web-tools-capability strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-tools-capability > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.7;
+}
+
+.web-tools-capability > span.web-tools-capability__on {
+  opacity: 1;
+}
+
+.web-tools-caps-note {
+  font-size: 0.85em;
+  opacity: 0.8;
+  margin: 2px 0 0;
+}
+
+.web-tools-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

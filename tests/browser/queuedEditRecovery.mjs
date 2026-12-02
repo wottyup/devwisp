@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readFile, writeFile, mkdtemp, cp, symlink, mkdir, rm } from 'node:fs/promises'
+import { writeFile, mkdtemp, cp, symlink, mkdir, rm } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 // Optional browser tools are supplied by the workspace; this command never installs dependencies.
 const { chromium } = await import(process.env.DEVWISP_PLAYWRIGHT_MODULE || 'playwright')
@@ -30,17 +30,12 @@ try {
     join(qaDir, 'qa.html'),
     '<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/qa.tsx"></script></body></html>'
   )
-  const componentPath = join(qaDir, 'src/components/DevWispPage.tsx')
-  const component = await readFile(componentPath, 'utf8')
-  await writeFile(
-    componentPath,
-    component.replace(/^const MessageComposer = memo\(/m, 'export const MessageComposer = memo(')
-  )
   await cp(new URL('./queuedEditRecovery.fixture.tsx', import.meta.url), join(qaDir, 'qa.tsx'))
   server = await createServer({
     configFile: false,
     root: state.qaDir,
     plugins: [react()],
+    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [state.qaDir, dirname(repo)] } },
   })
   await server.listen()

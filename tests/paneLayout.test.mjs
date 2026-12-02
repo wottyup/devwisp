@@ -5,74 +5,64 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/lib/paneLayout.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { readPersistedPaneLayout, restoreWorkspacePanes, savePersistedPaneLayout } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+const { maxConcurrentPaneCount, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const legacy = { openPaneIndexes: [0, 2], selectedPaneIndex: 2, threadIdsByPane: { 0: 'single-a', 2: 'single-b' }, enginesByPane: { 2: 'claude-code' } }
-
 function stores(value) {
-  const memory = () => {
-    const values = new Map(value ? [['devwisp.pane-layout', JSON.stringify(value)]] : [])
-    return { getItem: (key) => values.get(key) ?? null, setItem: (key, next) => values.set(key, next) }
-  }
+  const memory = () => { const values = new Map(value ? [['devwisp.pane-layout', JSON.stringify(value)]] : []); return { getItem: key => values.get(key) ?? null, setItem: (key, next) => values.set(key, next) } }
   globalThis.window = { sessionStorage: memory(), localStorage: memory() }
 }
-
-test('existing single-chat layouts reopen without requiring group fields', () => {
+test('native chat slots, thread IDs and engines survive migration', () => {
   stores(legacy)
   const restored = readPersistedPaneLayout()
   for (const key of Object.keys(legacy)) assert.deepEqual(restored[key], legacy[key])
-  assert.deepEqual(restored.collaborationIds, [])
+  assert.deepEqual(restoreWorkspacePanes(restored), [{ kind: 'chat', index: 0 }, { kind: 'chat', index: 2 }])
 })
-
-test('group panes and their selected group survive saving alongside single-chat panes', () => {
-  stores()
-  savePersistedPaneLayout({ ...legacy, collaborationIds: ['group-a', 'group-b'], selectedCollaborationId: 'group-b' })
-  assert.deepEqual(readPersistedPaneLayout(), { ...legacy, collaborationIds: ['group-a', 'group-b'], selectedCollaborationId: 'group-b' })
-  window.sessionStorage.getItem = () => null
-  assert.equal(readPersistedPaneLayout().selectedCollaborationId, 'group-b')
-})
-
-test('invalid or duplicate group slots cannot break the old layout or select an absent group', () => {
-  stores({ ...legacy, collaborationIds: [null, '', ' group-a ', 'group-a', 42, 'x'.repeat(513), 'b', 'c', 'd', 'e', 'f'], selectedCollaborationId: 'missing' })
+test('mixed legacy workspaces discard group panes and retain ordered native sessions', () => {
+  stores({ ...legacy, collaborationIds: ['group-a'], selectedCollaborationId: 'group-a',
+    panes: [{ kind: 'collaboration', id: 'group-a' }, { kind: 'chat', index: 2 }, { kind: 'chat', index: 0 }], selectedWorkspacePane: 'group:group-a' })
   const restored = readPersistedPaneLayout()
-  assert.deepEqual(restored.collaborationIds, ['group-a', 'b', 'c', 'd', 'e'])
-  assert.equal(restored.selectedCollaborationId, undefined)
+  assert.deepEqual(restoreWorkspacePanes(restored), [{ kind: 'chat', index: 2 }, { kind: 'chat', index: 0 }])
+  assert.equal(restored.selectedWorkspacePane, 'chat:2')
+  assert.equal(restored.collaborationIds, undefined)
   assert.deepEqual(restored.threadIdsByPane, legacy.threadIdsByPane)
 })
-
-test('mixed window order and focused window survive a reload', () => {
-  const panes = [{ kind: 'collaboration', id: 'group-a' }, { kind: 'chat', index: 2 }, { kind: 'chat', index: 0 }]
-  stores()
-  savePersistedPaneLayout({ ...legacy, collaborationIds: ['group-a'], panes, selectedWorkspacePane: 'group:group-a' })
+test('group-only workspace falls back to a usable native chat and never revives a group queue ID', () => {
+  stores({ openPaneIndexes: [], selectedPaneIndex: 0, threadIdsByPane: { 0: 'collaboration:old' }, collaborationIds: ['old'], panes: [{ kind: 'collaboration', id: 'old' }], selectedWorkspacePane: 'group:old' })
   const restored = readPersistedPaneLayout()
-  assert.deepEqual(restoreWorkspacePanes(restored), panes)
-  assert.equal(restored.selectedWorkspacePane, 'group:group-a')
+  assert.deepEqual(restoreWorkspacePanes(restored), [{ kind: 'chat', index: 0 }])
+  assert.deepEqual(restored.threadIdsByPane, {})
+  assert.equal(restored.selectedWorkspacePane, 'chat:0')
 })
-
-test('closing the last single-chat window still permits restoring group windows', () => {
-  const panes = [{ kind: 'collaboration', id: 'group-a' }, { kind: 'collaboration', id: null }]
-  stores({ openPaneIndexes: [], selectedPaneIndex: 0, collaborationIds: ['group-a'], panes, selectedWorkspacePane: 'group:' })
-  const restored = readPersistedPaneLayout()
-  assert.deepEqual(restoreWorkspacePanes(restored), panes)
-  assert.equal(restored.selectedWorkspacePane, 'group:')
+test('saving a migrated layout writes chat-only records to both storage scopes', () => {
+  stores({ ...legacy, collaborationIds: ['old'], selectedCollaborationId: 'old' })
+  savePersistedPaneLayout(readPersistedPaneLayout())
+  const session = window.sessionStorage.getItem('devwisp.pane-layout')
+  assert.equal(session, window.localStorage.getItem('devwisp.pane-layout'))
+  assert(!session.includes('collaboration'))
+  window.sessionStorage.getItem = () => null
+  assert.deepEqual(readPersistedPaneLayout().threadIdsByPane, legacy.threadIdsByPane)
 })
-
-test('mixed layouts reject unknown slots, duplicates, and invalid focus', () => {
-  stores({ ...legacy, collaborationIds: ['group-a'], panes: [null, {}, { kind: 'chat', index: 4 },
-    { kind: 'collaboration', id: 'missing' }, { kind: 'chat', index: 2 }, { kind: 'chat', index: 2 },
-    { kind: 'collaboration', id: 'group-a' }], selectedWorkspacePane: 'chat:4' })
+test('duplicate, invalid and overflow panes cannot select a missing native slot', () => {
+  stores({ ...legacy, panes: [null, {}, { kind: 'chat', index: -1 }, { kind: 'chat', index: 10 }, { kind: 'chat', index: 2 }, { kind: 'chat', index: 2 }], selectedWorkspacePane: 'chat:10' })
   const restored = readPersistedPaneLayout()
-  assert.deepEqual(restoreWorkspacePanes(restored), [{ kind: 'chat', index: 2 }, { kind: 'collaboration', id: 'group-a' }])
+  assert.deepEqual(restored.openPaneIndexes, [0, 2])
+  assert.deepEqual(restored.panes.map(pane => pane.index), [2, 0])
   assert.equal(restored.selectedWorkspacePane, 'chat:2')
 })
-
-test('old single and separate group workspaces migrate without opening extra windows', () => {
-  stores(legacy)
-  assert.deepEqual(restoreWorkspacePanes(readPersistedPaneLayout()), [{ kind: 'chat', index: 0 }, { kind: 'chat', index: 2 }])
-  stores({ ...legacy, collaborationIds: ['group-a', 'group-b'], selectedCollaborationId: 'group-b' })
-  assert.deepEqual(restoreWorkspacePanes(readPersistedPaneLayout()), [{ kind: 'collaboration', id: 'group-a' }, { kind: 'collaboration', id: 'group-b' }])
+test('Antigravity native session and all ten concurrent slots survive reload', () => {
+  const indexes = Array.from({ length: maxConcurrentPaneCount }, (_, index) => index)
+  stores({ openPaneIndexes: [...indexes, 10], selectedPaneIndex: 9, threadIdsByPane: { 9: 'antigravity:session' }, enginesByPane: { 9: 'antigravity' } })
+  const restored = readPersistedPaneLayout()
+  assert.equal(restored.panes.length, 10)
+  assert.equal(restored.enginesByPane[9], 'antigravity')
+  assert.equal(restored.threadIdsByPane[9], 'antigravity:session')
 })
-
-test('Antigravity pane engine survives reload', () => {
-  stores({ ...legacy, enginesByPane: { 2: 'antigravity' }, threadIdsByPane: { 2: 'antigravity:session' } })
-  assert.equal(readPersistedPaneLayout().enginesByPane[2], 'antigravity')
+test('single-pane view preserves the complete desktop layout', () => {
+  const panes = [{ kind: 'chat', index: 0 }, { kind: 'chat', index: 2 }]
+  assert.deepEqual(resolveDisplayedWorkspacePanes(panes, panes[1], true), [panes[1]])
+  assert.deepEqual(resolveDisplayedWorkspacePanes(panes, panes[1], false), panes)
+})
+test('a broken session record still falls back to the shared saved layout', () => {
+  stores(legacy); window.sessionStorage.getItem = () => 'broken'
+  assert.deepEqual(readPersistedPaneLayout().threadIdsByPane, legacy.threadIdsByPane)
 })

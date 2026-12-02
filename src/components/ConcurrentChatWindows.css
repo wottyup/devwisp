@@ -1,0 +1,17 @@
+/* Each restored window owns its layout and paint area while children load. */
+.remote-pane-grid > .remote-pane-slot {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  isolation: isolate;
+  contain: layout paint;
+}
+
+.remote-pane-grid > .remote-pane-slot > .conversation-pane {
+  grid-area: 1 / 1;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+}

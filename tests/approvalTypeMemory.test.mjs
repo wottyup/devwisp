@@ -57,6 +57,24 @@ test('remembered choices survive reloading, publish updates, and can be revoked 
   unsubscribe()
 })
 
+test('Antigravity grants persist independently and never auto-answer user questions', () => {
+  const permissions = ['antigravity:first', 'antigravity:second', 'claude:first', 'deepseek:first']
+    .map((threadId) => ({ threadId, permissionId: 'read', toolName: 'read' }))
+  const type = memory.permissionApprovalType(permissions[0])
+  assert.equal(type.label, 'Antigravity · read')
+  memory.rememberApprovalType(type)
+  const grants = memory.parseApprovalTypeGrants(memory.approvalTypeSnapshot())
+  assert.deepEqual(grants.map((grant) => grant.id), ['antigravity:tool:read'])
+  assert.deepEqual([...memory.automaticApprovalKeys([], permissions, grants)],
+    permissions.slice(0, 2).map(memory.permissionApprovalAttemptKey))
+  for (const toolName of ['ask_user_question', 'devwisp_interactions/ask_user_question', 'request_user_input']) {
+    assert.equal(memory.permissionApprovalType({ threadId: 'antigravity:first', toolName }), null)
+  }
+  memory.revokeApprovalType(type.id)
+  assert.deepEqual([...memory.automaticApprovalKeys([], permissions,
+    memory.parseApprovalTypeGrants(memory.approvalTypeSnapshot()))], [])
+})
+
 test('unrecognized/corrupt grants do not authorize anything and storage failures are observable', () => {
   for (const raw of ['invalid', '{}', '[{"id":"codex:all","createdAt":"today"}]']) assert.deepEqual(memory.parseApprovalTypeGrants(raw), [])
   assert.throws(() => memory.rememberApprovalType({ id: 'codex:all', label: 'all' }))

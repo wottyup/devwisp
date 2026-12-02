@@ -1,3 +1,4 @@
+import type { ProjectAddressBook, ProjectAddressChange } from './projectAddresses'
 import { attachOutputSpeedSocket, observeOutputSpeed } from './liveOutputSpeed'
 import { parseHarnessTelemetry, type HarnessTelemetry } from './harnessTelemetry'
 import { localUsageQuery, publishLocalUsage, refreshLocalUsage, type LocalUsageFilter, type LocalUsageResponse } from './localUsage'
@@ -62,6 +63,27 @@ export interface SshMcpSettings {
   configured: boolean
   deepseekSupported?: boolean
   claudeSupported: boolean
+}
+export type WebToolsProvider = 'none' | 'searxng' | 'tavily'
+export interface WebToolsSettings {
+  provider: WebToolsProvider
+  endpoint: string
+  allowPrivateNetwork: boolean
+  hasApiKey: boolean
+  configured: boolean
+}
+export interface WebToolsCapabilities {
+  engines: Record<string, { search: boolean; fetch: boolean }>
+}
+export interface WebToolsTestResult {
+  ok: boolean
+  sourceCount: number
+}
+export interface WebToolsSettingsUpdate {
+  provider?: WebToolsProvider
+  endpoint?: string
+  allowPrivateNetwork?: boolean
+  apiKey?: string | null
 }
 
 export type TranslationProvider = 'google' | 'microsoft' | 'deepl' | 'codex' | 'claude' | 'chat' | 'anthropic' | 'responses'
@@ -357,6 +379,8 @@ export interface CodexMessage {
   choiceItemId?: string
   choicePromptText?: string
   choiceDelivery?: string
+  /** Accepted shared-tool policy the server recorded for this turn's first user message. */
+  webTools?: { search: boolean; fetch: boolean }
 }
 
 export interface CodexImageAttachment {
@@ -375,14 +399,13 @@ export interface CodexQueuedMessage {
   createdAt: string
   scheduledAt?: string
   model?: string
-  collaborationSettings?: Partial<Record<CollaborationEngine, CollaborationEngineSettings>>
-  collaborationRecipientIds?: string[]
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
   approvalPolicy?: CodexApprovalPolicy
   claudeModel?: string
   claudeEffort?: string
   claudePermissionMode?: ClaudeCodePermissionMode
+  webTools?: { search: boolean; fetch: boolean }
   translation?: QueuedTranslationConfig
   translationStatus?: 'pending' | 'failed'
   translationError?: string
@@ -430,6 +453,7 @@ export interface CodexWorkspaceTree {
 
 export interface CodexWorkspaceFile {
   path: string
+  readOnly?: boolean
   content: string
   size: number
   revision: string
@@ -471,6 +495,7 @@ export interface WorkspaceReplaceResult {
 
 export interface CodexWorkspaceImage {
   path: string
+  readOnly?: boolean
   mediaType: CodexImageAttachment['mediaType'] | 'image/avif' | 'image/heic' | 'image/heif' | 'image/bmp' | 'image/x-icon' | 'image/svg+xml'
   data: string
   size: number
@@ -584,9 +609,7 @@ async function request<T>(
       })
       if (!response.ok) {
         const body = await response.json().catch(() => null)
-        if (response.status === 404 && path.startsWith('/api/v1/collaboration/') && body?.detail === 'Not Found') {
-          throw new RemoteApiError('后台尚未加载协同功能，请在当前任务结束后重启 Dev Wisp 服务，再点重试。', 404)
-        }
+
         throw responseApiError(response.status, body, response.headers.get('Retry-After'))
       }
       // Reading the body can fail after fetch has already received headers.
@@ -744,6 +767,15 @@ function timestamp(value: unknown) {
   return parsedTimestamp(value) ?? new Date().toISOString()
 }
 
+function parseAcceptedWebTools(value: unknown): { search: boolean; fetch: boolean } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (Object.keys(record).length !== 2) return undefined
+  if (record.search !== true && record.search !== false) return undefined
+  if (record.fetch !== true && record.fetch !== false) return undefined
+  return { search: record.search, fetch: record.fetch }
+}
+
 export function messagesFromThread(thread: CodexThreadDetails): CodexMessage[] {
   const turns = Array.isArray(thread.turns) ? thread.turns : []
   const messages: CodexMessage[] = []
@@ -751,6 +783,13 @@ export function messagesFromThread(thread: CodexThreadDetails): CodexMessage[] {
     if (!turnValue || typeof turnValue !== 'object') continue
     const turn = turnValue as Record<string, unknown>
     if (!Array.isArray(turn.items)) continue
+    const paramsRecord = turn.params && typeof turn.params === 'object' && !Array.isArray(turn.params)
+      ? turn.params as Record<string, unknown>
+      : undefined
+    const paramsTurn = paramsRecord?.turn && typeof paramsRecord.turn === 'object' && !Array.isArray(paramsRecord.turn)
+      ? paramsRecord.turn as Record<string, unknown>
+      : undefined
+    const turnWebTools = parseAcceptedWebTools(turn.webTools ?? paramsTurn?.webTools)
     const turnId = typeof turn.id === 'string' ? turn.id : undefined
     const turnModel = typeof turn.model === 'string' && turn.model ? turn.model : undefined
     const turnEffort = typeof turn.effort === 'string' && turn.effort
@@ -836,6 +875,7 @@ export function messagesFromThread(thread: CodexThreadDetails): CodexMessage[] {
           choiceDelivery: typeof item.delivery === 'string' ? item.delivery : undefined,
         } : {}),
         ...(turnId ? { turnId } : {}),
+        ...(itemType === 'usermessage' && turnWebTools ? { webTools: turnWebTools } : {}),
         ...(images.length > 0 ? { images } : {}),
         ...(documents.length > 0 ? {
           documents: documents.map((document) => ({ ...document, charCount: document.content.length })),
@@ -1015,94 +1055,16 @@ function shareRequest<T>(requests: Map<string, Promise<T>>, key: string, read: (
   return pending
 }
 
-export type CollaborationEngine = 'codex' | 'claude-code' | 'deepseek-harness'
-export interface CollaborationEngineSettings {
-  model?: string; effort?: string; approvalPolicy?: CodexApprovalPolicy
-  claudePermissionMode?: ClaudeCodePermissionMode
-  deepseekPermissionMode?: DeepSeekPermissionMode; deepseekAgentPreset?: DeepSeekAgentPreset
-}
-export interface CollaborationMember { name?: string; engine: CollaborationEngine; model: string; threadId: string | null; cwd?: string; role?: string }
-export interface CollaborationEvent { id: number; role: string; text: string; createdAt: string; images?: CodexImageAttachment[]; documents?: CodexDocumentAttachment[]; native?: { threadId: string; turnId: string; cwd?: string; roundId?: string } }
-export interface CollaborationRun {
-  version?: number; stage?: string
-  requestId?: string; generation?: string
-  plan?: { tasks: Array<{ id: string; member: string; goal?: string; dependsOn?: string[] }> }
-  jobs?: Record<string, { status: string; files?: string[] }>
-  turns?: Record<string, { status: string; id?: string | null; role?: string; text?: string; member?: CollaborationMember & { groupCwd?: string } }>
-  followup?: { status: string; phase?: string; decision?: string }
-  operation?: CollaborationOperation
-}
-export interface CollaborationOperation {
-  id: string; memberId: string; status: string; request: string
-  summary?: string; verification?: string; verificationSummary?: string
-  attempt?: number; returnStage?: string
-}
-export interface CollaborationTask {
-  id: string; title: string; goal: string; cwd: string; kind?: 'group'
-  status: 'idle' | 'running' | 'waiting' | 'paused' | 'failed' | 'completed'
-  phase: string; round: number; maxRounds: number
-  members: Record<string, CollaborationMember>
-  workerMembers?: Record<string, CollaborationMember>
-  activeMemberThreads?: Record<string, string>
-  workflowPhase?: 'discussion' | 'planning' | 'developing' | 'summarizing' | 'executing' | 'verifying' | ''
-  run?: CollaborationRun | null
-  preparation?: { taskId: string; files: number; totalFiles: number; bytes?: number; totalBytes?: number; projects?: string[] }
-  departedMembers?: Record<string, CollaborationMember>
-  reason: string; createdAt: string; updatedAt: string; limitReached?: boolean
-  events?: CollaborationEvent[]
-  lastRoundFiles?: string[]
-  lastRoundId?: string
-  lastRoundOutcome?: 'completed' | 'discussed' | 'failed' | 'stopped' | 'executed'
-  lastOperation?: CollaborationOperation
-  lastRoundTaskCount?: number
-  lastRoundCompletedTasks?: number
-  lastResult?: string
-}
-export interface CollaborationInput {
-  requestId: string; title: string; goal: string; cwd: string; maxRounds: number
-  coder: { engine: CollaborationEngine; model: string; threadId?: string }
-  reviewer: { engine: CollaborationEngine; model: string; threadId?: string }
-}
-
 export const devwispClient = {
-  createCollaborationGroup(token: string, input: { requestId: string; cwd?: string; member?: { engine: CollaborationEngine; model?: string; threadId: string } }) {
-    return request<CollaborationTask>(token, '/api/v1/collaboration/groups', { method: 'POST', body: JSON.stringify(input) })
+  projectAddresses(token: string, signal?: AbortSignal) {
+    return request<ProjectAddressBook>(token, '/api/v1/project-addresses', { signal }, { timeoutMs: 15_000 })
   },
-  bindCollaborationWorkspace(token: string, id: string, cwd: string) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/workspace`, {
-      method: 'PUT', body: JSON.stringify({ cwd }),
-    })
+  changeProjectAddresses(token: string, change: ProjectAddressChange) {
+    return request<ProjectAddressBook>(token, '/api/v1/project-addresses/changes', {
+      method: 'POST', body: JSON.stringify(change),
+    }, { timeoutMs: 15_000 })
   },
-  addCollaborationMember(token: string, id: string, input: { requestId: string; engine: CollaborationEngine; model?: string; threadId?: string }) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/members`, { method: 'POST', body: JSON.stringify(input) })
-  },
-  removeCollaborationMember(token: string, id: string, memberId: string) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' })
-  },
-  sendCollaborationMessage(token: string, id: string, input: { requestId: string; text: string }) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/groups/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify(input) })
-  },
-  collaborationTasks(token: string, signal?: AbortSignal) {
-    return request<{ tasks: CollaborationTask[] }>(token, '/api/v1/collaboration/tasks', { signal })
-  },
-  collaborationTask(token: string, id: string, signal?: AbortSignal) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}`, { signal })
-  },
-  renameCollaboration(token: string, id: string, name: string) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}/name`, { method: 'PUT', body: JSON.stringify({ name }) })
-  },
-  dissolveCollaboration(token: string, id: string) {
-    return request<{ ok: boolean }>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  },
-  createCollaboration(token: string, input: CollaborationInput) {
-    return request<CollaborationTask>(token, '/api/v1/collaboration/tasks', { method: 'POST', body: JSON.stringify(input) })
-  },
-  controlCollaboration(token: string, id: string, action: 'pause' | 'resume') {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}/control/${action}`, { method: 'POST' })
-  },
-  noteCollaboration(token: string, id: string, text: string) {
-    return request<CollaborationTask>(token, `/api/v1/collaboration/tasks/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify({ text }) })
-  },
+
   localUsage(token: string, filter: LocalUsageFilter, signal?: AbortSignal) {
     if (filter.conversations) return loadConversationUsage(filter, (source) => request<LocalUsageResponse>(token,
       `/api/v1/codex/usage/local?${localUsageQuery({ ...filter, ...source, offset: 0 })}`, { signal }), signal)
@@ -1175,10 +1137,11 @@ export const devwispClient = {
     return request<HarnessSetupStatus>(token, '/api/v1/deepseek/runtime', { method: 'PUT', body: JSON.stringify({ executable }) }, { timeoutMs: 35_000, networkRetries: 0 })
   },
   deepseekQuestions(token: string) {
-    return request<{ requests: HarnessQuestionRequest[] }>(token, '/api/v1/deepseek/questions', { cache: 'no-store' }, { networkRetries: 0 })
+    // Shared native question queue; keep the existing controller API compatible.
+    return request<{ requests: HarnessQuestionRequest[] }>(token, '/api/v1/questions', { cache: 'no-store' }, { networkRetries: 0 })
   },
   answerDeepSeekQuestion(token: string, threadId: string, questionId: string, response: HarnessQuestionResponse) {
-    return request<{ answered: boolean }>(token, `/api/v1/deepseek/threads/${encodeURIComponent(threadId)}/questions/${encodeURIComponent(questionId)}`, {
+    return request<{ answered: boolean }>(token, `/api/v1/questions/${encodeURIComponent(threadId)}/${encodeURIComponent(questionId)}`, {
       method: 'POST', body: JSON.stringify(response),
     }, { networkRetries: 0 })
   },
@@ -1316,6 +1279,20 @@ export const devwispClient = {
   },
   removeSshMcpProfile(token: string, name: string) {
     return request<SshMcpSettings>(token, `/api/v1/ssh-mcp/profiles/${encodeURIComponent(name)}`, { method: 'DELETE' })
+  },
+  webToolsSettings(token: string) {
+    return request<WebToolsSettings>(token, '/api/v1/web-tools/settings')
+  },
+  saveWebToolsSettings(token: string, body: WebToolsSettingsUpdate) {
+    return request<WebToolsSettings>(token, '/api/v1/web-tools/settings', {
+      method: 'PUT', body: JSON.stringify(body),
+    })
+  },
+  testWebTools(token: string) {
+    return request<WebToolsTestResult>(token, '/api/v1/web-tools/test', { method: 'POST' }, { networkRetries: 0 })
+  },
+  webToolsCapabilities(token: string) {
+    return request<WebToolsCapabilities>(token, '/api/v1/web-tools/capabilities')
   },
   revokeMCPApproval(token: string, grantId: string) {
     return request<{ deleted: boolean }>(token, `/api/v1/mcp/approvals/${encodeURIComponent(grantId)}`, { method: 'DELETE' })
@@ -1631,6 +1608,7 @@ export const devwispClient = {
     deepseekAgentPreset?: DeepSeekAgentPreset
     deepseekPermissionMode?: DeepSeekPermissionMode
     claudePermissionMode?: ClaudeCodePermissionMode
+    webTools?: { search: boolean; fetch: boolean }
     requestId: string
   }) {
     return request<{ turn_id: string | null }>(token, `/api/v1/codex/threads/${encodeURIComponent(threadId)}/turns`, {
@@ -1648,6 +1626,7 @@ export const devwispClient = {
         claude_permission_mode: input.claudePermissionMode,
         deepseek_agent_preset: input.deepseekAgentPreset,
         deepseek_permission_mode: input.deepseekPermissionMode,
+        web_tools: input.webTools,
         request_id: input.requestId,
         images: input.images.map((image) => ({
           name: image.name,
@@ -1672,6 +1651,7 @@ export const devwispClient = {
     model?: string
     effort?: string
     claudePermissionMode?: string
+    webTools?: { search: boolean; fetch: boolean }
     requestId: string
   }) {
     return request<{ turn_id: string | null }>(token, `/api/v1/codex/threads/${encodeURIComponent(threadId)}/steer`, {
@@ -1687,6 +1667,7 @@ export const devwispClient = {
         claude_model: input.claudeModel,
         claude_effort: input.claudeEffort,
         claude_permission_mode: input.claudePermissionMode,
+        web_tools: input.webTools,
         deepseek_agent_preset: input.deepseekAgentPreset,
         deepseek_permission_mode: input.deepseekPermissionMode,
         images: input.images.map((image) => ({

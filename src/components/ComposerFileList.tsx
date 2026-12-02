@@ -1,17 +1,8 @@
 import { ChevronRight } from 'lucide-react'
-import type { FileChangeSummary } from './CollaborationStatusBar'
+import { groupFileChanges } from '../lib/fileChangeGroups'
+import type { FileChangeSummary } from './ChatStatusBar'
 import { WorkspaceFileTypeIcon } from './WorkspaceFileTypeIcon'
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
-
-// Directory names establish the output context; image/JS extensions alone do not.
-const generatedDirectories = new Set([
-  'dist', 'node_modules', '.next', '.nuxt', '.output', '.vite', '.turbo',
-  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', '.kotlin',
-])
-
-function generatedFile(path: string) {
-  return path.replace(/\\/g, '/').split('/').slice(0, -1).some((part) => generatedDirectories.has(part))
-}
 
 type ChangedFile = FileChangeSummary['files'][number]
 
@@ -38,8 +29,7 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
 
 export function ComposerFileList({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (file: ChangedFile) => void }) {
   useUiLanguage()
-  const project: ChangedFile[] = [], generated: ChangedFile[] = []
-  for (const file of files) (generatedFile(file.path) ? generated : project).push(file)
+  const { project, generated } = groupFileChanges(files)
   return <>
     {generated.length > 0 ? <p className="composer-file-change-summary__note">{uiFormat('总数含 {0} 个构建产物，已单独分组', generated.length)}</p> : null}
     {project.length > 0 ? <FileRows files={project} onOpenFile={onOpenFile} /> : null}

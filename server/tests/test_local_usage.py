@@ -64,6 +64,12 @@ class LedgerTests(unittest.TestCase):
                 revision = finished['revision']
                 self.assertEqual(self.store.query(engine=engine)['revision'], revision)
 
+    def test_antigravity_acp_caches_count_as_input_and_thought_is_already_in_output(self):
+        actual = normalize_usage({'inputTokens': 125, 'outputTokens': 150, 'cachedReadTokens': 800,
+            'cachedWriteTokens': 75, 'thoughtTokens': 70, 'totalTokens': 1150}, fresh_input=True)
+        self.assertEqual(actual, dict(inputTokens=1000, outputTokens=150, cacheReadTokens=800,
+            cacheWriteTokens=75, reasoningTokens=70, totalTokens=1150))
+
     def test_ownership_upserts_partial_and_stopped_consumption(self):
         self.store.record('codex', 'outside', 'external', 'sample', None, usage(999, 999))
         self.begin()
@@ -93,6 +99,64 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(result['totals']['partialTurns'], 1)
         self.assertTrue(all(row['status'] == 'interrupted' for row in result['turns']))
         self.assertIsNone(next(row for row in result['turns'] if row['turnId'] == 'missing')['totalTokens'])
+
+    def test_empty_samples_do_not_create_model_usage_or_publish_changes(self):
+        self.begin(model='unknown')
+        revision = self.store.query()['revision']
+        for model in (None, '<synthetic>', 'actual'):
+            self.assertIsNone(self.store.record('codex', 'thread', 'turn', 'sample', model, usage(None, None)))
+        result = self.store.query()
+        self.assertEqual(result['revision'], revision)
+        self.assertEqual(result['models'], [])
+        self.assertEqual(result['modelOptions'], [])
+        self.assertEqual(result['turns'][0]['samples'], 0)
+        self.store.finish('codex', 'thread', 'turn', 'completed')
+        self.assertEqual(self.store.query()['totals']['missingTurns'], 1)
+        # The same native message can report real usage later in its stream.
+        self.store.record('codex', 'thread', 'turn', 'sample', 'actual', usage())
+        result = self.store.query()
+        self.assertEqual(result['totals']['totalTokens'], 15)
+        self.assertEqual(result['models'][0]['model'], 'actual')
+
+    def test_legacy_empty_samples_keep_unreported_turns_without_model_rows(self):
+        self.begin('measured', model='actual')
+        self.store.record('codex', 'thread', 'measured', 'real', 'actual', usage())
+        self.begin('missing', model='requested')
+        self.begin('unknown', model='unknown')
+        # Simulate records persisted before empty samples were rejected.
+        with self.store._db:
+            for turn, model in [('measured', '<synthetic>'), ('missing', '<synthetic>'), ('unknown', 'unknown')]:
+                self.store._db.execute('''INSERT INTO usage_samples
+                    (engine,thread_id,turn_id,sample_id,scope,model) VALUES (?,?,?,?,?,?)''',
+                    ('codex', 'thread', turn, 'legacy-empty', 'request', model))
+        for turn in ('measured', 'missing', 'unknown'):
+            self.store.finish('codex', 'thread', turn, 'completed')
+        result = self.store.query()
+        self.assertEqual(result['totals']['turns'], 3)
+        self.assertEqual(result['totals']['missingTurns'], 2)
+        self.assertEqual(result['totals']['totalTokens'], 15)
+        self.assertEqual([row['model'] for row in result['models']], ['actual'])
+        self.assertEqual(result['modelOptions'], ['actual'])
+        self.assertEqual(next(row for row in result['turns'] if row['turnId'] == 'missing')['samples'], 0)
+        self.assertEqual(self.store.query(model='requested')['totals']['missingTurns'], 1)
+        self.assertEqual(self.store.query(model='unknown')['models'], [])
+        # Querying must not delete the existing ledger entries.
+        self.assertEqual(self.store._db.execute('SELECT COUNT(*) FROM usage_samples').fetchone()[0], 4)
+
+    def test_unknown_model_and_any_reported_counter_remain_valid(self):
+        for key in ('inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens'):
+            for value in (0, 7):
+                turn = f'{key}-{value}'
+                self.begin(turn, model='unknown')
+                self.store.record('codex', 'thread', turn, 'sample', None, {key: value})
+                result = self.store.query(model='unknown')
+                row = next(row for row in result['turns'] if row['turnId'] == turn)
+                self.assertEqual(row[key], value)
+                self.assertEqual(row['samples'], 1)
+        result = self.store.query()
+        self.assertEqual(result['modelOptions'], ['unknown'])
+        self.assertEqual(result['models'][0]['model'], 'unknown')
+        self.assertEqual(result['models'][0]['turns'], 12)
 
     def test_scope_selection_model_filter_and_pagination(self):
         for n in range(35):
@@ -243,6 +307,24 @@ class CollectorsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['totals']['totalTokens'], 70)
         self.assertEqual(result['totals']['cacheReadTokens'], 40)
         self.assertEqual(result['models'][0]['model'], 'actual')
+
+    async def test_claude_placeholder_messages_do_not_become_model_usage(self):
+        self.store.begin('claude-code', 'thread', 'turn')
+        collector = ClaudeUsage(self.store, 'thread', 'turn', None)
+        for message in ({'id': 'synthetic', 'model': '<synthetic>', 'usage': {'input_tokens': 0, 'output_tokens': 0}},
+                        {'id': 'unreported'}):
+            await collector.observe({'type': 'assistant', 'message': message})
+        self.assertEqual(self.store.query()['models'], [])
+        await collector.observe({'type': 'stream_event', 'event': {'type': 'message_start',
+            'message': {'id': 'real', 'model': 'actual'}}})
+        await collector.observe({'type': 'stream_event', 'event': {'type': 'message_delta',
+            'usage': {'output_tokens': 5}}})
+        await collector.observe({'type': 'assistant', 'message': {'id': 'real', 'model': 'actual',
+            'usage': {'input_tokens': 10, 'output_tokens': 5}}})
+        result = self.store.query()
+        self.assertEqual(result['totals']['totalTokens'], 15)
+        self.assertEqual(result['turns'][0]['samples'], 1)
+        self.assertEqual(result['modelOptions'], ['actual'])
 
     async def test_claude_result_fallback_and_children(self):
         self.store.begin('claude-code', 'thread', 'turn')

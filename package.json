@@ -1,6 +1,6 @@
 {
   "name": "devwisp",
-  "version": "0.159.1-dev.1",
+  "version": "0.171.2-dev.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,12 +13,8 @@
     "preview:lan": "vite preview --host 0.0.0.0 --port 26546",
     "engine:dev": "node scripts/engine-dev.mjs",
     "test:queued-edit": "node tests/browser/queuedEditRecovery.mjs",
-    "test:mobile-group": "node tests/browser/mobileGroupLayout.mjs",
-    "test:group-escape": "node tests/browser/groupEscape.mjs",
-    "test:group-replies": "node tests/browser/groupReplyFocus.mjs",
-    "test:group-status": "node tests/browser/groupRoundState.mjs",
-    "test:group-parity": "node tests/browser/groupParity.mjs",
-    "test:workspace-grid": "node tests/browser/workspaceGrid.mjs"
+    "test:workspace-grid": "node tests/browser/workspaceGrid.mjs",
+    "test:workspace-drag": "node tests/browser/workspaceOverlayDrag.mjs"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",

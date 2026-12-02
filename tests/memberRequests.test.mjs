@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/lib/memberRequests.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-const { approvalThreadId, upsertApproval, resolveApproval, groupRequestOwners, requestSource } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+const { approvalThreadId, upsertApproval, resolveApproval, requestSource } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const approval = (requestId, threadId, method = 'item/commandExecution/requestApproval') => ({ requestId, method, params: { threadId, command: `command-${requestId}` } })
 
 test('simultaneous member requests remain queued and resolve independently in either order', () => {
@@ -33,45 +33,21 @@ test('numeric and string request IDs remain distinct and stale resolutions leave
 
 test('global request sources cover ordinary chats and unknown metadata without dropping requests', () => {
   const known = new Map([['ordinary-chat', { id: 'ordinary-chat', name: 'My chat', engine: 'codex', cwd: '/project' }]])
-  const source = requestSource('ordinary-chat', new Map(), known, '/request')
-  assert.equal(source.groupName, null)
+  const source = requestSource('ordinary-chat', known, '/request')
   assert.equal(source.name, 'My chat')
   assert.equal(source.thread.cwd, '/project')
-  const unknown = requestSource('claude:background', new Map(), known, '/unknown')
+  const unknown = requestSource('claude:background', known, '/unknown')
   assert.equal(unknown.thread.engine, 'claude-code')
   assert.equal(unknown.thread.id, 'claude:background')
   assert.equal(unknown.thread.cwd, '/unknown')
-  assert.equal(requestSource('deepseek:background', new Map(), known).thread.engine, 'deepseek-harness')
-  assert.equal(requestSource(null, new Map(), known).thread, null)
-  assert.equal(requestSource('ordinary-chat', new Map(), new Map([['ordinary-chat', { preview: 'x'.repeat(200) }]])).name.length, 70)
+  assert.equal(requestSource('deepseek:background', known).thread.engine, 'deepseek-harness')
+  assert.equal(requestSource('antigravity:background', known).thread.engine, 'antigravity')
+  assert.equal(requestSource(null, known).thread, null)
+  assert.equal(requestSource('ordinary-chat', new Map([['ordinary-chat', { preview: 'x'.repeat(200) }]])).name.length, 70)
 })
 
-test('global sources recognize legacy thread aliases and prioritize group worker identity', () => {
+test('native request sources recognize all legacy thread aliases', () => {
   for (const key of ['threadId', 'thread_id', 'conversationId', 'conversation_id']) {
-    assert.equal(approvalThreadId({ params: { [key]: 'worker' } }), 'worker')
+    assert.equal(approvalThreadId({ params: { [key]: 'native-chat' } }), 'native-chat')
   }
-  const owners = new Map([['worker', { groupName: 'Team', name: 'Codex 2', threadId: 'worker', engine: 'codex', cwd: '/isolated' }]])
-  const source = requestSource('worker', owners, new Map([['worker', { id: 'worker', name: 'native title', cwd: '/source' }]]))
-  assert.equal(source.groupName, 'Team')
-  assert.equal(source.name, 'Codex 2')
-  assert.equal(source.thread.cwd, '/isolated')
-})
-
-test('group ownership covers original and isolated worker conversations with the correct member identity', () => {
-  const tasks = [{ id: 'group-a', title: 'Project A', cwd: '/source/a', members: {
-    m1: { engine: 'codex', threadId: 'original-a', name: 'Codex 2' },
-    m2: { engine: 'claude-code', threadId: null, name: 'Claude 3' },
-  }, workerMembers: {
-    'round:t1': { engine: 'codex', role: 'm1', threadId: 'worker-a', cwd: '/isolated/a' },
-  } }, { id: 'group-b', title: 'Project B', cwd: '/source/b', members: {
-    m3: { engine: 'deepseek-harness', threadId: 'deepseek:b', name: 'DeepSeek 1' },
-  } }]
-  const owners = groupRequestOwners(tasks)
-  assert.equal(owners.get('worker-a').groupId, 'group-a')
-  assert.equal(owners.get('worker-a').name, 'Codex 2')
-  assert.equal(owners.get('worker-a').cwd, '/isolated/a')
-  assert.equal(owners.get('original-a').cwd, '/source/a')
-  assert.equal(owners.get('deepseek:b').groupId, 'group-b')
-  assert.equal(owners.has('unrelated-single'), false)
-  assert.equal(owners.size, 3)
 })

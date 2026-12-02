@@ -19,6 +19,7 @@ from .codex_app_server import CodexAppServer, CodexRuntimeError
 from .claude_code import ClaudeCodeError, ClaudeCodeServer, is_claude_thread_id
 from .deepseek_harness import is_deepseek_thread_id
 from .antigravity import is_antigravity_thread_id
+from .web_tools_policy import policy_snapshot
 
 logger = logging.getLogger(__name__)
 EDIT_LEASE_SECONDS = 600
@@ -124,6 +125,9 @@ class SharedStateStore:
             self.connection.execute("ALTER TABLE queued_messages ADD COLUMN edit_started_at TEXT")
         if "sort_order" not in columns:
             self.connection.execute("ALTER TABLE queued_messages ADD COLUMN sort_order INTEGER")
+        receipt_columns = {row['name'] for row in self.connection.execute('PRAGMA table_info(queue_receipts)')}
+        if 'web_tools' not in receipt_columns:
+            self.connection.execute('ALTER TABLE queue_receipts ADD COLUMN web_tools TEXT')
         self.connection.execute("UPDATE queued_messages SET sort_order = sequence WHERE sort_order IS NULL")
         # An editor from an older process cannot renew its lock after a restart.
         self.connection.execute(
@@ -225,18 +229,21 @@ class SharedStateStore:
             current = json.loads(existing["payload"])
             same_source = current.get("text") == payload.get("text") or current.get("originalText") == payload.get("text")
             if (existing["thread_id"] == thread_id and same_source
-                    and current.get("translation") == payload.get("translation")):
+                    and current.get("translation") == payload.get("translation")
+                    and policy_snapshot(current.get('webTools')) == policy_snapshot(payload.get('webTools'))):
                 return False
             raise QueueConflictError("这条排队消息的编号已用于其它内容。")
         receipt = self.connection.execute(
-            "SELECT thread_id FROM queue_receipts WHERE id = ?", (payload["id"],),
+            "SELECT thread_id, web_tools FROM queue_receipts WHERE id = ?", (payload["id"],),
         ).fetchone()
         if receipt:
             translated = self.connection.execute(
                 "SELECT original_text FROM translated_user_messages WHERE request_id = ? AND thread_id = ?",
                 (payload["id"], thread_id),
             ).fetchone()
-            if receipt["thread_id"] == thread_id and translated and translated["original_text"] == payload.get("text"):
+            saved_policy = json.loads(receipt['web_tools']) if receipt['web_tools'] else None
+            if (receipt["thread_id"] == thread_id and translated and translated["original_text"] == payload.get("text")
+                    and policy_snapshot(saved_policy) == policy_snapshot(payload.get('webTools'))):
                 return False
             raise QueueConflictError("这条排队消息的编号已用于其它内容。")
         return self.enqueue(thread_id, payload)
@@ -258,6 +265,8 @@ class SharedStateStore:
         payload["createdAt"] = original["createdAt"]
         if original.get("scheduledAt") and not payload.get("scheduledAt"):
             payload["scheduledAt"] = original["scheduledAt"]
+        if 'webTools' not in payload and 'webTools' in original:
+            payload['webTools'] = original['webTools']
         self.connection.execute(
             "UPDATE queued_messages SET payload = ? WHERE id = ?",
             (json.dumps(payload, ensure_ascii=False, separators=(",", ":")), message_id),
@@ -444,8 +453,9 @@ class SharedStateStore:
         with self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
             self.connection.execute(
-                "INSERT OR IGNORE INTO queue_receipts(id, thread_id, fingerprint, delivered_at) VALUES (?, ?, ?, ?)",
-                (message_id, thread_id, hashlib.sha256(row["payload"].encode()).hexdigest(), _now()),
+                "INSERT OR IGNORE INTO queue_receipts(id, thread_id, fingerprint, delivered_at, web_tools) VALUES (?, ?, ?, ?, ?)",
+                (message_id, thread_id, hashlib.sha256(row["payload"].encode()).hexdigest(), _now(),
+                 json.dumps(policy_snapshot(payload.get('webTools')), separators=(',', ':'))),
             )
             self.connection.execute("DELETE FROM queued_messages WHERE thread_id = ? AND id = ?", (thread_id, message_id))
             original_text = payload.get("originalText")
@@ -600,7 +610,6 @@ class SharedQueueService:
     ) -> None:
         self.deepseek = deepseek
         self.antigravity = antigravity
-        self.collaboration_engine = None
         self.store = store
         self.codex = codex
         self.send = send
@@ -615,15 +624,28 @@ class SharedQueueService:
         self._closed = False
 
     def _local_engine(self, thread_id: str) -> ClaudeCodeServer | None:
-        if thread_id.startswith('collaboration:') and self.collaboration_engine is not None:
-            return self.collaboration_engine
         if is_antigravity_thread_id(thread_id):
             return self.antigravity
         if is_deepseek_thread_id(thread_id):
             return self.deepseek
         return self.claude if is_claude_thread_id(thread_id) else None
 
+    def _web_policy_block(self, thread_id: str, payload: dict[str, Any]) -> str | None:
+        try:
+            policy = policy_snapshot(payload.get('webTools'))
+        except ValueError:
+            return '排队消息的网页工具策略无效，请编辑后重试。'
+        if (policy['search'] or policy['fetch']) and not (is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+            return '当前引擎暂不支持 DevWisp 共享网页工具。'
+        if (policy['search'] or policy['fetch']) and is_deepseek_thread_id(thread_id) and isinstance(self.deepseek, ClaudeCodeServer):
+            restriction = getattr(self.deepseek, 'web_tools_restriction', None)
+            if callable(restriction) and (reason := restriction(thread_id, payload.get('deepseekAgentPreset'))):
+                return reason
+        return None
+
     def _lock(self, thread_id: str) -> asyncio.Lock:
+        if thread_id.startswith('collaboration:'):
+            raise QueueConflictError('群功能已移除，旧群消息不会发送。')
         return self._locks.setdefault(thread_id, asyncio.Lock())
 
     def delivery_lock(self, thread_id: str) -> asyncio.Lock:
@@ -825,6 +847,16 @@ class SharedQueueService:
             if self._local_engine(thread_id) is not None:
                 if not payload or not payload.get("requestText", "").strip():
                     raise QueueConflictError("Claude 续接需要提供内容。")
+                local = self._local_engine(thread_id)
+                if (is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)) and isinstance(local, ClaudeCodeServer):
+                    source_turn = interrupted_turn_id
+                    if not source_turn:
+                        source_turn = self.continuation_turn_id(thread_id, await self._read_thread(thread_id))
+                    if source_turn:
+                        original_policy = local.turn_web_tools(thread_id, source_turn)
+                        if 'webTools' in payload and policy_snapshot(payload['webTools']) != original_policy:
+                            raise QueueConflictError('续接回复的网页工具策略必须与中断的轮次一致。')
+                        payload = {**payload, 'webTools': original_policy}
                 turn_id = await self.send(thread_id, payload, False)
             else:
                 # Codex accepts an empty input turn after interruption. It
@@ -894,6 +926,8 @@ class SharedQueueService:
             for thread_id in self.store.expire_stale_edits():
                 await self.changed(thread_id)
             for thread_id in self.store.thread_ids():
+                if thread_id.startswith('collaboration:'):
+                    continue
                 pending = self._advance_tasks.get(thread_id)
                 if pending is None or pending.done():
                     # Each conversation keeps its own lock and FIFO. A slow
@@ -929,6 +963,9 @@ class SharedQueueService:
             if not queue or self.store.is_paused(thread_id) or queue[0].get("editing") or queue[0].get("sendAttempt") or (self.codex.handed_off and not is_claude):
                 return
             if queue[0].get("translationStatus") in {"pending", "failed"}:
+                return
+            if reason := self._web_policy_block(thread_id, queue[0]):
+                await self._block(thread_id, reason)
                 return
             scheduled = _scheduled_datetime(queue[0])
             if scheduled is not None and scheduled > datetime.now(timezone.utc):
@@ -983,11 +1020,6 @@ class SharedQueueService:
             if await self._active_turn_id(thread_id):
                 return
             await self._block(thread_id, None)
-            if thread_id.startswith('collaboration:') and self.collaboration_engine:
-                reason = self.collaboration_engine.delivery_block_reason(thread_id, queue[0])
-                if reason:
-                    await self._block(thread_id, reason)
-                    return
             # Resume before claiming. A failed resume cannot create a delivery
             # ambiguity and leaves the item safely pending.
             if not isinstance(summary_status, dict) or summary_status.get("type") != "idle":
@@ -1068,6 +1100,9 @@ class SharedQueueService:
             if require_head:
                 return False
             raise QueueConflictError("这条消息尚未完成翻译，暂时不能发送。")
+        if reason := self._web_policy_block(thread_id, candidate):
+            await self._block(thread_id, reason)
+            return False
 
         # Do not load a whole long conversation just to ask whether it is busy.
         # read_thread also reconciles a cached active ID against this snapshot.
@@ -1105,20 +1140,18 @@ class SharedQueueService:
                 ):
                     await self._block(thread_id, "等待确认 Codex 的回复状态，暂不自动发送")
                     return False
-        # Claude queues explicit sends while busy; Harness and group adapters
-        # retain their own steering and round-boundary checks below.
+        # Claude queues explicit sends while busy; Harness can steer its active turn.
         if (active_turn or busy) and (not allow_steer or is_claude_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+            return False
+        if (active_turn and is_deepseek_thread_id(thread_id) and isinstance(self.deepseek, ClaudeCodeServer)
+                and policy_snapshot(candidate.get('webTools')) != self.deepseek.turn_web_tools(thread_id, active_turn)):
+            # A queued snapshot must never change an active native grant.
             return False
         if busy and not active_turn:
             await self._block(thread_id, "正在确认当前回复，暂时无法立即发送；确认后可重试")
             return False
         if not active_turn and status_type != "idle":
             await self._resume_thread(thread_id)
-        if thread_id.startswith('collaboration:') and self.collaboration_engine:
-            reason = self.collaboration_engine.delivery_block_reason(thread_id, candidate, bool(active_turn))
-            if reason:
-                await self._block(thread_id, reason)
-                return False
         payload = self.store.claim(thread_id, message_id)
         if not payload:
             raise QueueConflictError("这条排队消息正在编辑、发送或等待核对。")

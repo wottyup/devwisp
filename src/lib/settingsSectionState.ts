@@ -9,6 +9,7 @@ export type SettingsSectionId =
   | 'chat-shortcuts'
   | 'cpa-manager'
   | 'ssh-mcp'
+  | 'web-tools'
   | 'mcp-approvals'
   | 'system-notifications'
   | 'about'
@@ -16,7 +17,7 @@ export type SettingsSectionId =
 const storageKey = 'devwisp.settings-active-section.v1'
 const sections: readonly SettingsSectionId[] = [
   'theme', 'display', 'translation', 'codex-config', 'claude-config', 'deepseek-config', 'antigravity-config', 'chat-shortcuts',
-  'cpa-manager', 'ssh-mcp', 'mcp-approvals', 'system-notifications', 'about',
+  'cpa-manager', 'ssh-mcp', 'web-tools', 'mcp-approvals', 'system-notifications', 'about',
 ]
 
 export function readActiveSettingsSection(): SettingsSectionId {

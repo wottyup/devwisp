@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { nextStreamingRevealLength, streamingRevealDurationMs, streamingRevealFrameMs, streamingRevealSmallChunkLimit } from '../lib/streamingTextReveal.mjs'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { isOverlayInteracting, subscribeToOverlayInteraction } from '../lib/overlayInteraction'
+import { nextStreamingRevealLength, streamingRevealDurationMs, streamingRevealFrameMs, streamingRevealHoldProgress, streamingRevealSmallChunkLimit } from '../lib/streamingTextReveal.mjs'
+
+const noInteraction = () => false
+const noSubscription = () => () => {}
 
 export function useStreamingTextReveal(text: string, streaming: boolean): string {
+  const suspended = useSyncExternalStore(
+    streaming ? subscribeToOverlayInteraction : noSubscription,
+    streaming ? isOverlayInteracting : noInteraction,
+    noInteraction,
+  )
+  const wasSuspended = useRef(false)
   // A cached in-progress reply can mount after the user returns to its thread.
   // Treat text already present at mount as seen; only animate future deltas.
   const [visibleText, setVisibleText] = useState(() => streaming ? text : '')
@@ -14,6 +24,11 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
 
   const show = useCallback((next: string) => {
     if (visibleTextRef.current === next) return
+    // A snapshot reconcile can briefly shorten or replace the source text.
+    // While the turn is still streaming, never rewind a prefix that is
+    // already on screen; that reads as flicker or an echo. The final text
+    // is applied directly once streaming stops.
+    if (streamingRef.current && next.length < visibleTextRef.current.length) return
     visibleTextRef.current = next
     setVisibleText(next)
   }, [])
@@ -26,6 +41,7 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
   const revealFrame = useCallback((now: number) => {
     frameRef.current = undefined
     if (!streamingRef.current) return
+    if (isOverlayInteracting()) return
     const target = targetTextRef.current
     const current = visibleTextRef.current
     if (document.hidden || !target.startsWith(current)) {
@@ -46,23 +62,30 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
 
   useLayoutEffect(() => {
     streamingRef.current = streaming
-    if (!streaming) {
+    targetTextRef.current = text
+    if (suspended) {
+      wasSuspended.current = true
       cancelFrame()
-      targetTextRef.current = text
+      return
+    }
+    if (wasSuspended.current || !streaming) {
+      wasSuspended.current = false
+      cancelFrame()
       lastRevealAtRef.current = 0
       show(text)
       return
     }
-    targetTextRef.current = text
     const current = visibleTextRef.current
-    if (document.hidden || !text.startsWith(current) || text.length - current.length <= streamingRevealSmallChunkLimit) {
+    const held = streamingRevealHoldProgress(text, current)
+    targetTextRef.current = held
+    if (document.hidden || !held.startsWith(current) || held.length - current.length <= streamingRevealSmallChunkLimit) {
       cancelFrame()
-      show(text)
+      show(held)
       return
     }
-    deadlineRef.current = performance.now() + streamingRevealDurationMs(text.length - current.length)
+    deadlineRef.current = performance.now() + streamingRevealDurationMs(held.length - current.length)
     if (frameRef.current === undefined) frameRef.current = window.requestAnimationFrame(revealFrame)
-  }, [cancelFrame, revealFrame, show, streaming, text])
+  }, [cancelFrame, revealFrame, show, streaming, suspended, text])
 
   useEffect(() => {
     if (!streaming) return
@@ -77,5 +100,6 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
 
   useEffect(() => () => cancelFrame(), [cancelFrame])
 
+  if (suspended) return visibleText
   return streaming ? visibleText || text.slice(0, nextStreamingRevealLength(text, 0, Math.max(1, Math.ceil(streamingRevealDurationMs(text.length) / streamingRevealFrameMs)))) : text
 }

@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .browser_payload import browser_item
 from .claude_errors import api_error_message
+from .web_activity import claude_activity, shared_claude_result, shared_claude_tool, web_activity
 
 
 def _timestamp(value: Any, fallback: str) -> str:
@@ -46,6 +48,7 @@ def read_native_session(path: Path, fallback_cwd: Path) -> dict[str, Any] | None
     fallback_time = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
     messages: list[dict[str, Any]] = []
     assistant_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    web_tools: dict[str, tuple[str, dict[str, Any]]] = {}
     current_turn_id: str | None = None
     cwd: str | None = None
     created_at: str | None = None
@@ -67,7 +70,43 @@ def read_native_session(path: Path, fallback_cwd: Path) -> dict[str, Any] | None
                 message = entry.get("message")
                 if not isinstance(message, dict):
                     continue
-                text = _plain_text(message.get("content"))
+                content = message.get('content')
+                if current_turn_id and isinstance(content, list):
+                    result_count = sum(isinstance(part, dict) and part.get('type') == 'tool_result' for part in content)
+                    extra = entry.get('tool_use_result', entry.get('toolUseResult')) if result_count == 1 else None
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        if role == 'assistant' and block.get('type') == 'tool_use':
+                            tool_id, name = block.get('id'), block.get('name')
+                            if isinstance(tool_id, str) and isinstance(name, str):
+                                item = {'id': tool_id, 'type': 'dynamicToolCall', 'server': 'Claude Code',
+                                        'tool': name, 'arguments': block.get('input'), 'status': 'inProgress'}
+                                if shared_claude_tool(name) is not None or web_activity(item) is not None:
+                                    web_tools[tool_id] = (current_turn_id, item)
+                        elif role == 'user' and block.get('type') == 'tool_result':
+                            tool_id = block.get('tool_use_id')
+                            pending = web_tools.pop(tool_id, None) if isinstance(tool_id, str) else None
+                            if pending is None:
+                                continue
+                            turn_id, item = pending
+                            if shared_claude_tool(item.get('tool')) is not None:
+                                shared = shared_claude_result(item.get('tool'), item.get('arguments'), block)
+                                if shared is not None:
+                                    messages.append({'id': shared['id'], 'role': 'tool', 'turnId': turn_id,
+                                                     'createdAt': _timestamp(entry.get('timestamp'), fallback_time),
+                                                     'item': browser_item(shared)})
+                                continue
+                            item['status'] = 'failed' if block.get('is_error') is True else 'completed'
+                            activity = claude_activity(item, block, extra)
+                            if activity is not None:
+                                item['webActivity'] = activity
+                                if activity.get('error'):
+                                    item['status'] = 'failed'
+                                messages.append({'id': tool_id, 'role': 'tool', 'turnId': turn_id,
+                                                 'createdAt': _timestamp(entry.get('timestamp'), fallback_time),
+                                                 'item': browser_item(item)})
+                text = _plain_text(content)
                 api_error = api_error_message(entry) if role == "assistant" else None
                 if api_error:
                     text = api_error

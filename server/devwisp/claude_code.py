@@ -25,6 +25,9 @@ from .local_usage import ClaudeUsage, LocalUsageStore, track
 from .codex_app_server import WorkspaceSnapshot, snapshot_workspace, workspace_change_entries, workspace_snapshot_changes
 from .permission_prompt import MCP_SERVER_NAME, MCP_TOOL_FULL_NAME, PermissionPromptBroker
 from .terminal_handoff import TerminalHandoffBroker
+from .web_activity import claude_activity, normalize_activity, shared_claude_tool, web_activity
+from .web_tools_mcp import WebToolsBroker, WebTurnGrant
+from .web_tools_policy import display_policy_snapshot, enabled, policy_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +76,17 @@ class _ClaudeTurnInput:
     temporary_directories: list[Path] = field(default_factory=list)
     workspace: Path | None = None
     workspace_baseline: WorkspaceSnapshot | None = None
+    web_tools: dict[str, bool] = field(default_factory=lambda: {'search': False, 'fetch': False})
+    web_request_id: str = ''
+    web_capability: str | None = None
+    web_revoke_task: asyncio.Task | None = None
+
+
+@dataclass
+class _WorkspaceFileChanges:
+    baseline: WorkspaceSnapshot
+    after: WorkspaceSnapshot
+    entries: list[dict[str, Any]]
 
 
 def is_claude_thread_id(thread_id: str) -> bool:
@@ -163,6 +177,7 @@ class ClaudeCodeServer:
         self._live_terminal_items: dict[str, dict[str, dict[str, Any]]] = {}
         self._terminal_handoff: TerminalHandoffBroker | None = None
         self._permission_broker: PermissionPromptBroker | None = None
+        self._web_tools_broker: WebToolsBroker | None = None
         self._database_path_parent_ready()
         self._connection = sqlite3.connect(database_path, check_same_thread=False)
         with suppress(OSError):
@@ -245,9 +260,77 @@ class ClaudeCodeServer:
     def enable_terminal_handoff(self, broker: TerminalHandoffBroker) -> None:
         self._terminal_handoff = broker
 
+
     def enable_permission_prompt(self, broker: PermissionPromptBroker) -> None:
         """Route Claude Code permission prompts to the browser through the broker."""
         self._permission_broker = broker
+
+    def enable_web_tools(self, broker: WebToolsBroker) -> None:
+        self._web_tools_broker = broker
+
+    async def _revoke_web_tools(self, turn_input: _ClaudeTurnInput | None) -> None:
+        if not turn_input or not turn_input.web_capability or not self._web_tools_broker:
+            return
+        if turn_input.web_revoke_task is None:
+            turn_input.web_revoke_task = asyncio.create_task(self._web_tools_broker.revoke_turn(turn_input.web_capability))
+        await asyncio.shield(turn_input.web_revoke_task)
+
+    def turn_web_tools(self, thread_id: str, turn_id: str) -> dict[str, bool]:
+        row = self._row(thread_id)
+        try:
+            messages = json.loads(row['messages_json'])
+        except (TypeError, json.JSONDecodeError):
+            messages = []
+        for message in messages if isinstance(messages, list) else []:
+            if isinstance(message, dict) and message.get('role') == 'user' and message.get('turnId') == turn_id:
+                return policy_snapshot(message.get('webTools'))
+        return policy_snapshot(None)
+
+    async def record_web_tool_activity(self, event: dict[str, Any]) -> None:
+        thread_id, turn_id, call_id = event.get('threadId'), event.get('turnId'), event.get('callId')
+        if not isinstance(thread_id, str) or not self._is_thread(thread_id) or not isinstance(turn_id, str) or not isinstance(call_id, str):
+            return
+        turn_input = self._turn_inputs.get(thread_id)
+        if not turn_input or turn_input.turn_id != turn_id or self._row(thread_id)['running_turn_id'] != turn_id:
+            return
+        raw = event.get('webActivity')
+        kind = raw.get('kind') if isinstance(raw, dict) else None
+        if kind not in {'search', 'fetch'} or not (activity := normalize_activity(raw, kind)):
+            return
+        status = event.get('status')
+        if status not in {'queued', 'started', 'completed', 'failed', 'cancelled'}:
+            return
+        item_id = f'web-{call_id}'
+        item = {'id': item_id, 'type': 'dynamicToolCall', 'server': 'devwisp_web',
+                'tool': 'web_search' if kind == 'search' else 'web_fetch',
+                'status': 'inProgress' if status in {'queued', 'started'} else status,
+                'webActivity': activity}
+        item = browser_item(item)
+        if status in {'queued', 'started'}:
+            self._live_terminal_items.setdefault(thread_id, {})[item_id] = item
+        else:
+            self._live_terminal_items.get(thread_id, {}).pop(item_id, None)
+            self._save_web_tool_item(thread_id, turn_id, item)
+        await self.emit({'type': 'notification', 'method': 'item/started' if status in {'queued', 'started'} else 'item/completed',
+                         'params': {'threadId': thread_id, 'turnId': turn_id, 'item': item}})
+
+    def _save_web_tool_item(self, thread_id: str, turn_id: str, item: dict[str, Any]) -> None:
+        row = self._row(thread_id)
+        try:
+            messages = json.loads(row['messages_json'])
+        except (TypeError, json.JSONDecodeError):
+            messages = []
+        if not isinstance(messages, list):
+            messages = []
+        old = next((entry for entry in messages if isinstance(entry, dict) and entry.get('role') == 'tool'
+                    and entry.get('turnId') == turn_id and entry.get('id') == item['id']), None)
+        if old is None:
+            messages.append({'id': item['id'], 'role': 'tool', 'turnId': turn_id, 'createdAt': _now(), 'item': item})
+        else:
+            old['item'] = item
+        with self._connection:
+            self._connection.execute('UPDATE claude_threads SET messages_json = ? WHERE thread_id = ?',
+                                     (json.dumps(messages, ensure_ascii=False), thread_id))
 
     def _recover_interrupted_turns(self) -> None:
         rows = self._connection.execute(
@@ -384,6 +467,8 @@ class ClaudeCodeServer:
                                 current_messages = []
                             imported_messages = json.loads(session["messages_json"])
                             def message_key(item: dict[str, Any]) -> tuple[str, str, str]:
+                                if item.get('role') == 'tool' and isinstance(item.get('id'), str):
+                                    return ('tool', item['id'], '')
                                 return (
                                     str(item.get("role", "")),
                                     " ".join(str(item.get("text", "")).split()),
@@ -491,7 +576,10 @@ class ClaudeCodeServer:
             if turn is not None:
                 turn["status"] = "inProgress"
                 turn.pop("completedAt", None)
-                turn["items"].extend(self._live_terminal_items.get(thread_id, {}).values())
+                turn["items"].extend(
+                    browser_item(item) if web_activity(item) is not None else item
+                    for item in self._live_terminal_items.get(thread_id, {}).values()
+                )
                 reply = self._live_replies.get(thread_id)
                 if reply and reply["turnId"] == running_turn_id and reply["text"]:
                     turn["items"].append({
@@ -550,6 +638,7 @@ class ClaudeCodeServer:
             return []
         turns: list[dict[str, Any]] = []
         by_id: dict[str, dict[str, Any]] = {}
+        seen_user_turns: set[str] = set()
         for message in messages:
             if not isinstance(message, dict):
                 continue
@@ -577,9 +666,21 @@ class ClaudeCodeServer:
                     value = message.get(field)
                     if isinstance(value, str) and value and field not in turn:
                         turn[field] = value
+            if role == 'user' and turn_id not in seen_user_turns:
+                seen_user_turns.add(turn_id)
+                policy = display_policy_snapshot(message.get('webTools'))
+                if policy is not None:
+                    turn['webTools'] = policy
             if role == "tool":
                 tool_item = message.get("item")
                 if isinstance(tool_item, dict):
+                    if web_activity(tool_item) is not None:
+                        tool_item = browser_item(tool_item)
+                        existing = next((index for index, value in enumerate(turn['items'])
+                                         if value.get('id') == tool_item.get('id')), None)
+                        if existing is not None:
+                            turn['items'][existing] = tool_item
+                            continue
                     turn["items"].append(tool_item)
                 continue
             item: dict[str, Any] = {
@@ -664,6 +765,7 @@ class ClaudeCodeServer:
         model: str | None = None,
         effort: str | None = None,
         permission_mode: str | None = None,
+        web_tools: dict[str, bool] | None = None,
     ) -> str:
         if not self._is_thread(thread_id):
             raise ClaudeThreadNotFoundError("Claude Code 对话编号无效。")
@@ -676,10 +778,22 @@ class ClaudeCodeServer:
             raise ClaudeCodeError("Claude Code 思考等级无效。")
         if permission_mode is not None and permission_mode not in CLAUDE_PERMISSION_MODES:
             raise ClaudeCodeError("Claude Code 权限模式无效。")
+        policy = policy_snapshot(web_tools)
+        if enabled(policy) and (self.engine not in {'claude-code', 'deepseek-harness', 'antigravity'} or self._web_tools_broker is None or self._web_tools_broker.port is None):
+            raise ClaudeCodeError('当前引擎或服务尚未启用 DevWisp 共享网页工具。')
         async with self._lock:
             row = self._row(thread_id)
             if row["running_turn_id"]:
                 raise ClaudeThreadBusyError("Claude Code 正在回复，请稍后再发送。")
+            previous_task = self._tasks.get(thread_id)
+            if (self.engine in {'claude-code', 'antigravity'} and previous_task is not None
+                    and previous_task is not asyncio.current_task() and not previous_task.done()):
+                # Completion can precede the previous task's final cleanup.
+                # Do not let it clear a new turn's inputs or web grant.
+                await asyncio.shield(previous_task)
+                row = self._row(thread_id)
+                if row['running_turn_id']:
+                    raise ClaudeThreadBusyError('Claude Code 正在回复，请稍后再发送。')
             turn_id = request_id or str(uuid.uuid4())
             try:
                 uuid.UUID(turn_id)
@@ -711,10 +825,12 @@ class ClaudeCodeServer:
                 "turnId": turn_id,
                 "model": model if model and model != "default" else "default",
                 "effort": effort or "default",
+                **({'webTools': policy} if self.engine in {'claude-code', 'deepseek-harness', 'antigravity'} else {}),
             })
             turn_metadata = {
                 "model": model if model and model != "default" else "default",
                 "effort": effort or "default",
+                **({'webTools': dict(policy)} if self.engine in {'claude-code', 'deepseek-harness', 'antigravity'} else {}),
             }
             preview = " ".join(display_text.split())[:400]
             name = row["name"]
@@ -738,6 +854,8 @@ class ClaudeCodeServer:
                 temporary_directories=[temporary_directory] if temporary_directory is not None else [],
                 workspace=workspace,
                 workspace_baseline=baseline,
+                web_tools=policy,
+                web_request_id=request_id or str(uuid.uuid4()),
             )
             self._turn_inputs[thread_id] = turn_input
             await track(self._usage_store, "begin", self.engine, thread_id, turn_id, model)
@@ -787,6 +905,7 @@ class ClaudeCodeServer:
         model: str | None = None,
         effort: str | None = None,
         permission_mode: str | None = None,
+        web_tools: dict[str, bool] | None = None,
     ) -> str:
         """Send a message into the active CLI input stream, or start it as the next turn if it just ended."""
         if not self._is_thread(thread_id):
@@ -797,7 +916,12 @@ class ClaudeCodeServer:
         turn_input = self._turn_inputs.get(thread_id)
         row = self._row(thread_id)
         active_turn_id = row["running_turn_id"]
+        inherited_policy = None
         if turn_input is not None and active_turn_id == turn_input.turn_id:
+            if self.engine == 'claude-code':
+                inherited_policy = dict(turn_input.web_tools)
+                if web_tools is not None and policy_snapshot(web_tools) != inherited_policy:
+                    raise ClaudeThreadBusyError('当前回复的网页工具策略不能在追加消息时更改。')
             await turn_input.ready.wait()
             async with turn_input.lock:
                 process = turn_input.process
@@ -878,6 +1002,7 @@ class ClaudeCodeServer:
             model=model,
             effort=effort,
             permission_mode=permission_mode,
+            web_tools=inherited_policy if web_tools is None else web_tools,
         )
 
     @staticmethod
@@ -987,6 +1112,21 @@ class ClaudeCodeServer:
                 "--input-format", "stream-json", "--verbose",
             ]
             mcp_servers: dict[str, Any] = {}
+            if enabled(turn_input.web_tools):
+                broker = self._web_tools_broker
+                if self.engine != 'claude-code' or broker is None or thread_id in self._interrupts:
+                    raise ClaudeCodeError('共享网页工具未授权或轮次已停止。')
+                turn_input.web_capability = await broker.bind_turn(WebTurnGrant(
+                    thread_id=thread_id, request_id=turn_input.web_request_id, turn_id=turn_id,
+                    search=turn_input.web_tools['search'], fetch=turn_input.web_tools['fetch'],
+                ))
+                web_config = broker.stdio_config(turn_input.web_capability)
+                # The CLI may merge its own environment into MCP children.
+                # Ignore Python startup hooks before the launcher can scrub it.
+                web_config['args'] = ['-I', '-S', str(Path(__file__).with_name('web_tools_mcp_launcher.py').resolve())]
+                mcp_servers['devwisp_web'] = {key: web_config[key] for key in ('command', 'args', 'env')}
+                allowed = [f'mcp__devwisp_web__web_{name}' for name in ('search', 'fetch') if turn_input.web_tools[name]]
+                args.extend(['--allowedTools', ','.join(allowed)])
             if self._terminal_handoff and self._terminal_handoff.is_enabled(thread_id):
                 context = uuid.uuid4().hex
                 self._terminal_handoff.bind_context(context, thread_id)
@@ -1136,6 +1276,13 @@ class ClaudeCodeServer:
                             "UPDATE claude_threads SET started = 1 WHERE thread_id = ?", (thread_id,),
                         )
                     mcp_servers = record.get("mcp_servers")
+                    if turn_input.web_capability and isinstance(mcp_servers, list) and any(
+                        isinstance(server, dict) and server.get('name') == 'devwisp_web' and server.get('status') == 'failed'
+                        for server in mcp_servers
+                    ):
+                        result_error = '共享网页工具启动失败，请检查 Dev Wisp 后台状态后重试。'
+                        await self._terminate_process(process)
+                        break
                     if self._permission_broker is not None and isinstance(mcp_servers, list) and any(
                         isinstance(server, dict) and server.get("name") == MCP_SERVER_NAME
                         and server.get("status") == "failed"
@@ -1182,9 +1329,17 @@ class ClaudeCodeServer:
                                 name = block.get("name")
                                 inputs = block.get("input")
                                 if isinstance(tool_id, str) and isinstance(name, str):
+                                    if turn_input.web_capability and shared_claude_tool(name) is not None:
+                                        # The broker emits the canonical, bounded item; never
+                                        # forward the CLI's full MCP result to the browser.
+                                        tool_items[tool_id] = {'server': 'devwisp_web', 'tool': shared_claude_tool(name)}
+                                        continue
                                     item = self._tool_item(tool_id, name, inputs)
+                                    activity = web_activity(item)
+                                    if activity is not None:
+                                        item['webActivity'] = activity
                                     tool_items[tool_id] = item
-                                    if "devwisp_terminal" in name or "code_remote_terminal" in name:
+                                    if activity is not None or "devwisp_terminal" in name or "code_remote_terminal" in name:
                                         self._live_terminal_items.setdefault(thread_id, {})[tool_id] = browser_item(item)
                                     await self.emit({
                                         "type": "notification", "method": "item/started",
@@ -1194,14 +1349,28 @@ class ClaudeCodeServer:
                     message = record.get("message")
                     content = message.get("content") if isinstance(message, dict) else None
                     if isinstance(content, list):
+                        # A record-level result has no safe owner when several
+                        # tools complete together; the per-block result still applies.
+                        result_count = sum(isinstance(part, dict) and part.get('type') == 'tool_result' for part in content)
+                        extra = record.get('tool_use_result', record.get('toolUseResult')) if result_count == 1 else None
                         for block in content:
                             if not isinstance(block, dict) or block.get("type") != "tool_result":
                                 continue
                             tool_id = block.get("tool_use_id")
                             if isinstance(tool_id, str) and tool_id in tool_items:
+                                if tool_items[tool_id].get('server') == 'devwisp_web':
+                                    tool_items.pop(tool_id, None)
+                                    continue
                                 item = {**tool_items[tool_id], "status": "failed" if block.get("is_error") is True else "completed"}
                                 tool_name = str(item.get("tool", ""))
-                                if "devwisp_terminal" in tool_name or "code_remote_terminal" in tool_name:
+                                activity = claude_activity(item, block, extra)
+                                if activity is not None:
+                                    item['webActivity'] = activity
+                                    if activity.get('error'):
+                                        item['status'] = 'failed'
+                                    self._live_terminal_items.get(thread_id, {}).pop(tool_id, None)
+                                    self._save_terminal_tool_item(thread_id, turn_id, browser_item(item))
+                                elif "devwisp_terminal" in tool_name or "code_remote_terminal" in tool_name:
                                     item["terminalOutput"] = block.get("content")
                                     projected = browser_item(item)
                                     self._live_terminal_items.get(thread_id, {}).pop(tool_id, None)
@@ -1271,6 +1440,16 @@ class ClaudeCodeServer:
                     await asyncio.wait_for(asyncio.shield(diagnostics_task), CLAUDE_DRAIN_GRACE_SECONDS)
             result_error = diagnostics.error or "Claude Code 无法完成回复，请检查本机 CLI 和工作目录。"
         finally:
+            if turn_input is not None and turn_input.web_capability:
+                # A repeated stop must not interrupt HTTP cleanup or journal updates.
+                while True:
+                    try:
+                        await self._revoke_web_tools(turn_input)
+                        break
+                    except asyncio.CancelledError:
+                        if turn_input.web_revoke_task and turn_input.web_revoke_task.cancelled():
+                            raise
+                        continue
             pending = [task for task in (line_task, exit_task) if task is not None]
             for task in pending:
                 if not task.done():
@@ -1368,7 +1547,33 @@ class ClaudeCodeServer:
                      for directory in (self.database_path.parent, *temporary_directories))
         return tuple(paths)
 
-    async def _complete_workspace_changes(self, thread_id: str, turn_id: str) -> None:
+    def _record_question_answer(self, request: dict, response: dict) -> dict:
+        thread_id, turn_id = request['threadId'], request['turnId']
+        answers = {answer['id']: answer for answer in response['answers']}
+        paragraphs = []
+        for index, question in enumerate(request['questions']):
+            answer = answers[question['id']]
+            values = [*answer['selected']]
+            if answer.get('custom'):
+                values.append(answer['custom'])
+            paragraphs.append(f"{index + 1}. {question['question']}\n答：" + '、'.join(values))
+        text, created = '\n\n'.join(paragraphs), _now()
+        item_id = f"user-question-{request['questionId']}"
+        row = self._row(thread_id)
+        messages = json.loads(row['messages_json'])
+        if not any(message.get('id') == item_id for message in messages):
+            messages.append({'id': item_id, 'role': 'user', 'text': text, 'createdAt': created, 'turnId': turn_id})
+            with self._connection:
+                self._connection.execute('UPDATE claude_threads SET messages_json = ?, updated_at = ? WHERE thread_id = ?',
+                    (json.dumps(messages, ensure_ascii=False), created, thread_id))
+        item = {'id': item_id, 'type': 'userMessage', 'status': 'completed', 'createdAt': created,
+                'content': [{'type': 'text', 'text': text}]}
+        if 'afterItemId' in request:
+            item['afterItemId'] = request['afterItemId']
+        return {'type': 'notification', 'method': 'item/started', 'params': {
+            'threadId': thread_id, 'turnId': turn_id, 'item': item}}
+
+    async def _capture_workspace_changes(self, thread_id: str, turn_id: str) -> _WorkspaceFileChanges | None:
         turn_input = self._turn_inputs.get(thread_id)
         if not turn_input or turn_input.turn_id != turn_id or turn_input.workspace_baseline is None:
             return
@@ -1378,17 +1583,17 @@ class ClaudeCodeServer:
         if workspace is None:
             return
 
-        def collect() -> list[dict[str, Any]]:
+        def collect() -> _WorkspaceFileChanges:
             after = snapshot_workspace(workspace, exclude_paths=self._workspace_capture_excludes(
                 turn_id, turn_input.temporary_directories))
-            return workspace_change_entries(workspace_snapshot_changes(baseline, after), workspace, baseline, after)
+            entries = workspace_change_entries(workspace_snapshot_changes(baseline, after), workspace, baseline, after)
+            return _WorkspaceFileChanges(baseline, after, entries)
 
         try:
             capture_task = asyncio.create_task(asyncio.to_thread(collect))
             while True:
                 try:
-                    changes = await asyncio.shield(capture_task)
-                    break
+                    return await asyncio.shield(capture_task)
                 except asyncio.CancelledError:
                     if capture_task.cancelled():
                         raise
@@ -1396,7 +1601,19 @@ class ClaudeCodeServer:
                     # must not abandon its bounded final scan and leave the
                     # thread permanently marked as running in the journal.
                     continue
-            if not changes:
+        except Exception:
+            logger.warning('Unable to collect %s workspace changes', self.engine, exc_info=True)
+            return None
+
+    def _reconcile_workspace_changes(self, thread_id: str, turn_id: str,
+                                    capture: _WorkspaceFileChanges | None) -> list[dict[str, Any]] | None:
+        return capture.entries if capture is not None and capture.entries else None
+
+    async def _complete_workspace_changes(self, thread_id: str, turn_id: str) -> None:
+        capture = await self._capture_workspace_changes(thread_id, turn_id)
+        try:
+            changes = self._reconcile_workspace_changes(thread_id, turn_id, capture)
+            if changes is None:
                 return
             item = {'id': f'workspace-change-{turn_id}', 'type': 'fileChange',
                     'status': 'completed', 'changes': changes}
@@ -1429,6 +1646,9 @@ class ClaudeCodeServer:
             messages = []
         if not isinstance(messages, list):
             messages = []
+        first_user = next((message for message in messages if isinstance(message, dict)
+                           and message.get('role') == 'user' and message.get('turnId') == turn_id), None)
+        accepted_policy = display_policy_snapshot(first_user.get('webTools')) if first_user else None
         if text or status != "completed":
             messages.append({
                 "id": assistant_item_id,
@@ -1468,6 +1688,7 @@ class ClaudeCodeServer:
                 "id": turn_id, "threadId": thread_id, "status": status, "completedAt": completed_at,
                 "model": model if model and model != "default" else "default",
                 "effort": effort or "default",
+                **({'webTools': accepted_policy} if accepted_policy is not None else {}),
                 **({"error": error} if error else {}),
             }},
         })
@@ -1479,6 +1700,7 @@ class ClaudeCodeServer:
             if not active_turn_id or (turn_id and turn_id != active_turn_id):
                 return False
             self._interrupts.add(thread_id)
+            await self._revoke_web_tools(self._turn_inputs.get(thread_id))
             process = self._processes.get(thread_id)
             if process and process.returncode is None:
                 await self._terminate_process(process)

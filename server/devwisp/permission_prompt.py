@@ -95,14 +95,15 @@ class PermissionPromptBroker:
             raise PermissionPromptError("该权限请求已经处理。")
         entry.future.set_result(allow)
 
-    async def request(self, thread_id: str, *, tool_name: str, reason: str, cwd: str) -> bool:
+    async def request(self, thread_id: str, *, tool_name: str, reason: str, cwd: str,
+                      command: str = '', file_path: str = '') -> bool:
         """Ask once on behalf of an in-process engine adapter; cancellation denies."""
         permission_id = str(uuid4())
         key = f"{thread_id}:{permission_id}"
         future = asyncio.get_running_loop().create_future()
         params = {"threadId": thread_id, "permissionId": permission_id,
                   "toolName": tool_name[:128], "reason": reason[:1000],
-                  "cwd": cwd, "command": "", "filePath": ""}
+                  "cwd": cwd, "command": command[:16000], "filePath": file_path[:4096]}
         self._pending[key] = _PendingPermission(future, None, params)
         try:
             await self.emit({"type": "claude/permission/request", "params": params})

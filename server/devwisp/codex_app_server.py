@@ -37,6 +37,8 @@ class CodexRuntimeError(RuntimeError):
     pass
 
 
+
+
 class CodexHandoffBusyError(CodexRuntimeError):
     """The remote App Server still has a turn that must not be interrupted."""
 
@@ -77,6 +79,10 @@ def _app_server_approval_policy(policy: ApprovalPolicy) -> str | dict[str, dict[
     if policy == "never":
         return _MCP_ELICITATION_ONLY_APPROVAL_POLICY
     return policy
+
+
+
+
 
 
 @dataclass
@@ -331,6 +337,7 @@ class CodexAppServer:
         # exists. Such a thread can accept turn/start but not thread/resume.
         self._fresh_thread_cwds: dict[str, Path] = {}
         self._loaded_thread_workspaces: dict[str, Path] = {}
+        self._thread_setup_locks: dict[str, asyncio.Lock] = {}
         self._thread_approval_policies: dict[str, ApprovalPolicy] = {}
         self._pending_thread_settings: dict[tuple[str, ApprovalPolicy], asyncio.Future[dict[str, Any]]] = {}
         self._last_completed_turn_ids: dict[str, str] = {}
@@ -362,6 +369,7 @@ class CodexAppServer:
 
     def enable_terminal_handoff(self, broker: TerminalHandoffBroker) -> None:
         self._terminal_handoff = broker
+
 
     def enable_ssh_mcp(self, settings: SshMcpSettingsStore) -> None:
         self._ssh_mcp_settings = settings
@@ -866,10 +874,10 @@ class CodexAppServer:
         return {**thread, "cwd": thread_cwd}
 
     async def prepare_thread_for_turn(self, thread_id: str, cwd: Path | None = None) -> None:
-        # thread/start keeps an empty session in memory. Its rollout only
-        # exists after the first turn; thread/resume cannot load it yet.
-        if thread_id not in self._fresh_thread_cwds:
-            await self.resume_thread(thread_id, cwd=cwd)
+        async with self._thread_setup_locks.setdefault(thread_id, asyncio.Lock()):
+            # A newly created native session has no saved rollout to resume yet.
+            if thread_id not in self._fresh_thread_cwds:
+                await self.resume_thread(thread_id, cwd=cwd)
 
     async def resume_thread(self, thread_id: str, cwd: Path | None = None) -> dict[str, Any]:
         await self._prepare_runtime_thread(thread_id)
@@ -1040,6 +1048,8 @@ class CodexAppServer:
             }
         if sandbox_policy is not None:
             params["sandboxPolicy"] = sandbox_policy
+        setup_lock = self._thread_setup_locks.setdefault(thread_id, asyncio.Lock())
+        await setup_lock.acquire()
         pending_start = asyncio.get_running_loop().create_future()
         self._pending_turn_starts[thread_id] = pending_start
         self._usage_models[thread_id] = model or self._usage_models.get(thread_id)
@@ -1080,6 +1090,7 @@ class CodexAppServer:
         finally:
             if self._pending_turn_starts.get(thread_id) is pending_start:
                 self._pending_turn_starts.pop(thread_id, None)
+            setup_lock.release()
 
     async def _active_turn_id(self, thread_id: str) -> str | None:
         active_turn_id = self._active_turn_ids.get(thread_id)

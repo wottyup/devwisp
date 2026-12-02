@@ -191,9 +191,11 @@ export function ComposerTokenUsage({ token, threadId, engine, isRunning, convers
   }
   return <div className="composer-token-usage">
     {threadId ? renderUsage(snapshot?.scope === scope ? snapshot : null, 'conversation') : null}
-    {renderUsage(todaySnapshot, 'today')}
-    {renderUsage(projectSnapshot, 'all')}
+    <span className="composer-token-usage__aggregate">
+      {renderUsage(todaySnapshot, 'today')}
+      {renderUsage(projectSnapshot, 'all')}
+    </span>
     {threadId ? <ComposerTokenSpeed key={`speed:${scope}`} token={token} sources={sources ?? [{ engine, threadId }]}
-      group={Boolean(sources)} isRunning={isRunning} /> : null}
+      isRunning={isRunning} /> : null}
   </div>
 }

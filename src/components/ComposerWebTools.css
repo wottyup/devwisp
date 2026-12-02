@@ -1,0 +1,109 @@
+.composer-footer-start:has(> .composer-web-tools) {
+  flex-wrap: wrap;
+}
+
+.composer-web-tools {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 2px;
+  vertical-align: middle;
+}
+
+.composer-web-tools--unavailable .composer-web-tools__switch {
+  opacity: 0.55;
+}
+
+.composer-web-tools__switches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.composer-web-tools__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--composer-border, rgba(128, 128, 128, 0.35));
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.composer-web-tools__switch:disabled {
+  cursor: default;
+}
+
+.composer-web-tools__switch:focus-visible {
+  outline: 2px solid var(--composer-focus, #4a90d9);
+  outline-offset: 1px;
+}
+
+.composer-web-tools__switch--on {
+  background: var(--composer-switch-on-bg, rgba(74, 144, 217, 0.18));
+  border-color: var(--composer-switch-on-border, rgba(74, 144, 217, 0.6));
+}
+
+.composer-web-tools__label {
+  white-space: nowrap;
+}
+
+.composer-web-tools__state {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--composer-switch-off-dot, rgba(128, 128, 128, 0.5));
+}
+
+.composer-web-tools__switch--on .composer-web-tools__state {
+  background: var(--composer-switch-on-dot, #2f7bd6);
+}
+
+.composer-web-tools__note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 2px 6px;
+  font-size: 11px;
+  color: var(--composer-hint, rgba(128, 128, 128, 0.9));
+  max-width: 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.composer-web-tools__note > span { flex-basis: 100%; min-width: 0; }
+
+.composer-web-tools__retry {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}
+
+.composer-web-tools__accepted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--composer-hint, rgba(128, 128, 128, 0.9));
+  max-width: 240px;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.composer-web-tools__accepted-label::after {
+  content: '：';
+}

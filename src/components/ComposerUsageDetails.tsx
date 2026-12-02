@@ -138,6 +138,10 @@ export function ComposerUsageDetails({ token, engine, threadId, conversations, r
     }
   }, [open, token, engine, threadId, sources, range, retry])
 
+  // Older ledgers can include model placeholders with no measured counters.
+  const models = data?.models.filter((model) => [model.inputTokens, model.outputTokens,
+    model.cacheReadTokens, model.cacheWriteTokens, model.reasoningTokens, model.totalTokens]
+    .some((value) => value != null)) ?? []
   const count = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString(getUiLanguage())
   // Closing a top-layer popup can synthesize pointer entry; only movement reopens it.
   return <span className="composer-usage-anchor" onBlur={(event) => {
@@ -160,8 +164,8 @@ export function ComposerUsageDetails({ token, engine, threadId, conversations, r
       <div className="composer-usage-details__heading"><strong>{range === 'today' ? ui('今日用量') : threadId ? ui('当前对话 Token') : ui('总用量')} · {ui('按模型统计')}</strong></div>
       {failed ? <p className="composer-usage-details__status" role="status">{ui('暂时无法读取用量，将自动重试。')} <button type="button" onClick={() => setRetry((value) => value + 1)}>{ui('重试')}</button></p> : null}
       {!data && !failed ? <p className="composer-usage-details__status" role="status">{ui('正在读取统计…')}</p> : null}
-      {data && !data.models.length ? <p className="composer-usage-details__status">{ui('尚无已记录用量；仅统计功能启用后本项目发起的聊天。')}</p> : null}
-      {data?.models.map((model) => {
+      {data && !models.length ? <p className="composer-usage-details__status">{ui('尚无已记录用量；仅统计功能启用后本项目发起的聊天。')}</p> : null}
+      {models.map((model) => {
         const counters: Array<[string, number | null]> = [[ui('总 Token'), model.totalTokens], [ui('输入'), model.inputTokens], [ui('输出'), model.outputTokens]]
         return <div className="composer-usage-details__model" key={model.model}>
           <strong>{model.model === 'unknown' || model.model === 'default' ? ui('未提供模型') : model.model}</strong>

@@ -7,7 +7,7 @@ const compile = (source) => ts.transpileModule(source, { compilerOptions: { modu
 const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`
 const localModule = dataModule(await readFile(new URL('../src/lib/localUsage.ts', import.meta.url), 'utf8'))
 const module = dataModule((await readFile(new URL('../src/lib/conversationUsage.ts', import.meta.url), 'utf8')).replace("from './localUsage'", `from '${localModule}'`))
-const { collaborationUsageConversations, uniqueUsageConversations, sumUsageTotals, loadConversationUsage } = await import(module)
+const { uniqueUsageConversations, sumUsageTotals, loadConversationUsage } = await import(module)
 
 const source = (threadId, engine = 'codex') => ({ engine, threadId })
 const counters = (input, output) => ({ inputTokens: input, outputTokens: output, totalTokens: input === null && output === null ? null : (input ?? 0) + (output ?? 0), cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null })
@@ -21,12 +21,6 @@ function response(member, input = 10, output = 5, model = 'model', revision = 1)
 }
 const load = (members, reader, signal) => loadConversationUsage({ range: 'all', engine: '', model: '', offset: 0, threadId: 'collaboration:group', conversations: members }, reader, signal)
 
-test('group membership includes native, departed and development sessions without counting an active session twice', () => {
-  const members = collaborationUsageConversations({ members: { a: { ...source('a'), model: '' }, b: { ...source(null, 'claude-code'), model: '' } },
-    departedMembers: { c: { ...source('c', 'deepseek-harness'), model: '' } }, workerMembers: { w: { ...source('worker'), model: '', role: 'a' } },
-    activeMemberThreads: { a: 'worker', b: 'active-claude' } })
-  assert.deepEqual(members, uniqueUsageConversations([source('a'), source('c', 'deepseek-harness'), source('worker'), source('active-claude', 'claude-code')]))
-})
 
 test('same native ID from separate engines remains separate; source ordering is stable', () => {
   const members = [source('same'), source('same', 'claude-code'), source('same')]

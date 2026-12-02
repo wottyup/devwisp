@@ -21,18 +21,19 @@ export function codexApprovalType(request: Pick<ApprovalRequest, 'method'>): App
 
 export function permissionApprovalType(request: Pick<ClaudePermissionRequest, 'threadId' | 'toolName'>): ApprovalType | null {
   const engine = request.threadId.startsWith('deepseek:') ? 'deepseek-harness'
-    : request.threadId.startsWith('claude:') ? 'claude-code' : null
+    : request.threadId.startsWith('claude:') ? 'claude-code'
+      : request.threadId.startsWith('antigravity:') ? 'antigravity' : null
   const tool = request.toolName
   if (!engine || !tool || tool.length > 128 || tool.trim() !== tool || /[\u0000-\u001f\u007f]/.test(tool)) return null
   const action = tool.split('/').at(-1)?.replace(/[_-]/g, '').toLowerCase()
   if (action && ['askuserquestion', 'requestuserinput', 'exitplanmode'].includes(action)) return null
-  return { id: `${engine}:tool:${tool}`, label: `${engine === 'claude-code' ? 'Claude' : 'DeepSeek'} · ${tool}` }
+  return { id: `${engine}:tool:${tool}`, label: `${engine === 'claude-code' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'DeepSeek'} · ${tool}` }
 }
 
 function knownType(id: string): ApprovalType | null {
   if (id === 'codex:command') return codexApprovalType({ method: 'execCommandApproval' })
   if (id === 'codex:file-change') return codexApprovalType({ method: 'applyPatchApproval' })
-  for (const [engine, prefix] of [['claude-code', 'claude:'], ['deepseek-harness', 'deepseek:']]) {
+  for (const [engine, prefix] of [['claude-code', 'claude:'], ['deepseek-harness', 'deepseek:'], ['antigravity', 'antigravity:']]) {
     if (id.startsWith(`${engine}:tool:`)) return permissionApprovalType({ threadId: prefix, toolName: id.slice(engine.length + 6) })
   }
   return null

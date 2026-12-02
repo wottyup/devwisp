@@ -1,15 +1,15 @@
 // @ts-nocheck
-import React, { useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MessageComposer } from './src/components/DevWispPage'
+import './src/components/collaboration.css'
 import { CollaborationComposer } from './src/components/CollaborationComposer'
+import { MessageComposer } from './src/components/MessageComposer'
 import { useDevWisp } from './src/hooks/useDevWisp'
 import { createComposerHeightStore } from './src/lib/composerHeight'
-import { defaultTranslationPreferences } from './src/lib/translationPreferences'
 import { devwispClient } from './src/lib/devwispClient'
+import { defaultTranslationPreferences } from './src/lib/translationPreferences'
 import { setUiLanguage } from './src/lib/uiLanguage'
 import './src/styles.css'
-import './src/components/collaboration.css'
 setUiLanguage('zh-CN')
 const noop = () => {},
   height = createComposerHeightStore()

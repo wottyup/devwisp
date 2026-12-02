@@ -11,7 +11,7 @@ export function ApprovalTypeSettingsCard() {
   const [error, setError] = useState('')
   return <section className="theme-settings-card theme-settings-card--page mcp-approvals-card" aria-label={ui('按类型自动批准')}>
     <div className="theme-settings-card__heading"><div><h2><ShieldCheck size={17} />{ui('按类型自动批准')}</h2>
-      <p>{ui('在本浏览器所有群聊和单聊中生效，刷新后仍保留。')}</p></div></div>
+      <p>{ui('在本浏览器所有对话中生效，刷新后仍保留。')}</p></div></div>
     <div className="mcp-approvals-body">
       {!grants.length ? <p className="mcp-approvals-empty">{ui('还没有「该类型总是允许」的规则。')}</p> : null}
       {grants.map((grant) => <div className="mcp-approvals-grant" key={grant.id}>

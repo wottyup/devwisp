@@ -50,3 +50,55 @@ test('height-only resizing preserves window width and position', () => {
   const start = { x: 180, y: 90, width: 500, height: 300 }
   assert.deepEqual(resizeOverlayRect(start, 0, 100, { width: 1000, height: 700 }), { ...start, height: 400 })
 })
+
+
+test('right-side defaults stay against the right edge without changing centered windows', () => {
+  for (const bounds of [{ width: 0, height: 0 }, { width: 160, height: 100 }, { width: 1000, height: 700 }]) {
+    const right = defaultOverlayRect(bounds, 'right')
+    const center = defaultOverlayRect(bounds)
+    assert.equal(right.x + right.width, bounds.width)
+    assert.equal(right.y, center.y)
+    assert.equal(right.width, center.width)
+    assert.equal(center.x * 2 + center.width, bounds.width)
+  }
+})
+
+test('left-corner resizing expands inward and keeps the right edge and top fixed', () => {
+  const start = { x: 200, y: 100, width: 600, height: 400 }
+  const bounds = { width: 800, height: 700 }
+  assert.deepEqual(resizeOverlayRect(start, -100, 50, bounds, 'left'), { x: 100, y: 100, width: 700, height: 450 })
+  assert.deepEqual(resizeOverlayRect(start, -5000, 5000, bounds, 'left'), { x: 0, y: 100, width: 800, height: 600 })
+  assert.deepEqual(resizeOverlayRect(start, 5000, -5000, bounds, 'left'), { x: 480, y: 100, width: 320, height: 180 })
+  assert.deepEqual(start, { x: 200, y: 100, width: 600, height: 400 })
+})
+
+
+test('each corner can grow and shrink without moving its opposite corner', () => {
+  const start = { x: 200, y: 150, width: 400, height: 300 }
+  const bounds = { width: 1000, height: 700 }
+  for (const edge of ['left', 'right']) for (const vertical of ['top', 'bottom']) {
+    const grow = resizeOverlayRect(start, edge === 'left' ? -40 : 40, vertical === 'top' ? -30 : 30, bounds, edge, vertical)
+    assert.equal(grow.width, 440)
+    assert.equal(grow.height, 330)
+    assert.equal(edge === 'left' ? grow.x + grow.width : grow.x, edge === 'left' ? 600 : 200)
+    assert.equal(vertical === 'top' ? grow.y + grow.height : grow.y, vertical === 'top' ? 450 : 150)
+    assert.deepEqual(resizeOverlayRect(grow, edge === 'left' ? 40 : -40, vertical === 'top' ? 30 : -30, bounds, edge, vertical), start)
+  }
+})
+
+test('all corners stop at the viewport and minimum size, including undersized containers', () => {
+  for (const bounds of [{ width: 1000, height: 700 }, { width: 160, height: 100 }, { width: 0, height: 0 }]) {
+    const start = clampOverlayRect({ x: 200, y: 150, width: 400, height: 300 }, bounds)
+    for (const edge of ['left', 'right']) for (const vertical of ['top', 'bottom']) {
+      for (const delta of [-5000, 5000]) {
+        const resized = resizeOverlayRect(start, edge === 'left' ? -delta : delta, vertical === 'top' ? -delta : delta, bounds, edge, vertical)
+        assert.ok(Object.values(resized).every(Number.isFinite))
+        assert.ok(resized.x >= 0 && resized.y >= 0)
+        assert.ok(resized.x + resized.width <= bounds.width && resized.y + resized.height <= bounds.height)
+        assert.ok(resized.width >= Math.min(320, bounds.width) && resized.height >= Math.min(180, bounds.height))
+        assert.equal(edge === 'left' ? resized.x + resized.width : resized.x, edge === 'left' ? start.x + start.width : start.x)
+        assert.equal(vertical === 'top' ? resized.y + resized.height : resized.y, vertical === 'top' ? start.y + start.height : start.y)
+      }
+    }
+  }
+})

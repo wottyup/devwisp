@@ -31,6 +31,7 @@ import {
   type TranslationStyle,
 } from '../lib/devwispClient'
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
+import { parseWebSources, type WebSource } from '../lib/webActivity'
 import { collapseAssistantMessagesForTurn, completedAssistantText, reconcileAssistantStreamSnapshot, streamingAssistantText, type AssistantStreamSnapshotItem } from '../lib/assistantTextStream'
 import { deliveredQueuedMessageIdsFromHistory, historyMissingCurrentUserMessages, insertDeliveredLocalMessage, insertRemoteUserMessage, legacyDuplicateQueuedMessageId, mergeObservedUserMessages, mightBeLegacyDuplicateQueuedMessage, preserveLocalQueuedMessages, queuedRequestText, reconcileDeliveredLocalMessage, sameMessageDocuments, sameMessageImages, sameQueuedMessageHistoryContent, startsNewAssistantStreamSegment } from '../lib/threadMessageMerge'
 import { canUseCachedThreadHistory, threadHistoryVersionChanged } from '../lib/threadHistoryPolicy'
@@ -43,6 +44,8 @@ import { parseStructuredAssistantQuestions } from '../lib/messageChoices'
 import { approvalThreadId, resolveApproval, upsertApproval } from '../lib/memberRequests'
 import { codexApprovalAttemptKey, codexApprovalType, markApprovalAttempt, permissionApprovalAttemptKey, permissionApprovalType, rememberApprovalType } from '../lib/approvalTypeMemory'
 import { useAutomaticApprovals } from './useAutomaticApprovals'
+import { isWebToolsPolicy, sameWebToolsPolicy, turnWebToolsFromEvent, turnWebToolsFromHistory,
+  type TurnWebToolsState, type WebToolsPolicy } from '../lib/webToolsPolicy'
 
 export interface ApprovalRequest {
   requestId: string | number
@@ -73,6 +76,7 @@ export interface CodexOperation {
   paths?: string[]
   imagePath?: string
   terminalOutput?: string
+  sources?: WebSource[]
   status: CodexOperationStatus
 }
 
@@ -115,6 +119,7 @@ export interface QueuedTurnMessage {
   deepseekAgentPreset?: DeepSeekAgentPreset
   claudeModel?: string
   claudeEffort?: string
+  webTools?: WebToolsPolicy
   translation?: QueuedTranslationConfig
   translationStatus?: 'pending' | 'failed'
   translationError?: string
@@ -161,6 +166,7 @@ interface SendMessageInput {
   claudeModel?: string
   claudeEffort?: string
   claudePermissionMode?: ClaudeCodePermissionMode
+  webTools?: WebToolsPolicy
   scheduledAt?: string
   onThreadCreated?: (thread: CodexThread) => void
 }
@@ -300,6 +306,8 @@ export interface UseDevWispOptions {
   loadModels?: boolean
   /** Explicit opt-in; each prefetch downloads the entire conversation history. */
   prefetchHistory?: boolean
+  /** The page owns focus across every pane, not just this controller. */
+  isThreadViewed?: (threadId: string) => boolean
 }
 
 function readPersistedActiveThreadId() {
@@ -561,10 +569,19 @@ function queuedPayloadFromInput(input: SendMessageInput): QueuedTurnPayload {
     ...(input.claudeModel ? { claudeModel: input.claudeModel } : {}),
     ...(input.claudeEffort ? { claudeEffort: input.claudeEffort } : {}),
     ...(input.claudePermissionMode ? { claudePermissionMode: input.claudePermissionMode } : {}),
+    ...(isWebToolsPolicy(input.webTools) ? { webTools: { ...input.webTools } } : {}),
     ...(input.scheduledAt ? { scheduledAt: input.scheduledAt } : {}),
     createdAt: new Date().toISOString(),
   }
 }
+
+function queuedPolicyMismatch(queue: ReadonlyArray<{ id: string; webTools?: WebToolsPolicy }>, payload: QueuedTurnPayload) {
+  const saved = queue.find((message) => message.id === payload.id)
+  return Boolean(saved && payload.webTools
+    && (!isWebToolsPolicy(saved.webTools) || !sameWebToolsPolicy(saved.webTools, payload.webTools)))
+}
+
+const queuedPolicyMismatchMessage = '电脑端没有保留这条排队消息的共享工具策略，请核对并删除该消息后重试，避免重复发送。'
 
 function persistedQueuedImage(value: unknown): CodexImageAttachment | null {
   if (!value || typeof value !== 'object') return null
@@ -629,6 +646,7 @@ function persistedQueuedPayload(value: unknown): QueuedTurnPayload | null {
     || payload.claudePermissionMode === 'dontAsk' || payload.claudePermissionMode === 'plan'
     ? payload.claudePermissionMode
     : undefined
+  const webTools = isWebToolsPolicy(payload.webTools) ? payload.webTools : undefined
   const scheduledAt = typeof payload.scheduledAt === 'string' && Number.isFinite(Date.parse(payload.scheduledAt))
     ? payload.scheduledAt
     : undefined
@@ -681,6 +699,7 @@ function persistedQueuedPayload(value: unknown): QueuedTurnPayload | null {
     ...(translationStatus ? { translationStatus } : {}),
     ...(translationError ? { translationError } : {}),
     ...(claudePermissionMode ? { claudePermissionMode } : {}),
+    ...(webTools ? { webTools } : {}),
     ...(scheduledAt ? { scheduledAt } : {}),
     ...(sendAttempt ? { sendAttempt } : {}),
     createdAt,
@@ -867,6 +886,7 @@ function sameMessages(left: CodexMessage[], right: CodexMessage[]) {
       && message.effort === candidate.effort
       && message.originalText === candidate.originalText
       && message.turnId === candidate.turnId
+      && sameWebToolsPolicy(message.webTools, candidate.webTools)
       && message.sentAt === candidate.sentAt
       && message.replyStartedAt === candidate.replyStartedAt
       && message.replyDurationMs === candidate.replyDurationMs
@@ -1000,7 +1020,10 @@ function fileChangeForItem(value: unknown): CodexFileChange | null {
     })
     return [entry]
   })
-  if (entries.length === 0) return null
+  // An empty final workspace snapshot clears a previous live edit summary.
+  // Keep rejecting empty/malformed native tool changes.
+  if (entries.length === 0 && !(Array.isArray(rawChanges) && rawChanges.length === 0
+    && typeof item.id === 'string' && item.id.startsWith('workspace-change-'))) return null
   const status = typeof item.status === 'string' ? item.status.toLowerCase() : ''
   return {
     id: typeof item.id === 'string' ? item.id : `file-change-${Date.now()}`,
@@ -1095,7 +1118,7 @@ function workspaceFileChange(turnId: string, changes: unknown): CodexFileChange 
 function nativeFileChangesFromItems(items: unknown[]): CodexFileChange[] {
   return items.reduce<CodexFileChange[]>((changes, item) => {
     const fileChange = fileChangeForItem(item)
-    return fileChange ? upsertFileChange(changes, fileChange) : changes
+    return fileChange && fileChange.changes.length > 0 ? upsertFileChange(changes, fileChange) : changes
   }, [])
 }
 
@@ -1139,6 +1162,12 @@ function reconcileFileChangesFromThread(
 export function activityForItem(value: unknown): CodexActivity {
   if (!value || typeof value !== 'object') return { label: '正在处理' }
   const item = value as Record<string, unknown>
+  if (item.server === 'antigravity' && typeof item.nativeKind === 'string') {
+    const labels: Record<string, string> = { edit: '正在修改文件', read: '正在查看文件',
+      search: '正在搜索资料', fetch: '正在读取网页', think: '正在思考' }
+    if (labels[item.nativeKind]) return { label: labels[item.nativeKind],
+      detail: typeof item.tool === 'string' ? safeOperationDetail(item.tool) : undefined }
+  }
   const toolName = [item.namespace, item.tool]
     .filter((part): part is string => typeof part === 'string' && part.length > 0)
     .join('.')
@@ -1251,6 +1280,7 @@ function operationForItem(value: unknown, statusOverride?: CodexOperationStatus)
   const id = typeof item.id === 'string' ? item.id : ''
   if (!id || itemType === 'harnesstelemetry' || itemType === 'reasoning' || itemType === 'agentmessage' || itemType === 'usermessage' || itemType === 'plan') return null
   const status = statusOverride ?? normalizedOperationStatus(item.status)
+  const sources = parseWebSources(item.webActivity)
 
   if (itemType === 'commandexecution') {
     const command = typeof item.command === 'string' ? item.command.replace(/\s+/g, ' ').trim() : ''
@@ -1293,8 +1323,10 @@ function operationForItem(value: unknown, statusOverride?: CodexOperationStatus)
     const paths = operationPaths(parsedArgs)
     const toolType = tool.toLowerCase()
     const isTerminalHandoff = toolType.includes('devwisp_terminal') || toolType.includes('code_remote_terminal')
-    const isSearch = /search|find|grep|query/.test(toolType)
-    const isFile = /read|file|directory|folder|list/.test(toolType)
+    const nativeKind = item.server === 'antigravity' ? item.nativeKind : undefined
+    const isEdit = nativeKind === 'edit'
+    const isSearch = nativeKind === 'search' || /search|find|grep|query/.test(toolType)
+    const isFile = isEdit || nativeKind === 'read' || /read|file|directory|folder|list/.test(toolType)
     const skillName = parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)
       ? ['skill', 'skill_name', 'skillName'].map((key) => (parsedArgs as Record<string, unknown>)[key])
         .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -1302,7 +1334,8 @@ function operationForItem(value: unknown, statusOverride?: CodexOperationStatus)
     const isSkill = /skill/.test(toolType)
     const label = isTerminalHandoff
       ? /interrupt_command/.test(toolType) ? '中断远端命令' : /read_terminal/.test(toolType) ? '读取远端终端' : '在远端终端执行'
-      : isSkill ? '读取技能' : isSearch ? '搜索文件' : isFile ? '查看文件' : '调用工具'
+      : isEdit ? '修改文件' : nativeKind === 'fetch' ? '读取网页' : nativeKind === 'think' ? '思考'
+        : isSkill ? '读取技能' : isSearch ? '搜索文件' : isFile ? '查看文件' : '调用工具'
     const pathSummary = paths.length > 0
       ? `${paths.slice(0, 3).join('、')}${paths.length > 3 ? ` 等 ${paths.length} 个路径` : ''}`
       : ''
@@ -1313,13 +1346,13 @@ function operationForItem(value: unknown, statusOverride?: CodexOperationStatus)
     const terminalOutput = isTerminalHandoff && typeof item.terminalOutput === 'string'
       ? item.terminalOutput.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').slice(-8_000)
       : ''
-    return { id, kind: isTerminalHandoff ? 'command' : isSearch ? 'search' : isFile ? 'file' : 'tool', label, ...(detail ? { detail } : {}), ...(paths.length > 0 ? { paths } : {}), ...(terminalOutput ? { terminalOutput } : {}), status }
+    return { id, kind: isTerminalHandoff ? 'command' : isSearch ? 'search' : isFile ? 'file' : 'tool', label, ...(detail ? { detail } : {}), ...(paths.length > 0 ? { paths } : {}), ...(terminalOutput ? { terminalOutput } : {}), ...(sources ? { sources } : {}), status }
   }
 
   if (itemType === 'websearch') {
     const query = typeof item.query === 'string' ? item.query : ''
     const detail = safeOperationDetail(query)
-    return { id, kind: 'search', label: '搜索资料', ...(detail ? { detail } : {}), status }
+    return { id, kind: 'search', label: '搜索资料', ...(detail ? { detail } : {}), ...(sources ? { sources } : {}), status }
   }
 
   if (itemType === 'imageview') {
@@ -1332,6 +1365,19 @@ function operationForItem(value: unknown, statusOverride?: CodexOperationStatus)
   return null
 }
 
+function mergeOperationSources(previous: WebSource[] | undefined, incoming: WebSource[] | undefined) {
+  if (!previous?.length) return incoming
+  if (!incoming?.length) return previous
+  // Native scans and delayed history can omit activity already received live.
+  // Merge only inside the same turn's same-ID operation, retaining verified
+  // entries and enriching matching IDs without inventing missing metadata.
+  const sources = new Map(previous.map((source) => [source.sourceId, source]))
+  for (const source of incoming) {
+    sources.set(source.sourceId, { ...sources.get(source.sourceId), ...source })
+  }
+  return parseWebSources({ sources: [...sources.values()] })
+}
+
 function upsertTurnOperation(current: CodexOperation[], operation: CodexOperation[]) {
   let next = current
   for (const item of operation) {
@@ -1339,7 +1385,12 @@ function upsertTurnOperation(current: CodexOperation[], operation: CodexOperatio
     if (index < 0) next = [...next, item]
     else if (next[index] !== item) {
       const previous = next[index]
-      const merged = !item.steps?.length && previous.steps?.length ? { ...item, steps: previous.steps } : item
+      const sources = mergeOperationSources(previous.sources, item.sources)
+      const merged = {
+        ...item,
+        ...(!item.steps?.length && previous.steps?.length ? { steps: previous.steps } : {}),
+        ...(sources?.length ? { sources } : {}),
+      }
       next = next.map((entry, entryIndex) => entryIndex === index ? merged : entry)
     }
   }
@@ -1529,6 +1580,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const loadThreads = options.loadThreads ?? true
   const loadModels = options.loadModels ?? true
   const prefetchHistory = options.prefetchHistory ?? false
+  const isThreadViewed = options.isThreadViewed
   const [initialActiveThreadId] = useState(() => options.initialThreadId !== undefined
     ? options.initialThreadId?.trim() || null
     : persistActiveThread ? readPersistedActiveThreadId() : null)
@@ -1553,6 +1605,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     },
   )
   const [messages, setMessages] = useState<CodexMessage[]>(() => initialCachedThread?.messages ?? [])
+  const [turnWebToolsByThread, setTurnWebToolsByThread] = useState<Record<string, TurnWebToolsState>>({})
   const activeThreadRef = useRef(activeThread)
   activeThreadRef.current = activeThread
   const messagesRef = useRef(messages)
@@ -1575,6 +1628,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const [updatingApprovalPolicy, setUpdatingApprovalPolicy] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(() => initialActiveThreadId !== null)
   const [error, setError] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState<{ threadId: string; message: string } | null>(null)
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
   const approval = approvals[0] ?? null
   const [deepseekQuestions, setDeepseekQuestions] = useState<HarnessQuestionRequest[]>([])
@@ -1586,6 +1640,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const refreshingClaudePermissions = useRef(false)
   const claudePermission = claudePermissions[0] ?? null
   const [completedThreadIds, setCompletedThreadIds] = useState<string[]>([])
+  const seenCompletionTurns = useRef(new Set<string>())
   const [latestThreadCompletion, setLatestThreadCompletion] = useState<CodexThreadCompletion | null>(null)
   const [queuedMessagesByThread, setQueuedMessagesByThread] = useState<QueuedMessagesByThread>({})
   const [serverQueuedMessagesByThread, setServerQueuedMessagesByThread] = useState<QueuedMessagesByThread>({})
@@ -1651,6 +1706,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const threadListFetchedAtRef = useRef(0)
   const threadListRequest = useRef<Promise<CodexThread[] | null> | null>(null)
   const pendingThreadHistoryRefresh = useRef(new Set<string>())
+  const failedHistoryReads = useRef(new Set<string>())
   const threadHistoryGaps = useRef(new Set<string>())
   const prefetchingThreadIds = useRef(new Set<string>())
   const forcedPrefetchThreadIds = useRef(new Set<string>())
@@ -2313,6 +2369,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     threadHistoryCache.current.delete(threadId)
     threadHistoryGaps.current.delete(threadId)
     pendingThreadHistoryRefresh.current.delete(threadId)
+    failedHistoryReads.current.delete(threadId)
+    setHistoryError((current) => current?.threadId === threadId ? null : current)
     pendingPersistentThreadCache.current.delete(threadId)
     persistentThreadCacheKnown.current.delete(threadId)
     const cacheTimer = persistentThreadCacheTimers.current.get(threadId)
@@ -2383,12 +2441,20 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     setError(null)
   }, [clearThreadCompletion, clearTurnTimer, persistActiveThread, resetStreamingAssistant, setActiveTurnId, updateQueuedMessages])
 
-  const markThreadCompletion = useCallback((threadId: string) => {
-    if (!threadId || (threadId === activeThreadId.current && !isBackground())) return
+  const markThreadCompletion = useCallback((threadId: string, turnId: string | null) => {
+    if (!threadId) return
+    if (turnId) {
+      const key = JSON.stringify([threadId, turnId])
+      if (seenCompletionTurns.current.has(key)) return
+      seenCompletionTurns.current.add(key)
+      if (seenCompletionTurns.current.size > 512) seenCompletionTurns.current.delete(seenCompletionTurns.current.values().next().value!)
+    }
+    const viewed = isThreadViewed ? isThreadViewed(threadId) : threadId === activeThreadId.current
+    if (viewed && !isBackground()) return
     const thread = threadListRef.current.find((candidate) => candidate.id === threadId) ?? { id: threadId }
     setCompletedThreadIds((current) => current.includes(threadId) ? current : [...current, threadId])
     setLatestThreadCompletion({ threadId, completedAt: Date.now(), engine: engineOfThread(thread) })
-  }, [isBackground])
+  }, [isBackground, isThreadViewed])
 
   const upsertThread = useCallback((thread: CodexThread) => {
     if (deletedThreadIds.current.has(thread.id)) return
@@ -2550,10 +2616,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       if (persistActiveThread) persistActiveThreadId(thread.id)
       if (unchangedContent && !preserveRunningTurnId && !threadHistoryGaps.current.has(threadId)
         && messagesRef.current.length > 0) {
+        setTurnWebToolsByThread((current) => ({ ...current, [threadId]: turnWebToolsFromHistory(thread.turns) }))
         setActiveThread((current) => sameActiveThread(current, thread) ? current : thread)
         const cached = threadHistoryCache.current.get(threadId)
         if (cached) cached.thread = { ...cached.thread, historyRevision: thread.historyRevision, updatedAt: thread.updatedAt }
         pendingThreadHistoryRefresh.current.delete(threadId)
+        failedHistoryReads.current.delete(threadId)
+        setHistoryError((current) => current?.threadId === threadId ? null : current)
         return true
       }
       const loadedMessages = messagesFromThread(thread)
@@ -2575,6 +2644,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         liveHistoryRefresh.current.dirty = true
         return false
       }
+      setTurnWebToolsByThread((current) => ({ ...current, [threadId]: turnWebToolsFromHistory(thread.turns) }))
       observedUserItems.current = new Map(loadedMessages.filter((message) => message.role === 'user').slice(-256)
         .map((message) => [message.id, { ...message, sourceItemId: message.sourceItemId ?? message.id }]))
       setActiveThread((current) => sameActiveThread(current, thread) ? current : thread)
@@ -2744,11 +2814,15 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         setActivity((current) => sameActivity(current, nextActivity) ? current : nextActivity)
       }
       if (threadHistoryGaps.current.delete(threadId)) pendingThreadHistoryRefresh.current.delete(threadId)
+      failedHistoryReads.current.delete(threadId)
+      setHistoryError((current) => current?.threadId === threadId ? null : current)
       return true
     } catch (reason) {
       if (isBackground() || (reason instanceof Error && reason.name === 'AbortError')) return false
       if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
-      if (activeThreadId.current !== threadId || revision !== historyRevision.current) return false
+      if (activeThreadId.current !== threadId || revision !== historyRevision.current || readSequence !== historyReadSequence.current) return false
+      if (isAmbiguousNetworkFailure(reason)) failedHistoryReads.current.add(threadId)
+      else failedHistoryReads.current.delete(threadId)
       if (isActiveWriterError(reason)) {
         writerConflictRef.current = true
         setWriterConflict(true)
@@ -2756,7 +2830,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         setActivity({ label: '此对话已有其他 Codex 实例在运行' })
         setError(activeWriterError)
       } else if (!silent) {
-        setError(reason instanceof Error ? reason.message : '无法读取对话内容')
+        setHistoryError({ threadId, message: reason instanceof Error ? reason.message : '无法读取对话内容' })
       }
       return false
     }
@@ -2826,6 +2900,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const currentThread = cached?.thread ?? (activeThreadRef.current?.id === threadId ? activeThreadRef.current : null)
     const needsHistoryRefresh = hasHistoryGap || (locallyRunning && serverIdle)
       || pendingThreadHistoryRefresh.current.has(threadId)
+      || failedHistoryReads.current.has(threadId)
       || !currentThread
       || threadHistoryVersionChanged(currentThread, latestThread)
     if (needsHistoryRefresh) {
@@ -2998,6 +3073,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       claudeModel: payload.claudeModel,
       claudeEffort: payload.claudeEffort,
       claudePermissionMode: payload.claudePermissionMode,
+      webTools: payload.webTools,
       requestId: payload.id,
     })
     if (resumedThreadId.current !== threadId) {
@@ -3296,6 +3372,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         deepseekPermissionMode: payload.deepseekPermissionMode,
         model: payload.model,
         effort: payload.effort,
+        webTools: payload.webTools,
       }))
       updateQueuedMessages(threadId, (current) => current.filter((message) => message.id !== payload.id))
       if (activeThreadId.current === threadId) {
@@ -3369,7 +3446,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       return action === 'send-now' ? Boolean(result.sent) : true
     } catch (reason) {
       if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
-      setError(reason instanceof Error ? reason.message : '排队消息操作失败')
+      setError(reason instanceof RemoteApiError && reason.status === 409 && /网页工具策略/.test(reason.message)
+        ? `${reason.message} 请保留消息在队列中，等待下一轮发送。`
+        : reason instanceof Error ? reason.message : '排队消息操作失败')
       void refreshServerQueue(threadId)
       return false
     }
@@ -3585,7 +3664,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         latestThread,
         metadataIsFresh,
         hasQueuedMessages,
-      ) && !hasQueuedMessages && !pendingThreadHistoryRefresh.current.has(threadId)) {
+      ) && !hasQueuedMessages && !pendingThreadHistoryRefresh.current.has(threadId)
+        && !failedHistoryReads.current.has(threadId)) {
         setQueueRecoveryReadyThreadId(threadId)
         return
       }
@@ -3774,11 +3854,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       }
       return
     }
-    if (event.type === 'deepseek/question/request' || event.type === 'deepseek/question/resolved') {
+    if (['deepseek/question/request', 'deepseek/question/resolved', 'agent/question/request', 'agent/question/resolved'].includes(event.type ?? '')) {
       const params = event.params ?? {}
       if (typeof params.questionId !== 'string') return
       deepseekQuestionRevision.current += 1
-      if (event.type === 'deepseek/question/resolved') {
+      if (event.type?.endsWith('/question/resolved')) {
         setDeepseekQuestions((current) => current.filter((item) => item.questionId !== params.questionId))
       } else if (typeof params.threadId === 'string' && Array.isArray(params.questions)) {
         const request = params as unknown as HarnessQuestionRequest
@@ -3946,7 +4026,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         finalizeTurnOperations(eventThreadId, completedTurnId, turnStatus === 'running' ? 'completed' : turnStatus)
         if (completedTurnId) turnStartedAtById.current.delete(completedTurnId)
         updateCachedThreadRunState(eventThreadId, false, null)
-        markThreadCompletion(eventThreadId)
+        if (turnStatus === 'completed' && params.stale !== true) markThreadCompletion(eventThreadId, completedTurnId)
         if (manageBackgroundQueue && queuedMessagesByThreadRef.current[eventThreadId]?.length) {
           const completedStatus = normalizedOperationStatus(eventTurn?.status, 'completed')
           if (completedStatus !== 'completed') {
@@ -3995,15 +4075,29 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       return
     }
 
+    if (eventThreadId && eventTurnId && (event.method === 'turn/started' || event.method === 'turn/completed')) {
+      setTurnWebToolsByThread((current) => ({ ...current, [eventThreadId]: turnWebToolsFromEvent(
+        current[eventThreadId], eventTurnId, eventTurn?.webTools, event.method === 'turn/started',
+      ) }))
+    }
     if (event.method === 'turn/started') {
       const turn = eventTurn
       const turnThreadId = eventThreadId ?? (typeof turn?.threadId === 'string' ? turn.threadId : activeThreadId.current)
       if (turnThreadId && turnThreadId !== activeThreadId.current) return
+      if (turnThreadId) clearThreadCompletion(turnThreadId)
       historyRevision.current += 1
       const turnId = typeof turn?.id === 'string'
         ? turn.id
         : typeof params.turnId === 'string' ? params.turnId : null
       const startedAt = eventTimestamp(turn?.startedAt) ?? Date.now()
+      const acceptedPolicy = turn?.webTools
+      if (turnThreadId && turnId && isWebToolsPolicy(acceptedPolicy)) {
+        setMessages((prev) => prev.some((message) => message.turnId === turnId && message.role === 'user' && message.webTools === undefined)
+          ? prev.map((message) => message.turnId === turnId && message.role === 'user' && message.webTools === undefined
+            ? { ...message, webTools: acceptedPolicy }
+            : message)
+          : prev)
+      }
       if (turnThreadId && turnId) liveTurnHistory.current.start(turnThreadId, turnId)
       if (turnThreadId && queuedMessagesByThreadRef.current[turnThreadId]?.length) {
         setQueueRecoveryBarrier(turnThreadId, { turnId, status: 'running' })
@@ -4052,14 +4146,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       const completedAt = eventTimestamp(turn?.completedAt) ?? Date.now()
       const staleCompletion = params.stale === true
       const completedStatus = normalizedOperationStatus(turn?.status, 'completed')
-      const replyError = (turnThreadId?.startsWith('claude:') || turnThreadId?.startsWith('deepseek:')) && completedStatus === 'failed'
+      const replyError = ['claude:', 'deepseek:', 'antigravity:'].some((prefix) => turnThreadId?.startsWith(prefix)) && completedStatus === 'failed'
         && typeof turn?.error === 'string' ? turn.error : null
       if (turnThreadId && completedTurnId) {
         liveTurnHistory.current.finish(turnThreadId, completedTurnId,
           completedStatus === 'running' ? 'completed' : completedStatus === 'stopped' ? 'interrupted' : completedStatus,
           completedAt)
       }
-      if (turnThreadId && isBackground()) markThreadCompletion(turnThreadId)
       finalizeTurnOperations(turnThreadId ?? activeThreadId.current, completedTurnId, completedStatus === 'running' ? 'completed' : completedStatus)
       const currentTurnId = activeTurnId.current
       if (completedTurnId && currentTurnId && completedTurnId !== currentTurnId) {
@@ -4073,6 +4166,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         }
         return
       }
+      if (turnThreadId && completedStatus === 'completed' && !staleCompletion) markThreadCompletion(turnThreadId, completedTurnId)
       setActiveTurnId(null)
       if (!turnThreadId || interruptRequestedThreadId.current === turnThreadId) {
         interruptRequestedThreadId.current = null
@@ -4084,6 +4178,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       setError((current) => current === activeWriterError ? null : current)
       if (replyError) setError(replyError)
       setIsRunning(false)
+      const acceptedPolicy = turn?.webTools
+      if (completedTurnId && isWebToolsPolicy(acceptedPolicy)) {
+        setMessages((prev) => prev.some((message) => message.turnId === completedTurnId && message.role === 'user' && message.webTools === undefined)
+          ? prev.map((message) => message.turnId === completedTurnId && message.role === 'user' && message.webTools === undefined
+            ? { ...message, webTools: acceptedPolicy }
+            : message)
+          : prev)
+      }
       const queuedThreadId = turnThreadId ?? activeThreadId.current
       const hasQueuedMessages = Boolean(queuedThreadId && queuedMessagesByThreadRef.current[queuedThreadId]?.length)
       const existingBarrier = queuedThreadId ? queueRecoveryBarriers.current?.[queuedThreadId] : undefined
@@ -4384,7 +4486,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         const threadId = activeThreadId.current
         if (threadId) void refreshServerQueue(threadId)
         const hasQueuedMessages = Boolean(threadId && queuedMessagesByThreadRef.current[threadId]?.length)
-        if (hasQueuedMessages || isRunningRef.current || activeTurnId.current || (threadId && pendingThreadHistoryRefresh.current.has(threadId))) void restoreActiveThread()
+        if (hasQueuedMessages || isRunningRef.current || activeTurnId.current
+          || (threadId && (pendingThreadHistoryRefresh.current.has(threadId) || failedHistoryReads.current.has(threadId)))) void restoreActiveThread()
         else void refreshActiveThreadIfChanged()
       } finally {
         recoveryInFlight = false
@@ -4612,6 +4715,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       !refreshHistory
       && cachedThread
       && !threadHistoryGaps.current.has(thread.id)
+      && !failedHistoryReads.current.has(thread.id)
       && cachedHistoryMatchesThreadMetadata(
         cachedThread,
         latestThread,
@@ -4746,8 +4850,12 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       setActivity({ label: '正在继续回复' })
       setError(null)
       try {
+        // Continue inherits the interrupted turn's accepted policy, so never
+        // send a fresh next-round selection that could conflict with it.
+        const continuePayload = queuedPayloadFromInput(input)
+        if (continuePayload.webTools) delete continuePayload.webTools
         const result = await devwispClient.continuePausedThread(
-          token, threadId, activeEngine !== 'codex' ? queuedPayloadFromInput(input) : undefined,
+          token, threadId, activeEngine !== 'codex' ? continuePayload : undefined,
           input.interruptedTurnId,
         )
         applyServerQueueResponse(threadId, result.queue)
@@ -4783,7 +4891,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         if (!result.queue.some((message) => message.id === payload.id) && activeThreadId.current === thread.id) {
           void loadThread(thread.id, ++historyRevision.current, true)
         }
-        setError(null)
+        setError(queuedPolicyMismatch(result.queue, payload) ? queuedPolicyMismatchMessage : null)
         input.onDeliveryStatus?.('queued')
         return true
       } catch (reason) {
@@ -4844,6 +4952,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           deepseekPermissionMode: payload.deepseekPermissionMode,
           model: payload.model,
           effort: payload.effort,
+          webTools: payload.webTools,
           requestId: payload.id,
         }), previousMessageIds)
         : requestTurnStart(thread.id, payload, previousMessageIds, true)
@@ -4911,7 +5020,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         setError(isAmbiguousNetworkFailure(reason)
           ? '消息送达尚未确认，请先核对聊天记录再重试。'
           : reason instanceof RemoteApiError && reason.status === 409 && steering
-            ? 'Codex 当前回复已结束，请重新发送。'
+            ? /网页工具策略/.test(reason.message)
+              ? `${reason.message} 请排队等待下一轮，或调整选择后重试。`
+              : '当前回复已结束，请重新发送。'
             : reason instanceof Error ? reason.message : '立即发送失败，草稿已保留。')
         if (isAmbiguousNetworkFailure(reason)) input.onDeliveryStatus?.('unverified')
         return false
@@ -4923,7 +5034,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       try {
         const result = await devwispClient.scheduleMessage(token, thread.id, payload)
         applyServerQueueResponse(thread.id, result.queue)
-        setError(null)
+        setError(queuedPolicyMismatch(result.queue, payload) ? queuedPolicyMismatchMessage : null)
         return true
       } catch (reason) {
         if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
@@ -4983,9 +5094,10 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           ? queue.filter((message) => message.id !== payload.id)
           : queue)
         const pendingResult = queue.find((message) => message.id === payload.id)
-        setError(!sent && !delivery.acknowledged && pendingResult?.sendAttempt
-          ? '消息送达未确认，请先核对聊天记录和排队消息，避免重复发送。'
-          : null)
+        setError(queuedPolicyMismatch(queue, payload) ? queuedPolicyMismatchMessage
+          : !sent && !delivery.acknowledged && pendingResult?.sendAttempt
+            ? '消息送达未确认，请先核对聊天记录和排队消息，避免重复发送。'
+            : null)
         if (sent || delivery.acknowledged) {
           appendQueuedMessageToActiveThread(thread.id, payload, delivery.turnId)
           if (delivery.turnId) applyTurnDelivery(thread.id, payload.id, delivery.turnId)
@@ -5346,6 +5458,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     activeThread,
     activeEngine,
     messages,
+    turnWebTools: activeThread ? turnWebToolsByThread[activeThread.id] : undefined,
     queuedMessages,
     queueRevision,
     pinRevision,
@@ -5361,7 +5474,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     handedOff,
     handoffInProgress,
     loadingHistory,
-    error,
+    error: error ?? (historyError?.threadId === activeThreadId.current ? historyError.message : null),
     updatingApprovalPolicy,
     approval,
     approvals,
@@ -5401,11 +5514,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     refreshActiveThread,
     updateApprovalPolicy,
   }), [
-    connection, runtime, threads, models, activeThread, activeEngine, messages,
+    connection, runtime, threads, models, activeThread, activeEngine, messages, turnWebToolsByThread,
     queuedMessages, queueRevision, pinRevision, isRunning, runningTurnId,
     isInterrupting, turnStartedAt, activity, fileChangesByTurn, operationsByTurn,
     activityTimelineByTurn, writerConflict, handedOff, handoffInProgress,
-    loadingHistory, error, updatingApprovalPolicy, approval, approvals, claudePermission, claudePermissions, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
+    loadingHistory, error, historyError, updatingApprovalPolicy, approval, approvals, claudePermission, claudePermissions, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
     latestThreadCompletion, refreshThreads, upsertThread, removeDeletedThread,
     renameThread, bindThreadWorkspace, refreshModels, selectThread, createThread,
     sendMessage, stopInterruptedThread, uploadPdfAttachment,

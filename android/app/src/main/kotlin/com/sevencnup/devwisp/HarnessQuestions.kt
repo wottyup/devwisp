@@ -4,6 +4,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class HarnessQuestionKey(val threadId: String, val questionId: String)
+
+internal object AgentQuestionRoutes {
+    const val SHARED = "/api/v1/questions"
+    const val LEGACY_DEEPSEEK = "/api/v1/deepseek/questions"
+
+    fun answer(key: HarnessQuestionKey, encode: (String) -> String): String =
+        if (ChatEngines.fromThreadId(key.threadId) == ChatEngines.ANTIGRAVITY)
+            "$SHARED/${encode(key.threadId)}/${encode(key.questionId)}"
+        else "/api/v1/deepseek/threads/${encode(key.threadId)}/questions/${encode(key.questionId)}"
+}
+
 internal data class HarnessQuestionRequest(val key: HarnessQuestionKey, val json: String) {
     fun questions(): JSONArray = JSONObject(json).getJSONArray("questions")
 

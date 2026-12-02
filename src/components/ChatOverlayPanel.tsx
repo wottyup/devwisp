@@ -1,14 +1,16 @@
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
-import { Maximize2, Minimize2, Move, MoveDiagonal2, RotateCcw, X } from 'lucide-react'
+import { Maximize2, Minimize2, Move, MoveDiagonal, MoveDiagonal2, RotateCcw, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { clampOverlayRect, defaultOverlayRect, parseOverlayLayout, resizeOverlayRect, type DesktopOverlayLayout, type OverlayRect } from '../lib/chatOverlayLayout'
 import { isMobileLayout, mobileLayoutChangedEvent } from '../lib/mobileLayout'
+import { beginOverlayInteraction } from '../lib/overlayInteraction'
 
 const heightStorageKey = 'devwisp:chat-overlay-height'
 const minimumPanelHeight = 180
 
 interface ChatOverlayPanelProps {
-  layoutKey: 'file-preview' | 'terminal' | 'workspace-explorer'
+  layoutKey: 'file-preview' | 'terminal' | 'workspace-explorer' | 'project-addresses'
+  initialPlacement?: 'center' | 'right'
   docked?: boolean
   ariaLabel: string
   backdropLabel: string
@@ -27,6 +29,12 @@ interface ChatOverlayPanelProps {
 }
 
 type OverlayEscapeEntry = { close: () => void; onTopChange: (top: boolean) => void }
+type ResizeCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+const resizeCorners: Array<{ corner: ResizeCorner; label: string }> = [
+  { corner: 'top-left', label: '左上角' }, { corner: 'top-right', label: '右上角' },
+  { corner: 'bottom-left', label: '左下角' }, { corner: 'bottom-right', label: '右下角' },
+]
+
 type FloatingGesture = {
   pointerId: number
   x: number
@@ -34,6 +42,7 @@ type FloatingGesture = {
   rect: OverlayRect
   nextRect: OverlayRect
   kind: 'move' | 'size' | 'height'
+  corner: ResizeCorner
 }
 
 const overlayEscapeStack: OverlayEscapeEntry[] = []
@@ -97,10 +106,10 @@ function readStoredLayout(key: string) {
   }
 }
 
-function readStoredHeight() {
+function readStoredHeight(key: string) {
   if (typeof window === 'undefined') return null
   try {
-    const value = Number(window.sessionStorage.getItem(heightStorageKey))
+    const value = Number(window.sessionStorage.getItem(key))
     return Number.isFinite(value) && value > 0 ? value : null
   } catch {
     return null
@@ -113,6 +122,7 @@ function panelMinimumHeight(maximum: number) {
 
 export function ChatOverlayPanel({
   layoutKey,
+  initialPlacement = 'center',
   docked = false,
   ariaLabel,
   backdropLabel,
@@ -135,15 +145,19 @@ export function ChatOverlayPanel({
   const escapeHandler = useRef(onEscape ?? onClose)
   const escapeEntry = useRef<OverlayEscapeEntry | null>(null)
   const storageKey = `devwisp:chat-overlay-layout:${layoutKey}`
+  const panelHeightStorageKey = layoutKey === 'project-addresses' ? `${heightStorageKey}:${layoutKey}` : heightStorageKey
   const [desktop, setDesktop] = useState(isDesktopWindow)
   const [layout, setLayout] = useState<DesktopOverlayLayout | null>(() => readStoredLayout(storageKey))
   const [layer, setLayer] = useState(0)
   const gesture = useRef<FloatingGesture | null>(null)
   const gestureFrame = useRef<number | null>(null)
-  const [interaction, setInteraction] = useState<'move' | 'size' | 'height' | null>(null)
+  const releaseInteraction = useRef<(() => void) | null>(null)
+  const finishGesture = useRef(finishFloatingGesture)
+  finishGesture.current = finishFloatingGesture
+  const interaction = gesture.current?.kind ?? null
   const resizeStart = useRef<{ pointerId: number; clientY: number; height: number } | null>(null)
   const [bounds, setBounds] = useState({ width: 0, height: 0 })
-  const [height, setHeight] = useState<number | null>(readStoredHeight)
+  const [height, setHeight] = useState<number | null>(() => readStoredHeight(panelHeightStorageKey))
   const [resizing, setResizing] = useState(false)
   escapeHandler.current = onEscape ?? onClose
 
@@ -159,18 +173,30 @@ export function ChatOverlayPanel({
 
   useLayoutEffect(() => {
     finishFloatingGesture()
-    setInteraction(null)
     resizeStart.current = null
     setResizing(false)
   }, [desktop, docked, hidden, storageKey, bounds.width, bounds.height])
 
   useLayoutEffect(() => () => {
     cancelGestureFrame()
+    releaseInteraction.current?.()
+    releaseInteraction.current = null
     // Closing a window during a drag must not leave a callback touching its DOM.
     const pending = gesture.current
     gesture.current = null
     if (pending) persistLayout({ version: 1, rect: pending.nextRect, maximized: false })
   }, [storageKey])
+
+  useLayoutEffect(() => {
+    const finish = () => finishGesture.current()
+    const finishWhenHidden = () => { if (document.hidden) finish() }
+    window.addEventListener('blur', finish)
+    document.addEventListener('visibilitychange', finishWhenHidden)
+    return () => {
+      window.removeEventListener('blur', finish)
+      document.removeEventListener('visibilitychange', finishWhenHidden)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     if (hidden) return
@@ -181,7 +207,7 @@ export function ChatOverlayPanel({
   useLayoutEffect(() => {
     // A terminal recovery boundary adds an unpositioned wrapper. Measure the
     // actual containing block instead of that wrapper's content height.
-    const host = (layoutKey === 'workspace-explorer' ? backdrop.current : null)
+    const host = (layoutKey === 'workspace-explorer' || layoutKey === 'project-addresses' ? backdrop.current : null)
       ?? backdrop.current?.offsetParent
       ?? backdrop.current?.closest('.conversation-pane, .remote-pane-grid')
       ?? backdrop.current?.parentElement
@@ -211,7 +237,7 @@ export function ChatOverlayPanel({
   }, [])
 
   const maximized = layout?.maximized ?? false
-  const floatingRect = clampOverlayRect(layout?.rect ?? defaultOverlayRect(bounds), bounds)
+  const floatingRect = clampOverlayRect(layout?.rect ?? defaultOverlayRect(bounds, initialPlacement), bounds)
   const displayedRect = maximized ? { x: 0, y: 0, ...bounds } : floatingRect
   const maximumHeight = Math.max(bounds.height, 0)
   const minimumHeight = panelMinimumHeight(maximumHeight)
@@ -239,16 +265,20 @@ export function ChatOverlayPanel({
     if (desktop && !docked && escapeEntry.current) activateOverlayEscape(escapeEntry.current)
   }
 
-  function beginFloating(event: ReactPointerEvent<HTMLElement>, kind: 'move' | 'size' | 'height') {
+  function beginFloating(event: ReactPointerEvent<HTMLElement>, kind: 'move' | 'size' | 'height', corner: ResizeCorner = 'bottom-right') {
     if (docked || !desktop || maximized || !event.isPrimary || (event.button !== 0 && event.pointerType !== 'touch')) return
     const target = event.target as HTMLElement
     if (kind === 'move' && target.closest('button, a, input, textarea, select, [contenteditable="true"]')
       && !target.closest('.chat-overlay-panel__move')) return
     event.preventDefault()
     event.stopPropagation()
-    gesture.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect: floatingRect, nextRect: floatingRect, kind }
+    gesture.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect: floatingRect, nextRect: floatingRect, kind, corner }
     event.currentTarget.setPointerCapture(event.pointerId)
-    setInteraction(kind)
+    releaseInteraction.current?.()
+    releaseInteraction.current = beginOverlayInteraction()
+    // Keep the grab itself out of React too: large child views must not render
+    // before the first pointer movement can paint.
+    backdrop.current?.classList.add(`chat-overlay-backdrop--${kind}`)
   }
 
   function updateFloatingTarget(event: ReactPointerEvent<HTMLElement>) {
@@ -258,7 +288,7 @@ export function ChatOverlayPanel({
     const dy = event.clientY - start.y
     start.nextRect = start.kind === 'move'
       ? clampOverlayRect({ ...start.rect, x: start.rect.x + dx, y: start.rect.y + dy }, bounds)
-      : resizeOverlayRect(start.rect, start.kind === 'height' ? 0 : dx, dy, bounds)
+      : resizeOverlayRect(start.rect, start.kind === 'height' ? 0 : dx, dy, bounds, start.corner.endsWith('left') ? 'left' : 'right', start.corner.startsWith('top') ? 'top' : 'bottom')
   }
 
   function paintFloatingGesture() {
@@ -271,6 +301,8 @@ export function ChatOverlayPanel({
       // Keep React and layout properties out of the pointermove hot path.
       element.style.transform = `translate3d(${start.nextRect.x - start.rect.x}px, ${start.nextRect.y - start.rect.y}px, 0)`
     } else {
+      element.style.left = `${start.nextRect.x}px`
+      element.style.top = `${start.nextRect.y}px`
       element.style.width = `${start.nextRect.width}px`
       element.style.height = `${start.nextRect.height}px`
     }
@@ -305,8 +337,10 @@ export function ChatOverlayPanel({
       }
       element.style.removeProperty('transform')
     }
-    setInteraction(null)
+    backdrop.current?.classList.remove('chat-overlay-backdrop--move', 'chat-overlay-backdrop--size', 'chat-overlay-backdrop--height')
     updateLayout({ version: 1, rect: start.nextRect, maximized: false }, true)
+    releaseInteraction.current?.()
+    releaseInteraction.current = null
   }
 
   function finishFloating(event: ReactPointerEvent<HTMLElement>) {
@@ -315,7 +349,7 @@ export function ChatOverlayPanel({
     finishFloatingGesture()
   }
 
-  function handleFloatingKey(event: ReactKeyboardEvent<HTMLElement>, kind: 'move' | 'size' | 'height') {
+  function handleFloatingKey(event: ReactKeyboardEvent<HTMLElement>, kind: 'move' | 'size' | 'height', corner: ResizeCorner = 'bottom-right') {
     if (!desktop || maximized || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
     event.preventDefault()
     event.stopPropagation()
@@ -324,7 +358,7 @@ export function ChatOverlayPanel({
     const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
     const rect = kind === 'move'
       ? clampOverlayRect({ ...floatingRect, x: floatingRect.x + dx, y: floatingRect.y + dy }, bounds)
-      : resizeOverlayRect(floatingRect, kind === 'height' ? 0 : dx, dy, bounds)
+      : resizeOverlayRect(floatingRect, kind === 'height' ? 0 : dx, dy, bounds, corner.endsWith('left') ? 'left' : 'right', corner.startsWith('top') ? 'top' : 'bottom')
     updateLayout({ version: 1, rect, maximized: false }, true)
   }
 
@@ -333,7 +367,7 @@ export function ChatOverlayPanel({
     const next = Math.min(Math.max(nextHeight, panelMinimumHeight(maximum)), maximum)
     setHeight(next)
     try {
-      window.sessionStorage.setItem(heightStorageKey, String(Math.round(next)))
+      window.sessionStorage.setItem(panelHeightStorageKey, String(Math.round(next)))
     } catch {
       // The current tab still keeps the chosen height when storage is unavailable.
     }
@@ -380,7 +414,7 @@ export function ChatOverlayPanel({
   function resetHeight() {
     setHeight(null)
     try {
-      window.sessionStorage.removeItem(heightStorageKey)
+      window.sessionStorage.removeItem(panelHeightStorageKey)
     } catch {
       // A full-height panel still works when storage is unavailable.
     }
@@ -438,7 +472,14 @@ export function ChatOverlayPanel({
           onKeyDown={(event) => desktop ? handleFloatingKey(event, 'height') : handleResizeKeyDown(event)}
           title={desktop ? ui('拖动调整高度；方向键微调，Shift 加大步长') : ui("拖动调整高度，双击恢复铺满；方向键微调，Shift 加大步长")}
         />
-        {desktop && !maximized ? <button className="chat-overlay-panel__resize-corner" type="button" aria-label={ui('调整浮窗大小')} title={ui('拖动调整宽高；方向键微调大小')} onPointerDown={(event) => beginFloating(event, 'size')} onPointerMove={moveFloating} onPointerUp={finishFloating} onPointerCancel={finishFloating} onLostPointerCapture={finishFloating} onKeyDown={(event) => handleFloatingKey(event, 'size')}><MoveDiagonal2 size={13} /></button> : null}
+        {desktop && !docked && !maximized ? resizeCorners.map(({ corner, label }) => <button
+          key={corner} className={`chat-overlay-panel__resize-corner chat-overlay-panel__resize-corner--${corner}`} data-resize-corner={corner}
+          type="button" aria-label={uiFormat('从{0}调整浮窗大小', ui(label))} title={ui('拖动调整宽高；方向键微调大小')}
+          onPointerDown={(event) => beginFloating(event, 'size', corner)} onPointerMove={moveFloating}
+          onPointerUp={finishFloating} onPointerCancel={finishFloating} onLostPointerCapture={finishFloating}
+          onKeyDown={(event) => handleFloatingKey(event, 'size', corner)}>
+          {corner === 'top-right' || corner === 'bottom-left' ? <MoveDiagonal size={13} /> : <MoveDiagonal2 size={13} />}
+        </button>) : null}
       </section>
     </div>
   )
