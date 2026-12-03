@@ -12,8 +12,8 @@ android {
         applicationId 'com.sevencnup.codexremote'
         minSdk 26
         targetSdk 35
-        versionCode 512
-        versionName '0.138.4-dev.1'
+        versionCode 513
+        versionName '0.171.9-beta.1'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
