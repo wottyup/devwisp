@@ -16,6 +16,19 @@ from devwisp.browser_payload import browser_event, browser_item, browser_thread,
 
 
 class BrowserPayloadTests(unittest.TestCase):
+    def test_user_request_identity_is_validated_and_survives_live_projection(self):
+        item = {'id': 'user-turn', 'type': 'userMessage', 'requestId': 'queued-12345',
+                'content': [{'type': 'text', 'text': 'hello'}], 'private': 'discard'}
+        event = {'type': 'notification', 'method': 'item/started', 'params': {
+            'threadId': 'thread', 'turnId': 'turn', 'item': item}}
+        projected = browser_event(event, thread_id='thread', filter_thread=True)['params']['item']
+        self.assertEqual(projected['requestId'], 'queued-12345')
+        self.assertNotIn('private', projected)
+        for invalid in (None, 123, '', 'short', 'queued-😺', 'x' * 129, 'queued-bad\n'):
+            with self.subTest(invalid=invalid):
+                self.assertNotIn('requestId', browser_item({**item, 'requestId': invalid}))
+        self.assertNotIn('requestId', browser_item({**item, 'type': 'agentMessage'}))
+
     def test_speed_subscription_only_forwards_new_deltas_from_selected_members(self):
         event = {'type': 'notification', 'method': 'item/agentMessage/delta', 'params': {
             'threadId': 'member', 'turnId': 'turn', 'itemId': 'reply', 'delta': 'live text', 'private': 'discard',

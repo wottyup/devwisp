@@ -351,9 +351,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .remote-pane-grid { position: relative; display: grid; min-width: 0; min-height: 0; grid-template-columns: repeat(var(--pane-count, 1), minmax(0, 1fr)); gap: 0; overflow: hidden; background: transparent; }
 .remote-pane-slot { min-width: 0; min-height: 0; overflow: hidden; background: var(--thread-row-panel-surface, #101114); }
 @media (min-width: 701px) and (pointer: fine) {
-  .remote-workspace:not(.remote-workspace--multi-pane) { --chat-content-max-width: 1040px; }
   .remote-workspace:not(.remote-workspace--multi-pane) .chat-message { max-width: var(--chat-content-max-width); margin-inline: auto; }
-  .remote-workspace:not(.remote-workspace--multi-pane) .shared-chat-composer .composer-dock { max-width: 900px; }
+  .remote-shell:not(.remote-shell--theme-retro) .remote-workspace:not(.remote-workspace--multi-pane) .chat-message--user { padding-inline: 14px 28px; }
+  .remote-workspace:not(.remote-workspace--multi-pane) .shared-chat-composer .composer-dock { max-width: var(--chat-content-max-width); }
   .remote-workspace--multi-pane .remote-pane-grid {
     grid-template-columns: repeat(var(--pane-count, 1), minmax(min(280px, 100%), 1fr));
     overflow-x: auto;
@@ -1197,6 +1197,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .approval-card__input, .approval-card__field input:not([type='checkbox']), .approval-card__field select { box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 8px; border: 1px solid color-mix(in srgb, currentColor 38%, transparent); border-radius: 6px; background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; font: inherit; }
 .approval-card__field input[type='checkbox'] { align-self: flex-start; accent-color: #c69a58; }
 .file-change-card { --file-change-surface: #303033; --file-change-row: #39393c; --file-change-border: #46464a; --file-change-divider: #454549; --file-change-icon-surface: #272729; --file-change-icon: #bdbdc1; --file-change-title: #f0f0f2; --file-change-copy: #c7c7cb; --file-change-muted: #a4a4aa; --file-change-control: #38383b; --file-change-control-border: #4b4b50; --file-change-control-hover: #424246; --file-change-control-hover-border: #5b5b61; --file-change-control-hover-text: #f4f4f5; --file-change-code: #252527; --file-change-code-text: #d7d7db; --file-change-line-number: #929298; --file-change-more: #303033; --file-change-added: #79c98d; --file-change-deleted: #ef776f; --file-change-added-background: rgba(44, 145, 67, .46); --file-change-added-marker: rgba(121, 201, 141, .86); --file-change-added-text: #ccead3; --file-change-deleted-background: rgba(187, 48, 45, .44); --file-change-deleted-marker: rgba(239, 119, 111, .86); --file-change-deleted-text: #f4cbc8; --file-change-hunk-background: rgba(128, 132, 151, .16); --file-change-hunk-text: #b4b7c0; width: min(100%, 840px); margin: -5px auto 0; overflow: visible; border: 1px solid var(--file-change-border); border-radius: 11px; background: var(--file-change-surface); box-shadow: 0 1px 2px rgba(0, 0, 0, .16); }
+.remote-workspace:not(.remote-workspace--multi-pane) .message-stream__content > .file-change-card { width: min(100%, var(--chat-content-max-width)); margin-inline: auto; }
 .file-change-card--expanded { max-height: min(70dvh, 620px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .file-change-card--inProgress { border-color: #5a6170; box-shadow: 0 1px 2px rgba(0, 0, 0, .18), 0 0 0 1px rgba(142, 153, 183, .1); }
 .file-change-card__heading { display: flex; min-height: 60px; align-items: center; gap: 10px; padding: 10px 12px; }

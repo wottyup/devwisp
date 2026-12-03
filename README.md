@@ -4,6 +4,21 @@
 
 <p align="center"><img src="public/devwisp-robot.svg" alt="DevWisp robot logo" width="96"></p>
 
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/package-json/v/wottyup/devwisp?label=web%20version&amp;style=flat-square" alt="Web version"></a>
+  <a href="https://github.com/wottyup/devwisp/stargazers"><img src="https://img.shields.io/github/stars/wottyup/devwisp?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/wottyup/devwisp/forks"><img src="https://img.shields.io/github/forks/wottyup/devwisp?style=flat-square" alt="GitHub forks"></a>
+  <a href="https://github.com/wottyup/devwisp/issues"><img src="https://img.shields.io/github/issues/wottyup/devwisp?style=flat-square" alt="Open issues"></a>
+  <a href="https://github.com/wottyup/devwisp/commits/main"><img src="https://img.shields.io/github/last-commit/wottyup/devwisp?style=flat-square" alt="Latest commit"></a>
+</p>
+<p align="center">
+  <a href="android/app/build.gradle"><img src="https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3DDC84?logo=android&amp;logoColor=white&amp;style=flat-square" alt="Android 8.0 and up"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/React-19-149ECA?logo=react&amp;logoColor=white&amp;style=flat-square" alt="React 19"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Vite-7-646CFF?logo=vite&amp;logoColor=white&amp;style=flat-square" alt="Vite 7"></a>
+  <a href="server/requirements.txt"><img src="https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&amp;logoColor=white&amp;style=flat-square" alt="FastAPI Python backend"></a>
+  <a href="android/build.gradle"><img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&amp;logoColor=white&amp;style=flat-square" alt="Kotlin 2.0.21"></a>
+</p>
+
 DevWisp is a remote development workbench that brings together AI coding tools including Codex, Claude Code, DeepSeek Harness and Antigravity. With a separately configured tunnel or private network, use a browser or the [native Android app](android/README.md) to connect from outside your home or office, manage and resume coding sessions, and use the computer's available development tools. Projects, development environments and task execution stay on your computer.
 
 With a supported engine, you can authorize AI control of the built-in terminal to help run commands, diagnose problems and work on remote servers. SSH connections are managed on the host, so you do not need to put a login password in the conversation. Multiple sessions and windows let you work across modes in parallel, bringing code, files and server operations into a focused workspace.
@@ -14,6 +29,7 @@ With a supported engine, you can authorize AI control of the built-in terminal t
 
 - Open and resume conversations, follow replies and tool activity, and work with multiple chats at once.
 - Choose available models, thinking levels and permissions; respond to supported approvals and questions. Capabilities and attachments vary by engine and model.
+- Preview English translations of Chinese drafts as you type and read translated AI replies in the web chat.
 - Browse workspace files, preview and edit supported files inside the workspace, and preview supported external files read-only. Use the terminal and review file changes from the conversation.
 - Queue or schedule messages, manage project addresses, and inspect reported token usage.
 
@@ -50,6 +66,12 @@ The web composer supports images, PDF and other document/source attachments. On 
 | Antigravity | Image support is checked against the CLI's reported capability; original files are staged for the session. The CLI and model determine what can be read. |
 
 Temporary attachment paths are not the original file locations and are not intended as output folders. An engine may need suitable tools and permissions to read an original file.
+
+### Chat translation
+
+In the web app, open **Settings → Chat translation**, configure a translation provider and enable the feature. Chinese drafts show an English preview and are sent in English; English input is sent unchanged. Enable **Prefer translated chat messages** to display Chinese translations of AI replies, with controls to view the English original and copy the translation.
+
+Providers include Google Cloud Translation, Microsoft Translator, DeepL, Codex, Claude Code and compatible APIs; multiple configurations can be saved. Draft previews can be delayed or reused, and reply translations appear after the reply is available. Response time depends on the selected provider.
 
 ### Files, terminal and remote access
 
@@ -120,6 +142,8 @@ The default LAN connection uses HTTP: use it only on a trusted network and allow
 ## Remote access and development
 
 To work from outside the LAN, configure your own tunneling or private-network service to reach the DevWisp frontend on port `26546` of the development computer. Use the address supplied by that service in the remote browser or Android app and pair with the code from your computer. The proxy must forward both HTTP requests and WebSocket connections. Tunneling and network setup are provided by your chosen service, not built into DevWisp.
+
+[Kotier](https://github.com/wottyup/kotier) is one option for private networking, with Android and Windows clients based on EasyTier. After the access device and development computer join the same virtual network, open `http://<development-computer-virtual-IP>:26546` in a browser or enter it in the Android app, then pair using the DevWisp code. See the Kotier repository for installation and network setup.
 
 For an externally reachable address, use HTTPS and appropriate access controls provided by your network service. If a proxy forwards a custom domain as the HTTP `Host` and Vite reports `Blocked request`, allow that exact hostname when starting DevWisp with `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` (hostname only, without scheme or port). If the proxy rewrites `Host` to an allowed local address, this setting is unnecessary. Do not allow arbitrary hosts.
 

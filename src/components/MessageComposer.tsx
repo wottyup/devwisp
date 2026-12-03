@@ -1066,7 +1066,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     if ((!prompt && attachedImagesRef.current.length === 0 && attachedDocumentsRef.current.length === 0) || !canCompose) return
     // Copy the shared-tool policy before any async work so a later toggle (or
     // another window) can never change what this submission requested.
-    const webToolsSnapshot: WebToolsPolicy = composerEngine === 'deepseek-harness'
+    const webToolsSnapshot: WebToolsPolicy = composerEngine === 'deepseek-harness' || composerEngine === 'claude-code'
       ? { search: false, fetch: false }
       : { search: webTools.search, fetch: webTools.fetch }
     const submittedContext = submissionContext.current

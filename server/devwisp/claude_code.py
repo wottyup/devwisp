@@ -875,6 +875,7 @@ class ClaudeCodeServer:
                     "type": "userMessage",
                     "status": "completed",
                     "createdAt": created_at,
+                    **({"requestId": request_id} if self.engine == "deepseek-harness" and request_id else {}),
                     "content": [{"type": "text", "text": display_text}],
                 }},
             })

@@ -21,8 +21,8 @@ const caps = {
   group: { search: false, fetch: false },
 }
 
-const claudeThread = {
-  id: 'claude:qa', engine: 'claude-code', name: 'Claude QA', cwd: '/qa',
+const sharedThread = {
+  id: 'antigravity:shared-qa', engine: 'antigravity', name: 'Antigravity Shared QA', cwd: '/qa',
   status: { type: 'idle' },
   turns: [{
     id: 't-web', status: 'completed', startedAt: '2026-11-01T09:00:00Z', completedAt: '2026-11-01T09:01:00Z',
@@ -40,7 +40,8 @@ const antigravityThread = {
 const harnessThread = { id: 'deepseek:qa', engine: 'deepseek-harness', name: 'Harness QA', cwd: '/qa',
   status: { type: 'idle' }, deepseekAgentPreset: 'standard', turns: [] }
 const codexThread = { id: 'codex-qa', engine: 'codex', name: 'Codex QA', cwd: '/qa', status: { type: 'idle' }, turns: [] }
-const threads = [claudeThread, antigravityThread, harnessThread, codexThread]
+const claudeNativeThread = { ...sharedThread, id: 'claude:qa', engine: 'claude-code', name: 'Claude QA' }
+const threads = [sharedThread, claudeNativeThread, antigravityThread, harnessThread, codexThread]
 const groupTask = { id: 'group-qa', title: 'Web Tools Group', kind: 'group', status: 'idle', goal: '', cwd: '/qa',
   phase: '', round: 1, maxRounds: 1, createdAt: '2026-11-01T09:00:00Z', updatedAt: '2026-11-01T09:00:00Z', run: null,
   members: { member: { name: 'Group Member', engine: 'claude-code', model: '', threadId: 'claude:group-member' } },
@@ -262,7 +263,7 @@ async function newScenario({ width, thread, secondThread, threadPreferences, def
   await installMockApi(context, state)
   await page.goto(process.env.DEVWISP_BROWSER_URL || server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
   await page.locator('.message-composer textarea:visible').first().waitFor({ timeout: 8000 })
-  if (thread.engine === 'codex' || thread.engine === 'deepseek-harness' || Object.values(group?.members ?? {}).some(member => member.threadId === thread.id)) {
+  if (thread.engine === 'codex' || thread.engine === 'deepseek-harness' || thread.engine === 'claude-code' || Object.values(group?.members ?? {}).some(member => member.threadId === thread.id)) {
     await page.locator('.composer-web-tools').waitFor({ state: 'detached', timeout: 8000 })
   } else {
     await switchBtns(page).first().waitFor({ state: 'attached', timeout: 8000 })
@@ -403,85 +404,114 @@ try {
   } finally { await codexPreview.context.close() }
 
   if (process.env.DEVWISP_BROWSER_SCENARIO !== 'workspace-preview') {
-  // --- Claude: history carries fetch=true, permission-mode update preserves webTools.
-  const claude = await newScenario({
-    width: 1280, thread: { ...claudeThread, slot: 0 },
+  // Claude has native tools: legacy shared selections stay stored but cannot
+  // display controls or affect submit/start/steer when the shared service fails.
+  for (const width of [1280, 390]) {
+    const native = await newScenario({ width, thread: { ...claudeNativeThread, slot: 0 }, provider: 'none',
+      capabilitiesUnavailable: true,
+      threadPreferences: { [claudeNativeThread.id]: { claudePermissionMode: 'acceptEdits', webTools: { search: true, fetch: true } } } })
+    try {
+      assert.equal(await native.page.locator('.composer-web-tools').count(), 0)
+      if (width === 1280) {
+        // Bug #1: changing the permission mode must not erase webTools.
+        const permissionTrigger = native.page.getByRole('button', { name: /权限模式/ }).first()
+        await permissionTrigger.click()
+        await native.page.locator('.composer-menu__option').filter({ hasText: '本机默认权限' }).click()
+        await native.page.waitForTimeout(250)
+        const saved = await native.page.evaluate((id) => {
+          const raw = localStorage.getItem('devwisp.thread-composer-preferences')
+          return raw ? JSON.parse(raw)[id] : null
+        }, claudeNativeThread.id)
+        assert.equal(saved.claudePermissionMode, 'default')
+        assert.deepEqual(saved.webTools, { search: true, fetch: true })
+        await native.page.getByRole('button', { name: /Claude 模型/ }).click()
+        await native.page.getByRole('option', { name: 'Claude Sonnet' }).click()
+        await native.page.getByRole('option', { name: 'high', exact: true }).click()
+        await native.page.keyboard.press('Escape')
+        const afterModels = await native.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], claudeNativeThread.id)
+        assert.equal(afterModels.claudeModel, 'sonnet')
+        assert.equal(afterModels.claudeEffort, 'high')
+        assert.deepEqual(afterModels.webTools, { search: true, fetch: true })
+      }
+      await sendMessage(native.page, 'Claude native submit')
+      const submits = native.writes.filter(entry => entry.path.endsWith('/submit'))
+      assert.equal(submits.length, 1)
+      assert.deepEqual(submits[0].body.webTools, { search: false, fetch: false })
+      await sendMessage(native.page, 'Claude native start', true)
+      assert.equal(native.startBodies.length, 1)
+      assert.deepEqual(native.startBodies[0].web_tools, { search: false, fetch: false })
+      startMockTurn(native, 'claude-native-running', { search: false, fetch: false })
+      await sendMessage(native.page, 'Claude native steer', true)
+      assert.equal(native.steerBodies.length, 1)
+      assert.deepEqual(native.steerBodies[0].web_tools, { search: false, fetch: false })
+      const saved = await native.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], claudeNativeThread.id)
+      assert.deepEqual(saved.webTools, { search: true, fetch: true })
+      assert.equal(await native.page.locator('.composer-web-tools').count(), 0)
+      assert.equal(await native.page.locator('.composer-attachment-error').count(), 0)
+    } finally { await native.context.close() }
+  }
+
+  // --- Shared tools remain available in Antigravity, with authoritative history.
+
+  const shared = await newScenario({
+    width: 1280, thread: { ...sharedThread, slot: 0 },
     threadPreferences: {
-      [claudeThread.id]: { claudePermissionMode: 'acceptEdits', webTools: { search: false, fetch: true } },
+      [sharedThread.id]: { webTools: { search: false, fetch: true } },
     },
   })
   try {
     // Accepted policy from history is displayed, not just a generic hint.
-    assert.equal(await acceptedValue(claude.page), '网页读取')
+    assert.equal(await acceptedValue(shared.page), '网页读取')
     // Current selection comes from per-thread saved prefs.
-    assert.equal(await fetchSwitch(claude.page).getAttribute('aria-checked'), 'true')
-    assert.equal(await searchSwitch(claude.page).getAttribute('aria-checked'), 'false')
-    // Bug #1: changing the permission mode must not erase webTools.
-    const permissionTrigger = claude.page.getByRole('button', { name: /权限模式/ }).first()
-    await permissionTrigger.click()
-    await claude.page.locator('.composer-menu__option').filter({ hasText: '本机默认权限' }).click()
-    await claude.page.waitForTimeout(250)
-    const saved = await claude.page.evaluate((id) => {
-      const raw = localStorage.getItem('devwisp.thread-composer-preferences')
-      return raw ? JSON.parse(raw)[id] : null
-    }, claudeThread.id)
-    assert.equal(saved.claudePermissionMode, 'default')
-    assert.deepEqual(saved.webTools, { search: false, fetch: true })
-    await claude.page.getByRole('button', { name: /Claude 模型/ }).click()
-    await claude.page.getByRole('option', { name: 'Claude Sonnet' }).click()
-    await claude.page.getByRole('option', { name: 'high', exact: true }).click()
-    await claude.page.keyboard.press('Escape')
-    const afterModels = await claude.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], claudeThread.id)
-    assert.equal(afterModels.claudeModel, 'sonnet')
-    assert.equal(afterModels.claudeEffort, 'high')
-    assert.deepEqual(afterModels.webTools, { search: false, fetch: true })
+    assert.equal(await fetchSwitch(shared.page).getAttribute('aria-checked'), 'true')
+    assert.equal(await searchSwitch(shared.page).getAttribute('aria-checked'), 'false')
     // Ordinary submit carries the exact snapshot.
-    await sendMessage(claude.page, '读取一下这个页面')
-    await claude.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
-    const submits = () => claude.writes.filter(entry => entry.path.endsWith('/submit'))
+    await sendMessage(shared.page, '读取一下这个页面')
+    await shared.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
+    const submits = () => shared.writes.filter(entry => entry.path.endsWith('/submit'))
     assert.equal(submits().length, 1)
     assert.deepEqual(submits()[0].body.webTools, { search: false, fetch: true })
     // All-off remains explicit in the queued submission.
-    await fetchSwitch(claude.page).click()
-    await sendMessage(claude.page, '普通消息')
-    await claude.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
+    await fetchSwitch(shared.page).click()
+    await sendMessage(shared.page, '普通消息')
+    await shared.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
     assert.equal(submits().length, 2)
     assert.deepEqual(submits()[1].body.webTools, { search: false, fetch: false })
     // Direct start uses the snake_case field, including explicit all-off.
-    await sendMessage(claude.page, '直接发送', true)
-    await claude.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
-    assert.equal(claude.startBodies.length, 1)
-    assert.deepEqual(claude.startBodies[0].web_tools, { search: false, fetch: false })
+    await sendMessage(shared.page, '直接发送', true)
+    await shared.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
+    assert.equal(shared.startBodies.length, 1)
+    assert.deepEqual(shared.startBodies[0].web_tools, { search: false, fetch: false })
     // A new unknown turn cannot inherit the older known one, even on late completion.
-    startMockTurn(claude, 't-unknown', undefined)
-    await claude.page.waitForFunction(() => document.querySelector('.composer-web-tools__accepted-value')?.textContent?.includes('未知'))
-    assert.match(await acceptedValue(claude.page), /未知/)
-    claude.emit({ type: 'notification', method: 'turn/completed', params: { threadId: claudeThread.id,
+    startMockTurn(shared, 't-unknown', undefined)
+    await shared.page.waitForFunction(() => document.querySelector('.composer-web-tools__accepted-value')?.textContent?.includes('未知'))
+    assert.match(await acceptedValue(shared.page), /未知/)
+    shared.emit({ type: 'notification', method: 'turn/completed', params: { threadId: sharedThread.id,
       turn: { id: 'started-3', status: 'completed', webTools: { search: false, fetch: false } } } })
-    assert.match(await acceptedValue(claude.page), /未知/)
-    startMockTurn(claude, 't-run', { search: false, fetch: true })
-    await claude.page.waitForFunction(() => document.querySelector('.composer-web-tools__accepted-value')?.textContent === '网页读取')
-    assert.match(await claude.page.locator('.composer-web-tools__accepted-label').innerText(), /当前轮/)
+    assert.match(await acceptedValue(shared.page), /未知/)
+    startMockTurn(shared, 't-run', { search: false, fetch: true })
+    await shared.page.waitForFunction(() => document.querySelector('.composer-web-tools__accepted-value')?.textContent === '网页读取')
+    assert.match(await shared.page.locator('.composer-web-tools__accepted-label').innerText(), /当前轮/)
     // A conflicting all-off steer retains the draft and is not silently inherited.
-    claude.state.rejectSteer = true
-    await sendMessage(claude.page, '继续追查', true)
-    assert.equal(claude.steerBodies.length, 1)
-    assert.deepEqual(claude.steerBodies[0].web_tools, { search: false, fetch: false })
-    assert.equal(await claude.page.locator('.message-composer textarea').inputValue(), '继续追查')
-    claude.state.rejectSteer = false
-    await fetchSwitch(claude.page).click()
-    await claude.page.locator('.message-composer textarea').press('Control+Enter')
-    await claude.page.waitForTimeout(250)
-    assert.equal(claude.steerBodies.length, 2)
-    assert.deepEqual(claude.steerBodies[1].web_tools, { search: false, fetch: true })
-    assert.equal(claude.startBodies.length, 1, 'steer must not create a start request')
+    shared.state.rejectSteer = true
+    await sendMessage(shared.page, '继续追查', true)
+    assert.equal(shared.steerBodies.length, 1)
+    assert.deepEqual(shared.steerBodies[0].web_tools, { search: false, fetch: false })
+    assert.equal(await shared.page.locator('.message-composer textarea').inputValue(), '继续追查')
+    shared.state.rejectSteer = false
+    await fetchSwitch(shared.page).click()
+    await shared.page.locator('.message-composer textarea').press('Control+Enter')
+    await shared.page.waitForTimeout(250)
+    assert.equal(shared.steerBodies.length, 2)
+    assert.deepEqual(shared.steerBodies[1].web_tools, { search: false, fetch: true })
+    assert.equal(shared.startBodies.length, 1, 'steer must not create a start request')
   } finally {
-    await claude.context.close()
+    await shared.context.close()
   }
 
   // --- Capability failure: retry via real mouse click, never claims support.
   capsFail = true
-  const fail = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 } })
+  const fail = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 } })
   try {
     assert.equal(await searchSwitch(fail.page).isEnabled(), false)
     assert.match(await noteText(fail.page), /读取共享工具能力失败/)
@@ -499,8 +529,8 @@ try {
   }
 
   capsFail = true
-  const disabledSelection = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const disabledSelection = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     await sendMessage(disabledSelection.page, 'Keep this draft')
     assert.equal(disabledSelection.writes.filter(entry => entry.path.endsWith('/submit')).length, 0)
@@ -529,11 +559,11 @@ try {
   for (const width of [1280, 390]) {
     for (const preset of ['standard', 'minimal', 'cordis', 'ptc', 'legacy']) {
       const harness = await newScenario({ width,
-        thread: { ...harnessThread, turns: claudeThread.turns, deepseekAgentPreset: preset, deepseekAgentPresetLocked: true, slot: 0 },
-        secondThread: width === 1280 && preset === 'standard' ? { ...claudeThread, slot: 1 } : undefined,
+        thread: { ...harnessThread, turns: sharedThread.turns, deepseekAgentPreset: preset, deepseekAgentPresetLocked: true, slot: 0 },
+        secondThread: width === 1280 && preset === 'standard' ? { ...sharedThread, slot: 1 } : undefined,
         threadPreferences: {
           [harnessThread.id]: { webTools: { search: true, fetch: true } },
-          [claudeThread.id]: { webTools: { search: false, fetch: true } },
+          [sharedThread.id]: { webTools: { search: false, fetch: true } },
         },
         provider: 'none', capabilitiesUnavailable: true,
       })
@@ -546,10 +576,10 @@ try {
         assert.equal(await harness.page.locator('.message-composer textarea').inputValue(), '')
         const preferences = await harness.page.evaluate(() => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences')))
         assert.deepEqual(preferences[harnessThread.id].webTools, { search: true, fetch: true })
-        assert.deepEqual(preferences[claudeThread.id].webTools, { search: false, fetch: true })
+        assert.deepEqual(preferences[sharedThread.id].webTools, { search: false, fetch: true })
         if (width === 1280 && preset === 'standard') {
           harness.state.capsFail = false
-          await harness.page.getByRole('tab', { name: 'Claude QA' }).click()
+          await harness.page.getByRole('tab', { name: 'Antigravity Shared QA' }).click()
           await fetchSwitch(harness.page).waitFor()
           assert.equal(await fetchSwitch(harness.page).getAttribute('aria-checked'), 'true')
           await harness.page.getByRole('tab', { name: 'Harness QA' }).click()
@@ -569,7 +599,7 @@ try {
     assert.equal('webTools' in codex.writes.find(entry => entry.path.endsWith('/submit')).body, false)
   } finally { await codex.context.close() }
 
-  const noSearch = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 }, provider: 'none' })
+  const noSearch = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 }, provider: 'none' })
   try {
     assert.match(await noteText(noSearch.page), /尚未配置/)
     assert.equal(await fetchSwitch(noSearch.page).isEnabled(), true)
@@ -584,7 +614,7 @@ try {
     assert.deepEqual(noSearch.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, { search: false, fetch: true })
   } finally { await noSearch.context.close() }
 
-  const draft = await newScenario({ width: 1280, thread: { id: '', engine: 'claude-code', slot: 0 },
+  const draft = await newScenario({ width: 1280, thread: { id: '', engine: 'antigravity', slot: 0 },
     defaultPreferences: { webTools: { search: true, fetch: true } } })
   try {
     assert.equal(await fetchSwitch(draft.page).getAttribute('aria-checked'), 'false')
@@ -600,8 +630,8 @@ try {
     assert.deepEqual(prefs.webTools, { search: false, fetch: true })
   } finally { await draft.context.close() }
 
-  const freshThread = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const freshThread = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     await freshThread.page.locator('.composer-new-thread-button:not(.composer-schedule-toggle):visible').click()
     await freshThread.page.waitForFunction(() => document.querySelector('.composer-web-tools__switch:nth-child(2)')?.getAttribute('aria-checked') === 'false')
@@ -610,9 +640,9 @@ try {
     assert.deepEqual(freshThread.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, { search: false, fetch: false })
   } finally { await freshThread.context.close() }
 
-  const translated = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
+  const translated = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
     secondThread: { ...antigravityThread, slot: 1 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } },
     translation: { enabled: true, showTranslated: false, provider: 'microsoft', profileIds: {}, style: 'natural' } })
   try {
     let release, started
@@ -645,12 +675,12 @@ try {
     assert.equal(submits.length, 1, 'switching panes must not deliver the pending translation')
     assert.equal(await translated.page.locator('.message-composer textarea').inputValue(), 'other pane draft')
     assert.equal(await fetchSwitch(translated.page).getAttribute('aria-checked'), 'false')
-    await translated.page.getByRole('tab', { name: 'Claude QA' }).click()
+    await translated.page.getByRole('tab', { name: 'Antigravity Shared QA' }).click()
     assert.equal(await translated.page.locator('.message-composer textarea').inputValue(), '切换后必须保留原草稿')
     assert.equal(await fetchSwitch(translated.page).getAttribute('aria-checked'), 'false')
   } finally { await translated.context.close() }
 
-  const tabs = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 }, secondThread: { ...antigravityThread, slot: 1 } })
+  const tabs = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 }, secondThread: { ...antigravityThread, slot: 1 } })
   try {
     const second = await tabs.context.newPage()
     second.on('pageerror', error => errors.push(error.stack || error.message))
@@ -663,7 +693,7 @@ try {
     await fetchSwitch(tabs.page).click()
     assert.equal(await fetchSwitch(second).getAttribute('aria-checked'), 'true')
     const saved = await tabs.page.evaluate(() => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences')))
-    assert.deepEqual(saved[claudeThread.id].webTools, { search: false, fetch: false })
+    assert.deepEqual(saved[sharedThread.id].webTools, { search: false, fetch: false })
     assert.deepEqual(saved[antigravityThread.id].webTools, { search: false, fetch: true })
     await tabs.page.reload({ waitUntil: 'domcontentloaded' })
     await second.reload({ waitUntil: 'domcontentloaded' })
@@ -673,15 +703,17 @@ try {
     assert.equal(await fetchSwitch(second).getAttribute('aria-checked'), 'true')
   } finally { await tabs.context.close() }
 
-  const queued = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  // An existing Claude queue entry retains its original policy after the
+  // controls are removed, including text edits and manual delivery conflicts.
+  const queued = await newScenario({ width: 1280, thread: { ...claudeNativeThread, slot: 0 },
+    initialQueue: [{ id: 'legacy-queued-policy', text: 'Queued policy snapshot', images: [], documents: [],
+      webTools: { search: false, fetch: true }, deliveryState: 'pending' }],
+    threadPreferences: { [claudeNativeThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
-    startMockTurn(queued, 'queue-active', { search: false, fetch: false })
+    startMockTurn(queued, 'queue-active', { search: false, fetch: true })
     await queued.page.waitForFunction(() => document.querySelector('.message-composer--running'))
-    await sendMessage(queued.page, 'Queued policy snapshot')
     assert.equal(queued.state.queue.length, 1)
     assert.deepEqual(queued.state.queue[0].webTools, { search: false, fetch: true })
-    await fetchSwitch(queued.page).click()
     const heading = queued.page.locator('.composer-queue__heading')
     if (await heading.getAttribute('aria-expanded') !== 'true') await heading.click()
     assert.match(await queued.page.locator('.composer-queue__item').innerText(), /网页读取/)
@@ -705,8 +737,8 @@ try {
     assert.equal(queued.state.queue.length, 0)
   } finally { await queued.context.close() }
 
-  const mismatchedQueue = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const mismatchedQueue = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     startMockTurn(mismatchedQueue, 'mismatch-active', { search: false, fetch: true })
     await mismatchedQueue.page.waitForFunction(() => document.querySelector('.message-composer--running'))
@@ -717,8 +749,8 @@ try {
     assert.equal(mismatchedQueue.writes.filter(entry => entry.path.endsWith('/submit')).length, 1)
   } finally { await mismatchedQueue.context.close() }
 
-  const scheduled = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const scheduled = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     await scheduled.page.locator('.message-composer textarea').fill('Scheduled message')
     await scheduled.page.getByRole('button', { name: '定时发送' }).click()
@@ -729,8 +761,8 @@ try {
     assert.ok(Date.parse(body.scheduledAt) > Date.now())
   } finally { await scheduled.context.close() }
 
-  const fallback = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } },
+  const fallback = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } },
     translation: { enabled: true, showTranslated: false, provider: 'microsoft', profileIds: {}, style: 'natural' } })
   try {
     fallback.state.translationQueue404 = true
@@ -750,7 +782,7 @@ try {
   const failedTranslation = { id: 'translation-failed-1', text: '原始文本', requestText: '原始文本', images: [],
     createdAt: new Date().toISOString(), translation: { provider: 'microsoft', style: 'natural' },
     translationStatus: 'failed', translationError: 'temporary', webTools: { search: false, fetch: true } }
-  const translationRetry = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 }, initialQueue: [failedTranslation] })
+  const translationRetry = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 }, initialQueue: [failedTranslation] })
   try {
     const heading = translationRetry.page.locator('.composer-queue__heading')
     await heading.waitFor()
@@ -761,12 +793,12 @@ try {
     assert.deepEqual(translationRetry.state.queue[0].webTools, { search: false, fetch: true })
   } finally { await translationRetry.context.close() }
 
-  const interruptedThread = { ...claudeThread, slot: 0, continuationTurnId: 'interrupted-turn', turns: [
-    ...claudeThread.turns, { id: 'interrupted-turn', status: 'interrupted', webTools: { search: false, fetch: true },
+  const interruptedThread = { ...sharedThread, slot: 0, continuationTurnId: 'interrupted-turn', turns: [
+    ...sharedThread.turns, { id: 'interrupted-turn', status: 'interrupted', webTools: { search: false, fetch: true },
       items: [{ id: 'interrupted-user', type: 'userMessage', content: [{ type: 'text', text: 'interrupted' }] }] },
   ] }
   const continued = await newScenario({ width: 1280, thread: interruptedThread,
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: false } } } })
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: false } } } })
   try {
     await continued.page.getByRole('button', { name: /继续刚才中断的任务/ }).waitFor()
     assert.match(await continued.page.locator('.composer-web-tools__accepted-label').innerText(), /中断轮/)
@@ -779,8 +811,8 @@ try {
     assert.equal('webTools' in requests[0].body, false)
   } finally { await continued.context.close() }
 
-  const retryNetwork = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const retryNetwork = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     retryNetwork.state.abortSubmitCount = 1
     retryNetwork.state.receiptBeforeAbort = true
@@ -793,8 +825,8 @@ try {
     assert.deepEqual(submits[1].body.webTools, submits[0].body.webTools)
   } finally { await retryNetwork.context.close() }
 
-  const oldServer = await newScenario({ width: 1280, thread: { ...claudeThread, slot: 0 },
-    threadPreferences: { [claudeThread.id]: { webTools: { search: false, fetch: true } } } })
+  const oldServer = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
+    threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     oldServer.state.submit404 = true
     await sendMessage(oldServer.page, 'Do not silently drop authorization')
@@ -804,7 +836,7 @@ try {
   } finally { await oldServer.context.close() }
 
   for (const theme of ['dark', 'light', 'warm', 'custom', 'retro', 'pixel', 'chinese-retro']) {
-    const mobile = await newScenario({ width: 390, theme, thread: { ...claudeThread, slot: 0 } })
+    const mobile = await newScenario({ width: 390, theme, thread: { ...sharedThread, slot: 0 } })
     try {
       const search = searchSwitch(mobile.page), fetch = fetchSwitch(mobile.page)
       const searchBox = await search.boundingBox(), fetchBox = await fetch.boundingBox()

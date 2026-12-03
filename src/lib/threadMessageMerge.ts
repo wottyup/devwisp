@@ -27,6 +27,22 @@ export function sameMessageDocuments(left: CodexMessage['documents'], right: Cod
   )
 }
 
+/** Preserve local images only when a history item has the same confirmed identity. */
+export function preserveUserMessageImages(next: CodexMessage[], current: CodexMessage[]) {
+  const imagesByIdentity = new Map<string, CodexMessage['images']>()
+  for (const message of current) {
+    if (message.role !== 'user' || !message.images?.length) continue
+    imagesByIdentity.set(message.id, message.images)
+    if (message.sourceItemId) imagesByIdentity.set(message.sourceItemId, message.images)
+  }
+  return next.map((message) => {
+    if (message.role !== 'user' || message.images?.length) return message
+    const images = imagesByIdentity.get(message.id)
+      ?? (message.sourceItemId ? imagesByIdentity.get(message.sourceItemId) : undefined)
+    return images?.length ? { ...message, images } : message
+  })
+}
+
 const delayedUserEchoWindowMs = 120_000
 
 function sameUserMessagePayload(left: CodexMessage, right: CodexMessage) {
@@ -68,43 +84,56 @@ export function sameQueuedMessageHistoryContent(message: CodexMessage, localMess
 }
 
 /** Insert a user item received from the live socket without waiting for thread/read. */
-export function insertRemoteUserMessage(messages: CodexMessage[], incoming: CodexMessage) {
+export function insertRemoteUserMessage(messages: CodexMessage[], incoming: CodexMessage, requestId?: string) {
   if (incoming.role !== 'user' || !incoming.sourceItemId) return messages
   if (messages.some((message) => message.id === incoming.sourceItemId
     || message.sourceItemId === incoming.sourceItemId)) return messages
 
-  // Prefer replacing an optimistic steer bubble with the canonical live item
-  // when both messages share a turn and payload.
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (!message.id.startsWith('queued-') || message.sourceItemId || !sameQueuedMessageHistoryContent(incoming, message)) continue
-    const next = [...messages]
-    next[index] = {
-      ...incoming,
-      ...(!incoming.sentAt && message.sentAt ? { sentAt: message.sentAt } : {}),
-      ...(!incoming.createdAt && message.createdAt ? { createdAt: message.createdAt } : {}),
-    }
-    return next
+  // A server-provided request identity is authoritative, even when the event
+  // contains only text and the optimistic message includes attachments.
+  if (requestId) {
+    const index = messages.findIndex((message) => message.role === 'user'
+      && message.id === requestId && message.id.startsWith('queued-') && !message.sourceItemId
+      && (!message.turnId || !incoming.turnId || message.turnId === incoming.turnId))
+    if (index >= 0) return messages.map((message, messageIndex) => messageIndex === index
+      ? { ...message, sourceItemId: incoming.sourceItemId, ...(incoming.turnId ? { turnId: incoming.turnId } : {}) }
+      : message)
   }
 
-  // A delayed socket echo may not have the same turn ID yet. Match the nearest
-  // optimistic bubble by payload and timestamp, then attach the canonical ID.
-  let localEchoIndex = -1
-  let localEchoDistance = Number.POSITIVE_INFINITY
-  messages.forEach((message, index) => {
-    const distance = delayedUserEchoDistance(incoming, message)
-    if (distance === null || distance >= localEchoDistance) return
-    localEchoIndex = index
-    localEchoDistance = distance
-  })
-  if (localEchoIndex >= 0) {
-    return messages.map((message, index) => index === localEchoIndex
-      ? {
-        ...message,
-        sourceItemId: incoming.sourceItemId,
-        ...(message.turnId || !incoming.turnId ? {} : { turnId: incoming.turnId }),
+  if (!requestId) {
+    // Prefer replacing an optimistic steer bubble with the canonical live item
+    // when both messages share a turn and payload.
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (!message.id.startsWith('queued-') || message.sourceItemId || !sameQueuedMessageHistoryContent(incoming, message)) continue
+      const next = [...messages]
+      next[index] = {
+        ...incoming,
+        ...(!incoming.sentAt && message.sentAt ? { sentAt: message.sentAt } : {}),
+        ...(!incoming.createdAt && message.createdAt ? { createdAt: message.createdAt } : {}),
       }
-      : message)
+      return next
+    }
+
+    // A delayed socket echo may not have the same turn ID yet. Match the nearest
+    // optimistic bubble by payload and timestamp, then attach the canonical ID.
+    let localEchoIndex = -1
+    let localEchoDistance = Number.POSITIVE_INFINITY
+    messages.forEach((message, index) => {
+      const distance = delayedUserEchoDistance(incoming, message)
+      if (distance === null || distance >= localEchoDistance) return
+      localEchoIndex = index
+      localEchoDistance = distance
+    })
+    if (localEchoIndex >= 0) {
+      return messages.map((message, index) => index === localEchoIndex
+        ? {
+          ...message,
+          sourceItemId: incoming.sourceItemId,
+          ...(message.turnId || !incoming.turnId ? {} : { turnId: incoming.turnId }),
+        }
+        : message)
+    }
   }
 
   const hasEarlierUserInTurn = Boolean(incoming.turnId && messages.some((message) =>
@@ -121,10 +150,10 @@ export function insertRemoteUserMessage(messages: CodexMessage[], incoming: Code
 }
 
 /** Only a new user item splits the reply; an echo of a local send does not. */
-export function startsNewAssistantStreamSegment(messages: CodexMessage[], incoming: CodexMessage) {
+export function startsNewAssistantStreamSegment(messages: CodexMessage[], incoming: CodexMessage, requestId?: string) {
   return Boolean(incoming.turnId
     && messages.some((message) => message.role === 'user' && message.turnId === incoming.turnId)
-    && insertRemoteUserMessage(messages, incoming).length > messages.length)
+    && insertRemoteUserMessage(messages, incoming, requestId).length > messages.length)
 }
 
 /** Include accepted user items whose React updates have not committed yet. */
@@ -134,7 +163,8 @@ export function mergeObservedUserMessages(messages: CodexMessage[], observed: It
     ? [message.id, message.sourceItemId] : [message.id]))
   for (const message of observed) {
     if (knownIds.has(message.sourceItemId ?? message.id)) continue
-    if (message.sourceItemId) next = insertRemoteUserMessage(next, message)
+    if (message.sourceItemId) next = insertRemoteUserMessage(next, message,
+      message.id.startsWith('queued-') ? message.id : undefined)
     else next = [...next, message]
     knownIds.add(message.id)
     if (message.sourceItemId) knownIds.add(message.sourceItemId)

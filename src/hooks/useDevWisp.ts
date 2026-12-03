@@ -33,7 +33,7 @@ import {
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
 import { parseWebSources, type WebSource } from '../lib/webActivity'
 import { collapseAssistantMessagesForTurn, completedAssistantText, reconcileAssistantStreamSnapshot, streamingAssistantText, type AssistantStreamSnapshotItem } from '../lib/assistantTextStream'
-import { deliveredQueuedMessageIdsFromHistory, historyMissingCurrentUserMessages, insertDeliveredLocalMessage, insertRemoteUserMessage, legacyDuplicateQueuedMessageId, mergeObservedUserMessages, mightBeLegacyDuplicateQueuedMessage, preserveLocalQueuedMessages, queuedRequestText, reconcileDeliveredLocalMessage, sameMessageDocuments, sameMessageImages, sameQueuedMessageHistoryContent, startsNewAssistantStreamSegment } from '../lib/threadMessageMerge'
+import { deliveredQueuedMessageIdsFromHistory, historyMissingCurrentUserMessages, insertDeliveredLocalMessage, insertRemoteUserMessage, legacyDuplicateQueuedMessageId, mergeObservedUserMessages, mightBeLegacyDuplicateQueuedMessage, preserveLocalQueuedMessages, preserveUserMessageImages, queuedRequestText, reconcileDeliveredLocalMessage, sameMessageDocuments, sameMessageImages, sameQueuedMessageHistoryContent, startsNewAssistantStreamSegment } from '../lib/threadMessageMerge'
 import { canUseCachedThreadHistory, threadHistoryVersionChanged } from '../lib/threadHistoryPolicy'
 import { ThreadLiveHistory } from '../lib/threadLiveHistory'
 import { deleteThreadHistoryCache, readThreadHistoryCache, serializedCacheSizeBytes, threadHistoryCacheMaxBytes, threadHistoryCacheMaxEntries, writeThreadHistoryCache } from '../lib/threadHistoryStorage'
@@ -811,9 +811,6 @@ function localMessageFromQueuedPayload(payload: QueuedTurnPayload, turnId?: stri
 function preserveCurrentImages(next: CodexMessage[], current: CodexMessage[]) {
   const byId = new Map<string, CodexMessage>()
   const byTurnText = new Map<string, CodexMessage[]>()
-  const imageMessagesByText = new Map<string, CodexMessage[]>()
-  const imageOffsets = new Map<string, number>()
-  const usedImageIds = new Set<string>()
   const turnTextKey = (message: CodexMessage, text: string) => JSON.stringify([message.role, message.turnId, text])
   for (const message of current) {
     if (!byId.has(message.id)) byId.set(message.id, message)
@@ -832,13 +829,8 @@ function preserveCurrentImages(next: CodexMessage[], current: CodexMessage[]) {
         }
       }
     }
-    if (message.role === 'user' && message.images?.length) {
-      const imageMessages = imageMessagesByText.get(message.text) ?? []
-      imageMessages.push(message)
-      imageMessagesByText.set(message.text, imageMessages)
-    }
   }
-  return next.map((message) => {
+  return preserveUserMessageImages(next, current).map((message) => {
     const previous = byId.get(message.id)
       ?? (message.turnId ? byTurnText.get(turnTextKey(message, message.text))?.find((candidate) => candidate.text === message.text
         || (message.role === 'user' && sameQueuedMessageHistoryContent(message, candidate))) : undefined)
@@ -862,15 +854,7 @@ function preserveCurrentImages(next: CodexMessage[], current: CodexMessage[]) {
         } : {}),
       }
     }
-    if (message.role !== 'user' || message.images?.length) return nextMessage
-    const imageMessages = imageMessagesByText.get(message.text) ?? []
-    let imageOffset = imageOffsets.get(message.text) ?? 0
-    while (imageOffset < imageMessages.length && usedImageIds.has(imageMessages[imageOffset].id)) imageOffset += 1
-    const previousImageMessage = imageMessages[imageOffset]
-    if (!previousImageMessage) return nextMessage
-    imageOffsets.set(message.text, imageOffset + 1)
-    usedImageIds.add(previousImageMessage.id)
-    return { ...nextMessage, images: previousImageMessage.images }
+    return nextMessage
   })
 }
 
@@ -3925,6 +3909,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const applyRemoteUserItem = (item: Record<string, unknown> | undefined, turnId: string | null) => {
       if (!activeThreadId.current) return
       const itemId = typeof item?.id === 'string' ? item.id : undefined
+      const requestId = typeof item?.requestId === 'string' && /^queued-[A-Za-z0-9._:-]{1,121}$/.test(item.requestId)
+        ? item.requestId
+        : itemId && /^user-queued-[A-Za-z0-9._:-]{1,121}$/.test(itemId) ? itemId.slice(5) : undefined
       const pendingLocalDelivery = [...pendingTurnDeliveries.current.values()]
         .some((delivery) => delivery.threadId === activeThreadId.current)
       const remoteUserMessage = userMessageFromEventItem(item, turnId)
@@ -3933,14 +3920,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         message.id === itemId || message.sourceItemId === itemId,
       ) : false
       if (remoteUserMessage && !alreadyVisible) {
-        if (startsNewAssistantStreamSegment(knownMessages, remoteUserMessage)) {
+        if (startsNewAssistantStreamSegment(knownMessages, remoteUserMessage, requestId)) {
           historyRevision.current += 1
           finalizeVisibleStreamingTurn(turnId)
         }
-        const observed = insertRemoteUserMessage([...observedUserItems.current.values()], remoteUserMessage)
+        const observed = insertRemoteUserMessage([...observedUserItems.current.values()], remoteUserMessage, requestId)
         observedUserItems.current = new Map(observed.slice(-256).map((message) => [message.id, message]))
         setMessages((current) => {
-          const next = insertRemoteUserMessage(current, remoteUserMessage)
+          const next = insertRemoteUserMessage(current, remoteUserMessage, requestId)
           return sameMessages(current, next) ? current : next
         })
       }

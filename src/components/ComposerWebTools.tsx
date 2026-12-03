@@ -93,9 +93,8 @@ export function ComposerWebTools({
     capabilities: capabilities.value,
     capabilitiesError: capabilities.error,
   })
-  // DeepSeek uses its native web tools; shared controls stay scoped to
-  // the other supported engines when a composer switches conversations.
-  const unavailableContext = engine === 'codex' || engine === 'deepseek-harness'
+  // Native-tool composers do not expose the extra shared-tool controls.
+  const unavailableContext = engine === 'codex' || engine === 'deepseek-harness' || engine === 'claude-code'
   const displayedPolicy = unavailableContext ? WEB_TOOLS_DEFAULT : policy
   const searchReady = Boolean(gate.searchEnabled && settings.value && !settings.error && settings.value.provider !== 'none')
   useLayoutEffect(() => {

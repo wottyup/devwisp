@@ -4,6 +4,21 @@
 
 <p align="center"><img src="public/devwisp-robot.svg" alt="DevWisp 机器人标志" width="96"></p>
 
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/package-json/v/wottyup/devwisp?label=web%20version&amp;style=flat-square" alt="网页版本"></a>
+  <a href="https://github.com/wottyup/devwisp/stargazers"><img src="https://img.shields.io/github/stars/wottyup/devwisp?style=flat-square" alt="GitHub 收藏数"></a>
+  <a href="https://github.com/wottyup/devwisp/forks"><img src="https://img.shields.io/github/forks/wottyup/devwisp?style=flat-square" alt="GitHub 派生数"></a>
+  <a href="https://github.com/wottyup/devwisp/issues"><img src="https://img.shields.io/github/issues/wottyup/devwisp?style=flat-square" alt="待处理的问题"></a>
+  <a href="https://github.com/wottyup/devwisp/commits/main"><img src="https://img.shields.io/github/last-commit/wottyup/devwisp?style=flat-square" alt="最近提交"></a>
+</p>
+<p align="center">
+  <a href="android/app/build.gradle"><img src="https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3DDC84?logo=android&amp;logoColor=white&amp;style=flat-square" alt="Android 8.0 及以上版本"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/React-19-149ECA?logo=react&amp;logoColor=white&amp;style=flat-square" alt="React 19"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Vite-7-646CFF?logo=vite&amp;logoColor=white&amp;style=flat-square" alt="Vite 7"></a>
+  <a href="server/requirements.txt"><img src="https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&amp;logoColor=white&amp;style=flat-square" alt="FastAPI Python 后端"></a>
+  <a href="android/build.gradle"><img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&amp;logoColor=white&amp;style=flat-square" alt="Kotlin 2.0.21"></a>
+</p>
+
 DevWisp 是一个聚合 Codex、Claude Code、DeepSeek Harness、Antigravity 等 AI 编程工具的远程开发工作台。配合自行配置的内网穿透或组网服务，你可以通过浏览器或 [Android 原生应用](android/README.md)从外网连接家中或办公室的开发电脑，管理和恢复编程会话，使用电脑上已接入的开发工具。项目、开发环境和任务执行仍保留在开发电脑上。
 
 使用支持的引擎时，可以授权 AI 接管内置终端，协助执行命令、排查故障和处理远程服务器任务。SSH 连接由本机管理，无需在对话中提供登录密码。跨模式的多会话、多窗口可以并行使用，将代码开发、文件操作和服务器运维集中在一个专注的工作台中。
@@ -14,6 +29,7 @@ DevWisp 是一个聚合 Codex、Claude Code、DeepSeek Harness、Antigravity 等
 
 - 新建和恢复对话、查看回复与工具活动，并同时使用多个聊天窗口。
 - 选择可用的模型、思考等级和权限，处理受支持的审批与提问；具体能力和附件支持因引擎及模型而异。
+- 在网页对话中实时预览中文输入的英文译文，并阅读 AI 回复的中文译文。
 - 浏览工作区文件，预览和编辑工作区内支持的文件，也可只读预览工作区外支持的文件；在对话中使用终端并查看文件更改。
 - 排队或定时发送消息，管理项目地址，查看引擎返回的 Token 用量。
 
@@ -50,6 +66,12 @@ Antigravity 指南介绍官方 Linux CLI、登录、额度和预览版限制；�
 | Antigravity | 图片支持根据 CLI 报告的能力检查，原文件为会话暂存；能否读取取决于 CLI 和模型。 |
 
 临时附件路径不是原始文件所在目录，也不作为输出目录。引擎读取原文件可能需要相应工具和权限。
+
+### 对话翻译
+
+在网页的**设置 → 聊天翻译**中配置翻译服务并启用功能。输入中文时可预览英文，发送给 AI 的是英文；输入英文则原样发送。开启**聊天消息优先显示译文**后，可阅读 AI 回复的中文译文，也可以查看英文原文和复制译文。
+
+支持 Google Cloud Translation、Microsoft Translator、DeepL、Codex、Claude Code 和兼容 API 等翻译方式，可保存多份配置。输入预览可能延迟或复用已有结果；回复内容生成后显示译文，速度取决于所选服务。
 
 ### 文件、终端和远程连接
 
@@ -120,6 +142,8 @@ pnpm --filter devwisp start
 ## 外网访问与远程开发
 
 需要在局域网外工作时，自行配置内网穿透或组网服务，连接开发电脑的 DevWisp 前端 `26546` 端口。在远端浏览器或 Android 应用中打开该服务提供的访问地址，使用电脑端显示的配对码配对。代理需要同时转发 HTTP 请求和 WebSocket 连接。穿透和网络配置由所选服务提供，DevWisp 本身不内置这些服务。
+
+组网工具可参考 [Kotier](https://github.com/wottyup/kotier)，它提供基于 EasyTier 的 Android 和 Windows 客户端。访问设备与开发电脑接入同一虚拟网络后，可在浏览器打开 `http://<开发电脑虚拟IP>:26546`，或在 Android 应用中填写该地址，再用 DevWisp 配对码授权。安装与组网步骤见 Kotier 仓库说明。
 
 对可从外网访问的地址，请使用 HTTPS 和网络服务提供的访问控制。如果代理保留自定义域名作为 HTTP `Host`，Vite 提示 `Blocked request` 时，可在启动 DevWisp 时通过 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` 允许该确切域名（只填主机名，不含协议或端口）。如果代理已将 `Host` 改写为允许的本地地址，则无需设置；不要放开任意域名。
 

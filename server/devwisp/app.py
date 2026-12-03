@@ -30,11 +30,12 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator, model_validator
 from watchfiles import awatch
 
 from .browser_history_sync import BrowserHistorySync
+from .history_download import HistoryDownloads
 from .browser_payload import browser_event, browser_thread, browser_thread_summary
 from .thread_activity import thread_activity
 from .deepseek_harness import DeepSeekHarnessServer, HarnessWebToolsUnsupported, is_deepseek_thread_id
@@ -2170,6 +2171,7 @@ def create_app(
     app.state.web_tools_broker = web_tools_broker
     install_web_tools(app, app.state.web_tools_settings, app.state.web_tools)
     browser_history_sync = BrowserHistorySync()
+    history_downloads = HistoryDownloads()
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(
         CORSMiddleware,
@@ -2944,6 +2946,36 @@ def create_app(
             return enrich_thread_images(response, image_directory) if include_images else response
         except CodexRuntimeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+    @app.get("/api/v1/codex/threads/{thread_id}/history-download")
+    async def download_thread_history(
+        thread_id: str,
+        since: str | None = None,
+        download_id: str | None = None,
+        offset: int = 0,
+    ) -> Response:
+        headers = {"Cache-Control": "private, no-store"}
+        if download_id is None:
+            # Reuse the authenticated browser projection, including images and
+            # incremental revisions; never expose raw native engine records.
+            payload = await read_thread(thread_id, since=since)
+            try:
+                manifest = await history_downloads.create(thread_id, payload)
+            except ValueError as error:
+                raise HTTPException(status_code=413, detail=str(error)) from error
+            return JSONResponse(manifest, headers=headers)
+        try:
+            body, total = history_downloads.chunk(thread_id, download_id, offset)
+        except KeyError as error:
+            raise HTTPException(status_code=410, detail="对话历史下载已过期，请重新读取。") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        # These bytes are one part of a gzip file, not a complete HTTP gzip
+        # representation. Prevent middleware/browser decompression per chunk.
+        return Response(body, status_code=206, media_type="application/octet-stream", headers={
+            **headers, "Content-Encoding": "identity",
+            "Content-Range": f"bytes {offset}-{offset + len(body) - 1}/{total}",
+        })
 
     @app.delete("/api/v1/codex/threads/{thread_id}")
     async def delete_thread(thread_id: str) -> dict[str, Any]:

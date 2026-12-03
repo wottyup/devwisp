@@ -642,7 +642,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                                 (json.dumps(messages, ensure_ascii=False), ' '.join(display.split())[:400], created, thread_id))
                         await self.emit({'type': 'notification', 'method': 'item/started', 'params': {
                             'threadId': thread_id, 'turnId': turn_input.turn_id, 'item': {'id': user_id, 'type': 'userMessage',
-                            'status': 'completed', 'createdAt': created, 'content': [{'type': 'text', 'text': display}]}}})
+                            'status': 'completed', 'createdAt': created, **({'requestId': request_id} if request_id else {}),
+                            'content': [{'type': 'text', 'text': display}]}}})
                         return turn_input.turn_id
             admission = asyncio.create_task(admit())
             try:

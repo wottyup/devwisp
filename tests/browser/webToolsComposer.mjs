@@ -18,7 +18,7 @@ let capsFail = false
 let provider = 'none'
 const defaultCaps = {
   engines: { codex: { search: false, fetch: false }, 'claude-code': { search: true, fetch: true },
-    'deepseek-harness': { search: true, fetch: true }, antigravity: { search: false, fetch: false } },
+    'deepseek-harness': { search: true, fetch: true }, antigravity: { search: true, fetch: true } },
   group: { search: false, fetch: false },
 }
 
@@ -76,7 +76,7 @@ try {
   await switchBtns(page).first().waitFor({ state: 'attached' })
   await page.waitForTimeout(300)
 
-  // Default all-off, claude supported. Search unconfigured hint is visible.
+  // Default all-off, Antigravity supported. Search unconfigured hint is visible.
   assert.equal(await searchSwitch(page).getAttribute('aria-checked'), 'false')
   assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'false')
   assert.equal(await searchSwitch(page).isEnabled(), true)
@@ -118,30 +118,32 @@ try {
   sent = await page.evaluate(() => window.qaSentInputs())
   assert.equal('webTools' in sent.at(-1), false)
   assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: false, fetch: true })
-  await page.evaluate(() => window.qaSetEngine('claude-code'))
+  await page.evaluate(() => window.qaSetEngine('antigravity'))
   await fetchSwitch(page).waitFor()
   assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'true')
   assert.equal(await fetchSwitch(page).isEnabled(), true)
 
-  // DeepSeek uses native tools: hidden shared preferences cannot affect a new message.
+  // Native-tool composers hide shared controls and ignore legacy selections.
   await searchSwitch(page).click()
   assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: true, fetch: true })
-  await page.evaluate(() => window.qaSetEngine('deepseek-harness'))
-  for (const width of [1280, 390]) {
-    await page.setViewportSize({ width, height: 900 })
-    for (const preset of ['standard', 'minimal', 'cordis', 'ptc', 'legacy']) {
-      await page.evaluate(preset => window.qaSetPreset(preset), preset)
-      await page.locator('.composer-web-tools').waitFor({ state: 'detached' })
-      const count = (await page.evaluate(() => window.qaSentInputs())).length
-      await sendMessage(page, `Native tools ${width} ${preset}`)
-      sent = await page.evaluate(() => window.qaSentInputs())
-      assert.equal(sent.length, count + 1)
-      assert.deepEqual(sent.at(-1).webTools, { search: false, fetch: false })
-      assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: true, fetch: true })
+  for (const engine of ['claude-code', 'deepseek-harness']) {
+    await page.evaluate(engine => window.qaSetEngine(engine), engine)
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const preset of (engine === 'claude-code' ? ['standard'] : ['standard', 'minimal', 'cordis', 'ptc', 'legacy'])) {
+        await page.evaluate(preset => window.qaSetPreset(preset), preset)
+        await page.locator('.composer-web-tools').waitFor({ state: 'detached' })
+        const count = (await page.evaluate(() => window.qaSentInputs())).length
+        await sendMessage(page, `Native tools ${engine} ${width} ${preset}`)
+        sent = await page.evaluate(() => window.qaSentInputs())
+        assert.equal(sent.length, count + 1)
+        assert.deepEqual(sent.at(-1).webTools, { search: false, fetch: false })
+        assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: true, fetch: true })
+      }
     }
   }
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.evaluate(() => window.qaSetEngine('claude-code'))
+  await page.evaluate(() => window.qaSetEngine('antigravity'))
   await searchSwitch(page).waitFor()
   assert.equal(await searchSwitch(page).getAttribute('aria-checked'), 'true')
   assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'true')

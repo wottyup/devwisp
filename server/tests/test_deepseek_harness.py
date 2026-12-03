@@ -32,6 +32,19 @@ class _HarnessFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class DeepSeekHarnessTests(_HarnessFixture):
+    async def test_started_user_item_carries_request_identity_before_delivery(self):
+        thread = await self.server.create_thread()
+        with patch.object(self.server, 'status', return_value={'available': True, 'error': None}), \
+             patch.object(self.server, '_run_turn', new_callable=AsyncMock):
+            turn = await self.server.start_turn(thread['id'], 'Look at this image', request_id='queued-test-123')
+            events = [event for event in self.events if event.get('method') == 'item/started']
+            item = events[-1]['params']['item']
+            self.assertEqual(item['requestId'], 'queued-test-123')
+            self.assertEqual(item['id'], f'user-{turn}')
+            self.assertNotEqual(item['id'], 'user-queued-test-123')
+            self.assertEqual(item['content'], [{'type': 'text', 'text': 'Look at this image'}])
+            self.assertFalse(any(event.get('type') == 'turn.delivery' for event in self.events))
+
     async def test_question_answer_is_durable_before_ack_and_emitted_before_resume(self):
         thread = await self.server.create_thread()
         questions = [
@@ -651,6 +664,10 @@ class RealHarnessTests(_RealHarnessFixture):
         upload = self.root / 'follow-upload'; upload.mkdir()
         for key in ['follow-one', 'follow-two', 'follow-one']:
             self.assertEqual(await asyncio.wait_for(self.server.steer_turn(thread['id'], key, request_id=key, temporary_directory=upload), 5), turn)
+        follow_events = [event['params']['item'] for event in self.events
+                         if event.get('method') == 'item/started'
+                         and event.get('params', {}).get('item', {}).get('id') in {'user-follow-one', 'user-follow-two'}]
+        self.assertEqual([item['requestId'] for item in follow_events], ['follow-one', 'follow-two'])
         self.http.hold_first.set()
         await asyncio.wait_for(asyncio.gather(*tuple(self.server._tasks.values())), 35)
         history = await self.server.read_thread(thread['id'])

@@ -11,7 +11,7 @@ setUiLanguage('zh-CN'); window.setLanguage = setUiLanguage
 document.documentElement.style.setProperty('--app-viewport-height', '100dvh')
 const noop = () => {}, height = createComposerHeightStore()
 function App() {
-  const [engine, setEngine] = useState('claude-code')
+  const [engine, setEngine] = useState('antigravity')
   const [preset, setPreset] = useState('standard')
   const [webTools, setWebTools] = useState({ search: false, fetch: false })
   window.qaSetEngine = setEngine

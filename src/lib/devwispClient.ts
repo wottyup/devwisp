@@ -7,6 +7,7 @@ import { deleteThreadTransportCache, readThreadTransportCache, writeThreadTransp
 import { eventTimestamp } from './turnTiming'
 import { parseStructuredAssistantQuestions, type MessageChoiceGroup } from './messageChoices'
 import { readWorkspaceOperation, type WorkspaceOperationProgress } from './workspaceOperationStream'
+import { readHistoryDownload } from './historyDownload'
 
 export interface CodexThread {
   continuationTurnId?: string | null
@@ -945,6 +946,7 @@ const threadLists = new Map<string, { threads: CodexThread[]; fetchedAt: number 
 export const threadListRefreshIntervalMs = 15_000
 const threadReadRequests = new Map<string, Promise<CodexThreadDetails>>()
 const syncControllers = new Map<string, AbortController>()
+const chunkedHistoryReads = new Set<string>()
 
 function syncSignal(token: string) {
   let controller = syncControllers.get(token)
@@ -1018,16 +1020,57 @@ function mergeThreadSync(response: ThreadSyncResponse, cached?: ThreadTransportS
   }
 }
 
+async function readThreadResponse(token: string, threadId: string, key: string, signal: AbortSignal, since?: string) {
+  const path = `/api/v1/codex/threads/${encodeURIComponent(threadId)}`
+  const query = since ? `?since=${encodeURIComponent(since)}` : ''
+  const options = { timeoutMs: 120_000 }
+  const preferred = chunkedHistoryReads.has(key)
+  if (!preferred) {
+    try {
+      return await request<ThreadSyncResponse>(token, path + query, { signal }, { ...options, networkRetries: 0 })
+    } catch (reason) {
+      if (signal.aborted || !isAmbiguousNetworkFailure(reason)) throw reason
+    }
+  }
+  for (let generation = 0; ; generation++) {
+    try {
+      const response = await readHistoryDownload<ThreadSyncResponse>(threadId,
+        () => request(token, `${path}/history-download${query}`, { signal }, options),
+        (downloadId, offset, size, total) => request(token,
+          `${path}/history-download?download_id=${downloadId}&offset=${offset}`, { signal }, {
+            timeoutMs: 30_000,
+            readResponse: async (part) => {
+              const data = new Uint8Array(await part.arrayBuffer())
+              if (data.byteLength !== size || part.headers.get('Content-Range') !== `bytes ${offset}-${offset + size - 1}/${total}`) {
+                throw new TypeError('对话历史片段传输不完整。')
+              }
+              return data
+            },
+          }), signal)
+      chunkedHistoryReads.add(key)
+      if (chunkedHistoryReads.size > 32) chunkedHistoryReads.delete(chunkedHistoryReads.values().next().value!)
+      return response
+    } catch (reason) {
+      if (signal.aborted) throw reason
+      if (reason instanceof RemoteApiError && reason.status === 410 && generation === 0) continue
+      if (reason instanceof RemoteApiError && reason.status === 404) {
+        chunkedHistoryReads.delete(key)
+        // Older servers retain the existing bounded full-response retry path.
+        return request<ThreadSyncResponse>(token, path + query, { signal }, { ...options, networkRetries: preferred ? 3 : 2 })
+      }
+      throw reason
+    }
+  }
+}
+
 async function readThreadWithChanges(token: string, threadId: string, key: string) {
   const signal = syncSignal(token)
   const cached = await readThreadTransportCache(key, threadId)
-  const path = `/api/v1/codex/threads/${encodeURIComponent(threadId)}`
-  const options = { timeoutMs: 120_000 }
-  let response = await request<ThreadSyncResponse>(token, `${path}${cached ? `?since=${encodeURIComponent(cached.revision)}` : ''}`, { signal }, options)
+  let response = await readThreadResponse(token, threadId, key, signal, cached?.revision)
   let thread = mergeThreadSync(response, cached)
   if (!thread) {
     await deleteThreadTransportCache(key, threadId)
-    response = await request<ThreadSyncResponse>(token, path, { signal }, options)
+    response = await readThreadResponse(token, threadId, key, signal)
     thread = mergeThreadSync(response)
     if (!thread) throw new Error('聊天增量同步的历史版本不完整，请刷新聊天后重试。')
   }

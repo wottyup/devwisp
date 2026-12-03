@@ -8,6 +8,7 @@ can appear under several aliases in a single native history item.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .web_activity import web_activity
@@ -117,6 +118,9 @@ def browser_item(item: dict[str, Any]) -> dict[str, Any]:
     item_type = str(item.get("type", "")).replace("_", "").replace("-", "").lower()
     if item_type == "usermessage":
         result.update(_pick(item, ("content", "text")))
+        request_id = item.get("requestId")
+        if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", request_id):
+            result["requestId"] = request_id
         if isinstance(result.get("content"), list):
             # Image enrichment writes name/data onto each content part. Keep
             # native history objects untouched so the next fingerprint remains
