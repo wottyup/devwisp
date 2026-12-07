@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from './common/Icons'
 import { groupFileChanges } from '../lib/fileChangeGroups'
 import type { FileChangeSummary } from './ChatStatusBar'
 import { WorkspaceFileTypeIcon } from './WorkspaceFileTypeIcon'
@@ -13,7 +13,7 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
       const slash = path.lastIndexOf('/')
       const name = path.slice(slash + 1)
       return <li key={file.path}>
-        <button className="composer-file-change-summary__file" type="button" title={file.path}
+        <button className="composer-file-change-summary__file" type="button" data-tooltip={file.path}
           aria-label={uiFormat('预览文件 {0}', file.path)} disabled={!onOpenFile} onClick={() => onOpenFile?.(file)}>
           <WorkspaceFileTypeIcon path={file.path} size={16} />
           <span className="composer-file-change-summary__file-name">{name}</span>

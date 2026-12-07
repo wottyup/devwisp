@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react'
+import { Check } from './common/Icons'
 import type { ReactNode } from 'react'
 
 export interface QuestionOption { value: string; label: string; description?: string }

@@ -1,4 +1,4 @@
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle } from './common/Icons'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { devwispClient, type CodexImageAttachment } from '../lib/devwispClient'

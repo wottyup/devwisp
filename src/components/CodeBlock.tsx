@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from './common/Icons'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { ui, useUiLanguage } from '../lib/uiLanguage'

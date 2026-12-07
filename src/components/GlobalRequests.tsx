@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CodexThread } from '../lib/devwispClient'
 import type { DevWispController } from '../hooks/useDevWisp'
@@ -8,6 +8,10 @@ import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
 import { ServerRequestCard } from './ServerRequestCard'
 import { ClaudePermissionCard } from './ClaudePermissionCard'
 import { HarnessQuestionCard } from './HarnessQuestionCard'
+import { RequestAttempt, type RequestPhase } from '../features/orchestration/requestAttempt'
+import { engineNames } from '../features/orchestration/engineCapabilities'
+import { requestText } from '../features/orchestration/requestCopy'
+import '../features/orchestration/requests.css'
 import './globalRequests.css'
 
 type Requests = Pick<DevWispController, 'approvals' | 'claudePermissions' | 'deepseekQuestions' | 'respondToApproval' | 'respondToClaudePermission' | 'respondToDeepseekQuestion' | 'connection' | 'error' | 'automaticApprovalPending' | 'automaticApprovalFailures'>
@@ -17,51 +21,92 @@ type Entry = { key: string; source: RequestSource; automaticFailed?: boolean } &
   | { kind: 'question'; request: Requests['deepseekQuestions'][number] }
 )
 
-function RequestEntry({ token, entry, remote, onOpenThread, inline = false }: { token: string; entry: Entry; remote: Requests; onOpenThread: (thread: CodexThread) => void; inline?: boolean }) {
-  const [busy, setBusy] = useState(false)
+function RequestEntry({ token, entry, remote, onOpenThread, inline = false, hidden = false, onPhase }: { token: string; entry: Entry; remote: Requests; onOpenThread: (thread: CodexThread) => void; inline?: boolean; hidden?: boolean; onPhase?: (key: string, phase: RequestPhase) => void }) {
+  useUiLanguage()
+  const [attempt] = useState(() => new RequestAttempt())
+  const [phase, setPhase] = useState<RequestPhase>('pending')
+  const [observedAt] = useState(() => new Date())
   const [error, setError] = useState('')
-  const inFlight = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const previousError = useRef(remote.error)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  useEffect(() => {
-    if (inFlight.current && remote.error && remote.error !== previousError.current) {
-      inFlight.current = false; setBusy(false); setError(remote.error); clearTimeout(timer.current)
-    }
-    previousError.current = remote.error
-  }, [remote.error])
+  const live = useRef(remote)
+  live.current = remote
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; clearTimeout(timer.current) } }, [])
+  useEffect(() => { onPhase?.(entry.key, phase) }, [entry.key, phase, onPhase])
+  const busy = phase === 'submitting' || phase === 'unknown'
+  const isLive = () => entry.kind === 'codex'
+    ? live.current.approvals.some((request) => request.requestId === entry.request.requestId)
+    : entry.kind === 'permission'
+      ? live.current.claudePermissions.some((request) => request.threadId === entry.request.threadId && request.permissionId === entry.request.permissionId)
+      : live.current.deepseekQuestions.some((request) => request.threadId === entry.request.threadId && request.questionId === entry.request.questionId)
+  const begin = () => {
+    if (!isLive()) { setError(requestText('stale')); return null }
+    const id = attempt.begin()
+    if (id !== null) { setPhase(attempt.phase); setError('') }
+    return id
+  }
+  const uncertain = (id: number) => {
+    if (mounted.current && attempt.uncertain(id)) setPhase(attempt.phase)
+  }
+  const waitForResolution = (id: number) => {
+    if (!mounted.current) return
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => uncertain(id), 8000)
+  }
 
   const codexRespond = (response: Parameters<Requests['respondToApproval']>[0], remember?: 'tool' | 'server' | 'type') => {
-    if (entry.kind !== 'codex' || inFlight.current) return false
-    setError('')
-    const sent = remote.respondToApproval(response, remember, entry.request.requestId)
-    if (!sent) { setError(ui('审批没有送达，请重试。')); return false }
-    inFlight.current = true; setBusy(true)
-    // Resolution removes this exact card. A missing acknowledgement keeps the
-    // original request and answer fields available for an explicit retry.
-    timer.current = setTimeout(() => {
-      inFlight.current = false; setBusy(false); setError(ui('尚未确认处理结果，请检查连接后重试。'))
-    }, 8000)
+    if (entry.kind !== 'codex') return false
+    const id = begin()
+    if (id === null) return false
+    const sent = live.current.respondToApproval(response, remember, entry.request.requestId)
+    if (!sent) { attempt.fail(id); setPhase(attempt.phase); setError(requestText('failedSend')); return false }
+    // Only the authoritative controller removes a resolved request.
+    waitForResolution(id)
     return true
   }
   const permissionRespond = async (allow: boolean, rememberType = false) => {
-    if (entry.kind !== 'permission' || inFlight.current) return false
-    inFlight.current = true; setBusy(true); setError('')
+    if (entry.kind !== 'permission') return false
+    const id = begin()
+    if (id === null) return false
     try {
-      const sent = await remote.respondToClaudePermission(allow, entry.request.permissionId, rememberType)
-      if (!sent) setError(ui('审批没有送达，请重试。'))
+      const sent = await live.current.respondToClaudePermission(allow, entry.request.permissionId, rememberType)
+      if (sent) waitForResolution(id)
+      else uncertain(id)
       return sent
-    } finally { inFlight.current = false; setBusy(false) }
+    } catch { uncertain(id); return false }
   }
-  return <section className="global-request" data-request-key={entry.key} aria-label={uiFormat('{0} 的待处理请求', entry.source.name || ui('来源未标明'))}>
+  const questionRespond: Requests['respondToDeepseekQuestion'] = async (questionId, response) => {
+    if (entry.kind !== 'question' || questionId !== entry.request.questionId) return false
+    const id = begin()
+    if (id === null) return false
+    try {
+      const sent = await live.current.respondToDeepseekQuestion(questionId, response)
+      if (sent) waitForResolution(id)
+      else if (mounted.current && attempt.fail(id)) { setPhase(attempt.phase); setError(requestText('stale')) }
+      return sent
+    } catch (reason) {
+      uncertain(id)
+      throw reason
+    }
+  }
+  return <section className={'global-request' + (hidden ? ' s2-request-hidden' : '')} data-request-key={entry.key} data-phase={phase} aria-label={uiFormat('{0} 的待处理请求', entry.source.name || ui('来源未标明'))}>
     {!inline && <button className="global-request__source" type="button" disabled={!entry.source.thread} onClick={() => { if (entry.source.thread) onOpenThread(entry.source.thread) }}
-      title={ui('打开来源聊天')}>{entry.source.thread ? `${ui('单聊')} · ${entry.source.name}` : ui('来源未标明')}</button>}
+      data-tooltip={ui('打开来源聊天')}>{entry.source.thread ? `${ui('单聊')} · ${entry.source.name}` : ui('来源未标明')}</button>}
+    <div className="s2-request-meta">
+      <strong>{requestText(phase)}</strong>
+      {entry.source.thread?.engine ? <span>{engineNames[entry.source.thread.engine]}</span> : null}
+      {entry.source.thread?.cwd ? <span className="s2-request-meta__project">{requestText('project')} · {entry.source.thread.cwd}</span> : null}
+      <time dateTime={observedAt.toISOString()}>{requestText('observed')} · {observedAt.toLocaleTimeString()}</time>
+    </div>
     <fieldset className="global-request__fields" disabled={busy || entry.kind === 'codex' && remote.connection !== 'connected'}>
       {entry.kind === 'codex' ? <ServerRequestCard token={token} request={entry.request} source={null} sourceIsCurrent={false} onOpenSource={() => {}} onRespond={codexRespond} />
         : entry.kind === 'permission' ? <ClaudePermissionCard request={entry.request} onRespond={permissionRespond} />
-          : <HarnessQuestionCard token={token} request={entry.request} onRespond={remote.respondToDeepseekQuestion} />}
+          : <HarnessQuestionCard token={token} request={entry.request} onRespond={questionRespond} />}
     </fieldset>
-    {busy ? <p role="status">{ui('正在提交…')}</p> : null}
+    {phase === 'submitting' ? <p role="status">{ui('正在提交…')}</p> : null}
+    {phase === 'unknown' ? <p className="s2-request-status" role="status">{requestText('uncertain')}
+      <button type="button" onClick={() => { if (isLive()) { attempt.retry(); setPhase(attempt.phase); setError('') } else setError(requestText('stale')) }}>{requestText('retry')}</button>
+    </p> : null}
     {entry.automaticFailed ? <p className="global-request__error" role="alert">{ui('自动批准未成功，请手动处理。')}</p> : null}
     {error ? <p className="global-request__error" role="alert">{error}</p> : null}
   </section>
@@ -90,6 +135,9 @@ export function GlobalRequests({ token, threads, visible, remote, onOpenThread, 
   const dialog = useRef<HTMLDialogElement>(null)
   const previousKeys = useRef(new Set<string>())
   const [minimized, setMinimized] = useState(false)
+  const [filter, setFilter] = useState<RequestPhase | 'all'>('all')
+  const [phases, setPhases] = useState<Record<string, RequestPhase>>({})
+  const updatePhase = useCallback((key: string, phase: RequestPhase) => setPhases((current) => current[key] === phase ? current : { ...current, [key]: phase }), [])
   const entries = useMemo(() => {
     const knownThreads = new Map(threads.map((thread) => [thread.id, thread]))
     const result: Entry[] = []
@@ -112,6 +160,11 @@ export function GlobalRequests({ token, threads, visible, remote, onOpenThread, 
   const isInlineQuestion = (entry: Entry) => entry.kind === 'question' && entry.request.threadId.startsWith('antigravity:')
   const modalEntries = entries.filter((entry) => !isInlineQuestion(entry))
   const inlineQuestions = entries.filter(isInlineQuestion)
+  useEffect(() => {
+    const keys = new Set(entries.map((entry) => entry.key))
+    setPhases((current) => Object.keys(current).some((key) => !keys.has(key))
+      ? Object.fromEntries(Object.entries(current).filter(([key]) => keys.has(key))) : current)
+  }, [entries])
   const questionHost = (entry: Entry) => {
     if (!visible || entry.kind !== 'question') return undefined
     return questionHosts?.get(`thread:${entry.request.threadId}`)
@@ -138,9 +191,13 @@ export function GlobalRequests({ token, threads, visible, remote, onOpenThread, 
       onCancel={(event) => { event.preventDefault(); setMinimized(true) }}>
     <div className="global-requests__heading"><h2>{uiFormat('待处理请求（{0}）', modalEntries.length)}</h2>
       <button type="button" onClick={() => setMinimized(true)}>{ui('稍后处理')}</button></div>
+    <label className="s2-request-filter">{requestText('filter')}<select value={filter} onChange={(event) => setFilter(event.target.value as RequestPhase | 'all')}>
+      {(['all', 'pending', 'submitting', 'unknown', 'failed'] as const).map((value) => <option key={value} value={value}>{requestText(value)}</option>)}
+    </select></label>
     <div className="global-requests__content">
       {remote.error ? <p className="global-request__error" role="alert">{remote.error}</p> : null}
-      {modalEntries.map((entry) => <RequestEntry key={entry.key} token={token} entry={entry} remote={remote} onOpenThread={(thread) => { setMinimized(true); onOpenThread(thread) }} />)}
+      {modalEntries.length > 0 && filter !== 'all' && !modalEntries.some((entry) => (phases[entry.key] ?? 'pending') === filter) ? <p role="status">{requestText('empty')}</p> : null}
+      {modalEntries.map((entry) => <RequestEntry key={entry.key} token={token} entry={entry} remote={remote} hidden={filter !== 'all' && (phases[entry.key] ?? 'pending') !== filter} onPhase={updatePhase} onOpenThread={(thread) => { setMinimized(true); onOpenThread(thread) }} />)}
     </div>
     </dialog>
     {triggerButton ? (triggerHost ? createPortal(triggerButton, triggerHost) : triggerButton) : null}

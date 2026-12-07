@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, Check, ChevronDown, Eye, FileText, LoaderCircle, MessagesSquare, Square } from 'lucide-react'
+import { AlertTriangle, BookOpen, Check, ChevronDown, Eye, FileText, LoaderCircle, MessagesSquare, Square } from './common/Icons'
 import { memo, useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import type { CodexActivity, CodexFileChange, CodexOperation } from '../hooks/useDevWisp'
@@ -180,11 +180,11 @@ export const ChatFileChangeCard = memo(function ChatFileChangeCard({
         {visibleFiles.map((item) => (
           <div className="file-change-card__file" key={JSON.stringify([item.cwd, item.path])}>
             <div className="file-change-card__file-row">
-              {readOnly ? <span className="file-change-card__path-readonly" title={item.path}>{item.path}</span> : <><button className="file-change-card__path-mobile" type="button" onClick={() => onOpenFile(item.path, item.diff, item.cwd)} title={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button>
-              <button className="file-change-card__path-desktop" type="button" onClick={() => onOpenFile(item.path, item.diff, item.cwd)} title={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button></>}
+              {readOnly ? <span className="file-change-card__path-readonly" data-tooltip={item.path}>{item.path}</span> : <><button className="file-change-card__path-mobile" type="button" onClick={() => onOpenFile(item.path, item.diff, item.cwd)} data-tooltip={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button>
+              <button className="file-change-card__path-desktop" type="button" onClick={() => onOpenFile(item.path, item.diff, item.cwd)} data-tooltip={uiFormat("预览 {0}", item.path)} aria-label={uiFormat("预览文件 {0}", item.path)}>{item.path}</button></>}
               {item.lineStatsKnown === false ? <small className="file-change-card__unknown">{ui('暂无行数')}</small>
                 : item.additions > 0 || item.deletions > 0 || item.lineStatsKnown === true ? <span className="file-change-card__file-stats" aria-label={uiFormat('新增 {0} 行 · 删除 {1} 行', item.additions, item.deletions)}><i>+{item.additions}</i><em>-{item.deletions}</em></span> : null}
-              {!readOnly && onInsertPath ? <button className="file-change-card__insert" type="button" onClick={() => onInsertPath(item.path, item.cwd)} aria-label={uiFormat("插入 {0} 到对话", item.path)} title={ui("插入对话")}><MessagesSquare size={13} /><span>{ui("插入对话")}</span></button> : null}
+              {!readOnly && onInsertPath ? <button className="file-change-card__insert" type="button" onClick={() => onInsertPath(item.path, item.cwd)} aria-label={uiFormat("插入 {0} 到对话", item.path)} data-tooltip={ui("插入对话")}><MessagesSquare size={13} /><span>{ui("插入对话")}</span></button> : null}
             </div>
             {reviewing ? (
               item.diff
@@ -274,21 +274,21 @@ export const ChatOperationLog = memo(function ChatOperationLog({
             </span>
             <span className="operation-log__content">
               <strong>{ui(operation.label)}</strong>
-              {operation.detail ? <code title={operation.detail}>{operation.detail}</code> : null}
+              {operation.detail ? <code data-tooltip={operation.detail}>{operation.detail}</code> : null}
               {operation.terminalOutput ? <pre className="operation-log__terminal-output">{operation.terminalOutput}</pre> : null}
               {operation.imagePath ? (
                 <span className="operation-log__actions">
-                  <button type="button" onClick={() => onOpenImage?.(operation.imagePath!)} title={operation.imagePath}><Eye size={12} />{ui("打开图片")}</button>
+                  <button type="button" onClick={() => onOpenImage?.(operation.imagePath!)} data-tooltip={operation.imagePath}><Eye size={12} />{ui("打开图片")}</button>
                 </span>
               ) : null}
               {fileChange?.changes.map((change) => (
                 <span className="operation-log__actions" key={`${operation.id}:${change.path}`}>
-                  <button type="button" onClick={() => onOpenFile(change.path, change.diff)} title={change.path}><WorkspaceFileTypeIcon path={change.path} size={13} />{ui("查看更改 ·")} {change.path.split(/[\\/]/).at(-1) || change.path}</button>
+                  <button type="button" onClick={() => onOpenFile(change.path, change.diff)} data-tooltip={change.path}><WorkspaceFileTypeIcon path={change.path} size={13} />{ui("查看更改 ·")} {change.path.split(/[\\/]/).at(-1) || change.path}</button>
                 </span>
               ))}
               {additionalPaths.map((path) => (
                 <span className="operation-log__actions" key={`${operation.id}:path:${path}`}>
-                  <button type="button" onClick={() => onOpenFile(path)} title={path}><WorkspaceFileTypeIcon path={path} size={13} />{ui("打开文件 ·")} {path.split(/[\\/]/).at(-1) || path}</button>
+                  <button type="button" onClick={() => onOpenFile(path)} data-tooltip={path}><WorkspaceFileTypeIcon path={path} size={13} />{ui("打开文件 ·")} {path.split(/[\\/]/).at(-1) || path}</button>
                 </span>
               ))}
               {operation.steps?.length ? (
@@ -297,8 +297,8 @@ export const ChatOperationLog = memo(function ChatOperationLog({
                     <span className="operation-log__step" key={`${operation.id}-step-${index}`}>
                       <i aria-hidden="true">└</i>
                       {step.path
-                        ? <button className="operation-log__step-action" type="button" onClick={() => onOpenFile(step.path!)} title={step.path}><Eye size={11} />{ui(step.label)} · {step.detail ?? step.path}</button>
-                        : <><strong>{ui(step.label)}</strong>{step.detail ? <code title={step.detail}>{step.detail}</code> : null}</>}
+                        ? <button className="operation-log__step-action" type="button" onClick={() => onOpenFile(step.path!)} data-tooltip={step.path}><Eye size={11} />{ui(step.label)} · {step.detail ?? step.path}</button>
+                        : <><strong>{ui(step.label)}</strong>{step.detail ? <code data-tooltip={step.detail}>{step.detail}</code> : null}</>}
                     </span>
                   ))}
                 </span>
@@ -344,7 +344,7 @@ export const ChatActivityLine = memo(function ChatActivityLine({ className, oper
   return (
     <span className={`operation-activity ${className}`} aria-live="polite">
       {isReadingFile ? <BookOpen size={iconSize} /> : <LoaderCircle className="spin" size={iconSize} />}
-      <span className="operation-activity__text" title={text}>{text}</span>
+      <span className="operation-activity__text" data-tooltip={text}>{text}</span>
     </span>
   )
 })

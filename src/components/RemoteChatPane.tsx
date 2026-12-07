@@ -1,7 +1,7 @@
-import { AlertTriangle, ChevronDown, Folder, LoaderCircle, Menu, Plus, Terminal as TerminalIcon, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, FolderOpen, LoaderCircle, Menu, Plus, Terminal as TerminalIcon, X } from './common/Icons'
 import { Fragment, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { type CodexActivityTimelineEntry, type CodexFileChange } from '../hooks/useDevWisp'
-import { devwispClient, type CodexImageAttachment, type CodexMessage } from '../lib/devwispClient'
+import { devwispClient, type CodexDocumentAttachment, type CodexImageAttachment, type CodexMessage } from '../lib/devwispClient'
 import { assistantChoiceStartIndex } from '../lib/messageChoices'
 import { earlierTurnMessageWindow, recentTurnMessageWindow, visibleTurnMessageStart } from '../lib/messageWindow'
 import { forgetOpenTerminalThread, isOpenTerminalThread, rememberOpenTerminalThread } from '../lib/terminalScreenMemory'
@@ -10,13 +10,14 @@ import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { ActivityTimelineContent } from './ActivityTimelineContent'
 import { connectionLabel } from './chatConnection'
 import { ChatOverlayPanel } from './ChatOverlayPanel'
-import { emptyOperations, EngineBrandIcon, engineLabel, longPasteThreshold, modelIdOf, modelLabelOf, resendImageAttachments, scheduleReplyBreatheSync, syncReplyBreatheOnMount, TerminalDialog, titleOf, workspaceAbsolutePath, workspaceParentPath } from './chatShared'
+import { emptyOperations, engineLabel, longPasteThreshold, modelIdOf, modelLabelOf, resendImageAttachments, scheduleReplyBreatheSync, syncReplyBreatheOnMount, TerminalDialog, titleOf, workspaceAbsolutePath, workspaceParentPath } from './chatShared'
 import { type ChoiceReplyDelivery, type ComposerMenuOption, type RemoteChatPaneProps, type WorkspaceTerminalRequest } from './chatTypes'
 import { ChatActivityLine, ChatFileChangeCard, ChatOperationLog, ChatTurnElapsed } from './ChatStatusBar'
 import { HarnessBridge } from './HarnessBridge'
 import { InlineQuestionHost } from './InlineQuestionHost'
 import { MessageBubble } from './MessageBubble'
 import { TerminalRecoveryBoundary } from './TerminalRecoveryBoundary'
+import './RemoteChatPane.css'
 
 function WelcomeTypingTitle({ text }: { text: string }) {
   useUiLanguage()
@@ -100,6 +101,8 @@ const emptyActivityTimeline: CodexActivityTimelineEntry[] = []
 type TranslatedInput = { requestId: string; turnId: string; sentText: string; originalText: string }
 
 export const RemoteChatPane = memo(function RemoteChatPane({
+  annotationDraft,
+  planDraft,
   paneIndex,
   token,
   translation,
@@ -108,15 +111,12 @@ export const RemoteChatPane = memo(function RemoteChatPane({
   registerQuestionHost,
   active,
   showActiveFrame,
-  showPaneClose,
-  onActivate,
-  onClose,
-  onCreateThread,
-  claudeCodeAvailable,
-  claudeModelOptions,
-  onSwitchEngine,
-  onOpenSidebar,
+  workspacePanelToggle,
   onOpenWorkspace,
+  onActivate,
+  onCreateThread,
+  claudeModelOptions,
+  onOpenSidebar,
   onOpenWorkspaceFile,
   onOpenWorkspaceImage,
   directoryRequest,
@@ -192,7 +192,6 @@ export const RemoteChatPane = memo(function RemoteChatPane({
   const [terminalSessionId, setTerminalSessionId] = useState(0)
   const [terminalSessionIsolated, setTerminalSessionIsolated] = useState(false)
   const handledDirectoryRequestId = useRef(0)
-  const [engineSwitching, setEngineSwitching] = useState(false)
   const messageContainer = useRef<HTMLDivElement>(null)
   const messageContent = useRef<HTMLDivElement>(null)
   const scrollAnimationFrame = useRef<number | undefined>(undefined)
@@ -217,6 +216,10 @@ export const RemoteChatPane = memo(function RemoteChatPane({
     if (!active || !currentComposer) return false
     return currentComposer.appendReplyDraft(reply, images)
   }, [active, composerHandle])
+  const quoteMessage = useCallback((quote: CodexDocumentAttachment, images: CodexImageAttachment[]) => {
+    if (!active || !activeThreadId || choiceReplyTarget.current.activeThread?.id !== activeThreadId) return false
+    return composerHandle.current?.addDocumentAttachment(quote, true, images) ?? false
+  }, [active, activeThreadId, composerHandle])
   const sendChoiceReply = useCallback(async (reply: string, images: CodexImageAttachment[] = []): Promise<ChoiceReplyDelivery | false> => {
     const target = choiceReplyTarget.current
     if (!active || !target.activeThread) return false
@@ -326,6 +329,16 @@ export const RemoteChatPane = memo(function RemoteChatPane({
     }
   }, [composerHandle])
   const [messageWindow, setMessageWindow] = useState(() => recentTurnMessageWindow(activeThreadId ?? null, remote.messages))
+  const [searchReveal, setSearchReveal] = useState<{ threadId: string; messageId: string } | null>(null)
+  useEffect(() => {
+    const reveal = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId: string; messageId: string }>).detail
+      if (!detail?.threadId || !detail.messageId) return
+      setSearchReveal(detail)
+    }
+    window.addEventListener('devwisp:reveal-message', reveal)
+    return () => window.removeEventListener('devwisp:reveal-message', reveal)
+  }, [])
   const visibleStartIndex = visibleTurnMessageStart(messageWindow, activeThreadId ?? null, remote.messages)
   const visibleMessages = useMemo(() => remote.messages.slice(visibleStartIndex), [remote.messages, visibleStartIndex])
   const insertChangedFileIntoConversation = useCallback((path: string) => {
@@ -485,7 +498,7 @@ export const RemoteChatPane = memo(function RemoteChatPane({
     else if (movedUp && window.performance.now() <= upwardMessageScrollIntentUntil.current) followMessageStream.current = false
     const showScrollToBottom = !followMessageStream.current
     setShowScrollToBottom((current) => current === showScrollToBottom ? current : showScrollToBottom)
-    if (atBottom) {
+    if (atBottom && !remote.activeThread?.historyPartial) {
       setMessageWindow((current) => current.threadId === activeThreadId && !current.anchoredToLatest
         ? recentTurnMessageWindow(activeThreadId ?? null, remote.messages)
         : current)
@@ -561,6 +574,20 @@ export const RemoteChatPane = memo(function RemoteChatPane({
     scheduleMessageStreamScroll()
   }, [active, remote.activity, remote.isRunning, remote.loadingHistory, remote.messages, scheduleMessageStreamScroll, visibleStartIndex])
 
+  useLayoutEffect(() => {
+    if (!remote.activeThread?.historyPartial || !searchReveal || searchReveal.threadId !== activeThreadId || !remote.messages.some(message => message.id === searchReveal.messageId)) return
+    followMessageStream.current = false
+    forceMessageStreamBottomFor.current = null
+    forceMessageStreamBottomVersion.current += 1
+    if (forceMessageStreamBottomTimer.current !== undefined) clearTimeout(forceMessageStreamBottomTimer.current)
+    if (scrollAnimationFrame.current !== undefined) cancelAnimationFrame(scrollAnimationFrame.current)
+    setMessageWindow({ threadId: activeThreadId, start: 0, anchoredToLatest: false })
+    const frame = requestAnimationFrame(() => {
+      const hit = [...(messageContent.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])].find(node => node.dataset.messageId === searchReveal.messageId)
+      if (hit) { hit.scrollIntoView({ block: 'center' }); hit.tabIndex = -1; hit.focus({ preventScroll: true }); hit.classList.add('workbench-message-hit'); window.dispatchEvent(new CustomEvent('devwisp:message-revealed', { detail: searchReveal })) }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [searchReveal, activeThreadId, remote.messages, remote.loadingHistory, remote.activeThread?.historyPartial])
   useLayoutEffect(() => {
     const anchor = olderMessageScrollAnchor.current
     if (!anchor) return
@@ -650,28 +677,18 @@ export const RemoteChatPane = memo(function RemoteChatPane({
       <header className="remote-chat__header">
         <div className="remote-chat__title-wrap">
           <button className="icon-button menu-button" type="button" aria-label={ui("打开对话列表")} onClick={(event) => { event.stopPropagation(); onOpenSidebar() }}><Menu size={20} /></button>
-          <div className="remote-chat__title"><div className="remote-chat__title-line"><strong title={activeTitle}>{activeTitle}</strong></div><span title={remote.activeThread?.cwd || remote.runtime.workspace}>{remote.activeThread?.cwd || remote.runtime.workspace || ui('本机项目')}</span></div>
+          <div className="remote-chat__title"><div className="remote-chat__title-line"><strong data-tooltip={activeTitle}>{activeTitle}</strong></div><span data-tooltip={remote.activeThread?.cwd || remote.runtime.workspace}>{remote.activeThread?.cwd || remote.runtime.workspace || ui('本机项目')}</span></div>
         </div>
         <div className="remote-chat__controls">
-          <div className="chat-engine-switcher" role="group" aria-label={ui('聊天模式')}>
-            {(['codex', 'claude-code', 'deepseek-harness', 'antigravity'] as const).map((engine) => <button
-              key={engine} className="icon-button engine-switch-button" type="button"
-              aria-label={uiFormat('切换到 {0} 聊天', engineLabel(engine))}
-              title={uiFormat('切换到 {0} 聊天', engineLabel(engine))}
-              aria-pressed={remote.activeEngine === engine}
-              disabled={engineSwitching || engine === 'claude-code' && claudeCodeAvailable === false}
-              onClick={async (event) => {
-                event.stopPropagation()
-                if (remote.activeEngine === engine) return
-                setEngineSwitching(true)
-                try { await onSwitchEngine(engine) } finally { setEngineSwitching(false) }
-              }}><EngineBrandIcon engine={engine} /></button>)}
-          </div>
+          {workspacePanelToggle}
+          {!showActiveFrame && onOpenWorkspace ? <button className="icon-button mobile-workspace-button" type="button" aria-label={ui("打开文件树")} onClick={(event) => { event.stopPropagation(); onOpenWorkspace() }}><FolderOpen size={20} /></button> : null}
           <button
-            className={`icon-button terminal-open-button${terminalVisible ? ' terminal-open-button--active' : ''}`}
+            className="icon-button terminal-open-button"
             type="button"
             aria-label={terminalVisible ? ui('关闭本机终端') : ui('打开本机终端')}
-            title={terminalVisible ? ui('关闭本机终端') : ui('本机终端')}
+            aria-expanded={terminalVisible}
+            aria-haspopup="dialog"
+            data-tooltip={terminalVisible ? ui('关闭本机终端') : ui('本机终端')}
             onClick={(event) => {
               event.stopPropagation()
               if (terminalVisible) {
@@ -689,16 +706,12 @@ export const RemoteChatPane = memo(function RemoteChatPane({
                 setTerminalOpen(true)
               }
             }}
-          >
-            {terminalVisible ? <X size={16} /> : <TerminalIcon size={16} />}
-          </button>
-          <button className="icon-button mobile-workspace-button" type="button" aria-label={ui("打开文件树")} title={ui("打开文件树")} onClick={(event) => { event.stopPropagation(); onOpenWorkspace() }}><Folder size={17} /></button>
-          {showPaneClose ? <button className="icon-button pane-close-button" type="button" onClick={(event) => { event.stopPropagation(); onClose() }} aria-label={ui("关闭并发窗口")} title={ui("关闭并发窗口")}><X size={15} /></button> : null}
+          >{terminalVisible ? <X size={16} /> : <TerminalIcon size={16} />}</button>
         </div>
       </header>
 
       <section
-        className={`message-stream${showScrollToBottom ? '' : ' message-stream--following'}`}
+        className={`message-stream${showScrollToBottom ? '' : ' message-stream--following'}${remote.loadingHistory && remote.messages.length === 0 ? ' message-stream--loading' : ''}`}
         ref={messageContainer}
         tabIndex={0}
         onScroll={handleMessageScroll}
@@ -714,13 +727,14 @@ export const RemoteChatPane = memo(function RemoteChatPane({
       >
         <div className={`message-stream__content${remote.messages.length === 0 && !remote.loadingHistory ? ' message-stream__content--welcome' : ''}${remote.loadingHistory && remote.messages.length === 0 ? ' message-stream__content--loading' : ''}`} ref={messageContent}>
           {remote.handedOff ? <div className="handoff-notice" role="status"><strong>{ui("已交还给本机 Codex")}</strong><span>{ui("网页端已停止持有会话，也不会自动重新连接。请在本机 Codex 中继续；需要回到网页时再点“重新接管”。")}</span></div> : null}
-          {remote.activeEngine === 'deepseek-harness' && activeThreadId ? <HarnessBridge token={token} threadId={activeThreadId} running={remote.isRunning} onRefresh={remote.refreshActiveThread} /> : null}
+          {remote.activeEngine === 'deepseek-harness' && activeThreadId && !(remote.loadingHistory && remote.messages.length === 0) ? <HarnessBridge key={activeThreadId} token={token} threadId={activeThreadId} running={remote.isRunning} onRefresh={remote.refreshActiveThread} /> : null}
           {remote.messages.length === 0 && !remote.loadingHistory ? (
             <div className="welcome-state">
               <WelcomeTypingTitle text={uiFormat('与 {0} 完成一个伟大项目', activeEngineLabel)} />
             </div>
           ) : null}
-          {remote.loadingHistory && remote.messages.length === 0 ? <div className="loading-state"><LoaderCircle className="spin" size={18} />{ui("正在加载对话…")}</div> : null}
+          {remote.loadingHistory && remote.messages.length === 0 ? <div className="loading-state conversation-loading" role="status"><LoaderCircle size={48} aria-hidden="true" /><span>{ui("正在加载对话…")}</span></div> : null}
+          {remote.activeThread?.historyPartial ? <p className="workbench-history-context" role="status">{ui('正在查看搜索附近的部分消息，附件和其他历史未加载。')} <button type="button" onClick={() => void remote.refreshActiveThread()}>{ui('加载完整对话')}</button></p> : null}
           {visibleStartIndex > 0 ? <button className="message-stream__older" type="button" onClick={loadEarlierMessages}>{ui("查看更早对话（还有")} {visibleStartIndex} {ui("条消息）")}</button> : null}
           {visibleMessages.map((message, visibleIndex) => {
             const index = visibleStartIndex + visibleIndex
@@ -740,13 +754,15 @@ export const RemoteChatPane = memo(function RemoteChatPane({
               ? remote.activityTimelineByTurn[message.turnId] ?? emptyActivityTimeline
               : emptyActivityTimeline
             return (
-              <Fragment key={message.id}>
+              <Fragment key={`${activeThreadId}:${message.id}`}>
                 <MessageBubble
                   token={token}
                   cwd={remote.activeThread?.cwd ?? remote.runtime.workspace ?? undefined}
                   translation={translation}
                   translationRevision={translationRevision}
                   message={message}
+                  annotationDraft={annotationDraft}
+                  planDraft={planDraft}
                   originalTextOverride={originalTextByMessageId.get(message.id)}
                   assistantName={activeEngineLabel}
                   operations={operations}
@@ -761,6 +777,7 @@ export const RemoteChatPane = memo(function RemoteChatPane({
                   assistantModelOptions={assistantModelOptions}
                   copyFeedback={copyFeedback?.id === message.id ? copyFeedback.label : null}
                   onCopy={onCopy}
+                  onQuote={quoteMessage}
                   onResend={resendUserMessage}
                   resendingMessageId={resendingMessageId}
                   canResend={active && Boolean(activeThreadId)}
@@ -775,20 +792,20 @@ export const RemoteChatPane = memo(function RemoteChatPane({
           {activeThreadId && <InlineQuestionHost source={`thread:${activeThreadId}`} register={registerQuestionHost} />}
           {!remote.loadingHistory && !remote.deepseekQuestion && (remote.isRunning || remote.runningTurnId !== null || hasStreamingAssistant) ? (
             <div className="running-indicator" role="status" aria-live="polite">
-              <div className="running-indicator__row">
-                <ChatActivityLine className={`running-indicator__activity${remote.activeEngine === 'claude-code' && !currentRunningOperation && (!remote.activity || remote.activity.label === '正在思考') ? ' running-indicator__activity--claude-thinking' : ''}`} operation={currentRunningOperation} activity={remote.activity} iconSize={15} />
-                {activeTurnStartedAt !== null ? <ChatTurnElapsed startedAt={activeTurnStartedAt} /> : null}
-              </div>
               {!hasStreamingAssistant && runningOperations.length > 0 ? (
                 runningOperationTimeline.length > 0
                   ? <ActivityTimelineContent text="" timeline={runningOperationTimeline} operations={runningOperations} fileChanges={remote.runningTurnId ? remote.fileChangesByTurn[remote.runningTurnId] ?? emptyFileChanges : emptyFileChanges} onToggleDetails={pauseFollowOnDetailsToggle} onOpenFile={openChangedFilePreview} onOpenImage={openViewedImagePreview} />
                   : <ChatOperationLog operations={runningOperations} fileChanges={remote.runningTurnId ? remote.fileChangesByTurn[remote.runningTurnId] ?? emptyFileChanges : emptyFileChanges} onToggleDetails={pauseFollowOnDetailsToggle} onOpenFile={openChangedFilePreview} onOpenImage={openViewedImagePreview} />
               ) : null}
+              <div className="running-indicator__row">
+                <ChatActivityLine className={`running-indicator__activity${remote.activeEngine === 'claude-code' && !currentRunningOperation && (!remote.activity || remote.activity.label === '正在思考') ? ' running-indicator__activity--claude-thinking' : ''}`} operation={currentRunningOperation} activity={remote.activity} iconSize={15} />
+                {activeTurnStartedAt !== null ? <ChatTurnElapsed startedAt={activeTurnStartedAt} /> : null}
+              </div>
             </div>
           ) : null}
         </div>
       </section>
-      {showScrollToBottom ? <button className="scroll-to-bottom" type="button" onClick={scrollToBottom} aria-label={ui("回到底部")} title={ui("回到底部")}><ChevronDown size={16} /><span>{ui("回到底部")}</span></button> : null}
+      {showScrollToBottom ? <button className="scroll-to-bottom" type="button" onClick={scrollToBottom} aria-label={ui("回到底部")} data-tooltip={ui("回到底部")}><ChevronDown size={16} /><span>{ui("回到底部")}</span></button> : null}
       {remote.error ? (
         <div className="remote-error" role="alert">
           <AlertTriangle size={15} /><span>{uiMessage(remote.error)}</span>

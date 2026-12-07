@@ -45,7 +45,7 @@ internal class AppUpdateTransfer(private val client: OkHttpClient = CLIENT) {
         call?.cancel()
     }
 
-    fun download(spec: AppUpdateSpec, directory: File, authorization: String, progress: (AppUpdateProgress) -> Unit): File {
+    fun download(spec: AppUpdateSpec, directory: File, progress: (AppUpdateProgress) -> Unit): File {
         if (!directory.isDirectory && !directory.mkdirs()) throw AppUpdateFailure("无法创建更新目录，请检查存储空间")
         val target = spec.file(directory)
         val partial = File(directory, target.name + ".part")
@@ -61,7 +61,6 @@ internal class AppUpdateTransfer(private val client: OkHttpClient = CLIENT) {
             if (bytes < spec.size) {
                 progress(AppUpdateProgress(AppUpdatePhase.CONNECTING, bytes, spec.size))
                 val request = Request.Builder().url(spec.url)
-                    .header("Authorization", authorization)
                     .header("Accept-Encoding", "identity")
                     .apply { if (bytes > 0) header("Range", "bytes=$bytes-") }
                     .build()
@@ -80,7 +79,7 @@ internal class AppUpdateTransfer(private val client: OkHttpClient = CLIENT) {
                                 throw AppUpdateFailure("服务器返回了无效的下载范围，请重新检查更新")
                             }
                         }
-                        401, 403 -> throw AppUpdateFailure("配对已失效，请重新连接电脑")
+                        401, 403, 429 -> throw AppUpdateFailure("更新下载受限，请稍后重试")
                         404 -> throw AppUpdateFailure("安装包已不可用，请重新检查更新")
                         else -> throw AppUpdateFailure("更新服务器暂时不可用，请稍后重试")
                     }
@@ -141,7 +140,8 @@ internal class AppUpdateTransfer(private val client: OkHttpClient = CLIENT) {
 
     companion object {
         private val CLIENT = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS).callTimeout(10, TimeUnit.MINUTES).build()
+            .readTimeout(30, TimeUnit.SECONDS).callTimeout(10, TimeUnit.MINUTES)
+            .followSslRedirects(false).build()
     }
 }
 
@@ -156,7 +156,7 @@ internal object AppUpdateDownloads {
 
     fun progress(id: Long): AppUpdateProgress? = active?.takeIf { it.id == id }?.progress
 
-    @Synchronized fun start(id: Long, spec: AppUpdateSpec, directory: File, authorization: String, retry: Boolean = false) {
+    @Synchronized fun start(id: Long, spec: AppUpdateSpec, directory: File, retry: Boolean = false) {
         val previous = active
         if (previous?.id == id && (!retry || previous.progress.phase != AppUpdatePhase.FAILED)) return
         previous?.transfer?.cancel()
@@ -164,7 +164,7 @@ internal object AppUpdateDownloads {
         active = job
         executor.execute {
             try {
-                job.transfer.download(spec, directory, authorization) { job.progress = it }
+                job.transfer.download(spec, directory) { job.progress = it }
             } catch (error: Exception) {
                 job.progress = job.progress.copy(phase = AppUpdatePhase.FAILED,
                     error = (error as? AppUpdateFailure)?.messageKey ?: "下载中断，请检查网络后重试")

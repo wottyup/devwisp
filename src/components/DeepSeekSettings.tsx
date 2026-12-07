@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { CircleCheck, CircleX, LoaderCircle, PlugZap, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { CircleCheck, CircleX, LoaderCircle, PlugZap, Plus, RefreshCw, Save, Trash2 } from './common/Icons'
 import { devwispClient, type DeepSeekConfig, type DeepSeekModel, type DeepSeekProfile, type DeepSeekProfileInput, type NativeEngineConnectionResult, type NativeEngineProtocol } from '../lib/devwispClient'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { TranslationSelect } from './TranslationSelect'
@@ -118,7 +118,7 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
         ]} />
         <div className="native-config__profile-actions">
           <button className="theme-notification-toggle" type="button" disabled={disabled || !profileId} onClick={() => choose('')}><Plus size={16} />{ui('新增')}</button>
-          <button className="theme-notification-toggle" type="button" disabled={disabled || !selected || profileId === config?.activeProfileId} onClick={remove} title={profileId === config?.activeProfileId ? ui('先应用另一套配置，再删除当前配置') : ui('删除此配置')}><Trash2 size={15} />{ui('删除')}</button>
+          <button className="theme-notification-toggle" type="button" disabled={disabled || !selected || profileId === config?.activeProfileId} onClick={remove} data-tooltip={profileId === config?.activeProfileId ? ui('先应用另一套配置，再删除当前配置') : ui('删除此配置')}><Trash2 size={15} />{ui('删除')}</button>
         </div>
       </div>
       <p className="native-config__current" aria-hidden={!config}>{ui('当前使用：')}<strong>{active?.name}{config?.activeProfileModified ? ui('（有未应用的修改）') : ''}</strong><span>{ui('选择配置用于编辑，点击“保存并应用”才会切换。')}</span></p>
@@ -140,7 +140,7 @@ export function DeepSeekSettings({ token, onDirtyChange }: { token: string; onDi
               <label className="deepseek-model-default"><input type="radio" name="deepseek-default-model" checked={draft.model === entry.model} onChange={() => edit({ model: entry.model })} disabled={disabled} aria-label={uiFormat('设为默认模型：{0}', entry.displayName || entry.model || String(index + 1))} /><span>{ui('默认')}</span></label>
               <label className="native-config__field"><span className="native-config__mobile-label">{ui('显示名称')}</span><input value={entry.displayName} onChange={(e) => editModel(index, { displayName: e.target.value })} placeholder={ui('留空使用模型 ID')} maxLength={80} disabled={disabled} aria-label={uiFormat('模型 {0} 显示名称', String(index + 1))} /></label>
               <label className="native-config__field"><span className="native-config__mobile-label">{ui('实际请求模型')}</span><input value={entry.model} onChange={(e) => editModel(index, { model: e.target.value })} maxLength={200} required disabled={disabled} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label={uiFormat('模型 {0} 实际请求模型', String(index + 1))} /></label>
-              <button className="theme-notification-toggle deepseek-model-remove" type="button" onClick={() => removeModel(index)} disabled={disabled || draft.models.length <= 1} title={ui(draft.models.length <= 1 ? '至少保留一个模型' : '删除模型')} aria-label={uiFormat('删除模型 {0}', String(index + 1))}><Trash2 size={15} /></button>
+              <button className="theme-notification-toggle deepseek-model-remove" type="button" onClick={() => removeModel(index)} disabled={disabled || draft.models.length <= 1} data-tooltip={ui(draft.models.length <= 1 ? '至少保留一个模型' : '删除模型')} aria-label={uiFormat('删除模型 {0}', String(index + 1))}><Trash2 size={15} /></button>
             </div>)}
           </div>
           <div className="native-config__actions"><button className="theme-notification-toggle" type="button" disabled={disabled} onClick={() => edit({ models: [...draft.models, { model: '', displayName: '' }] })}><Plus size={15} />{ui('添加模型')}</button></div>

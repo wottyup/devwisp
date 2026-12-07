@@ -76,11 +76,9 @@ function delayedUserEchoDistance(incoming: CodexMessage, localMessage: CodexMess
 }
 
 export function sameQueuedMessageHistoryContent(message: CodexMessage, localMessage: CodexMessage) {
-  if (message.role !== 'user' || message.turnId !== localMessage.turnId) return false
-  const expectedText = queuedRequestText(localMessage.text, localMessage.documents)
-  if (message.text !== localMessage.text && message.text !== expectedText) return false
-  return sameMessageImages(message.images, localMessage.images)
-    && sameMessageDocuments(message.documents, localMessage.documents)
+  // Native history uses the stored image filename, not the clipboard filename.
+  // Compare attachment content for echoes; keep name-sensitive UI comparisons separate.
+  return message.turnId === localMessage.turnId && sameUserMessagePayload(message, localMessage)
 }
 
 /** Insert a user item received from the live socket without waiting for thread/read. */
@@ -234,8 +232,7 @@ function matchesAttemptedQueuedMessage(message: CodexMessage, queued: AttemptedQ
   )) return false
   const actualImages = message.images ?? []
   return queued.images.length === actualImages.length && queued.images.every((image, index) =>
-    image.name === actualImages[index]?.name
-      && actualImages[index]?.previewUrl === `data:${image.mediaType};base64,${image.data}`,
+    actualImages[index]?.previewUrl === `data:${image.mediaType};base64,${image.data}`,
   )
 }
 

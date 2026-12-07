@@ -3,11 +3,30 @@ package com.sevencnup.devwisp
 import org.commonmark.node.*
 import java.net.URI
 import java.net.URLDecoder
+import java.util.Locale
 
 /** Local references follow the web client's rules; the server validates actual file access. */
 internal object MessageFileReferences {
     data class Reference(val start: Int, val end: Int, val path: String)
     data class Target(val cwd: String?, val path: String, val name: String)
+
+    private val previewImages = setOf("png", "jpg", "jpeg", "webp", "gif")
+    private val previewText = setOf(
+        "txt", "md", "mdx", "markdown", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "log",
+        "html", "htm", "css", "scss", "sass", "less", "svg", "js", "jsx", "mjs", "cjs", "ts", "tsx",
+        "py", "pyi", "kt", "kts", "java", "c", "h", "cc", "cpp", "hpp", "cs", "go", "rs", "swift",
+        "rb", "php", "sh", "bash", "zsh", "ps1", "bat", "cmd", "sql", "graphql", "gql", "vue", "svelte",
+        "ini", "cfg", "conf", "config", "properties", "env", "gradle", "lock", "diff", "patch", "rst", "tex",
+    )
+    private val previewTextNames = setOf("readme", "license", "licence", "notice", "changelog", "dockerfile", "makefile", "gemfile", ".gitignore", ".gitattributes", ".editorconfig")
+
+    /** Enable Open only for formats supported by the native image/text preview. */
+    fun canPreview(path: String): Boolean {
+        val name = path.replace('\\', '/').substringAfterLast('/').lowercase(Locale.ROOT)
+        val extension = name.substringAfterLast('.', "")
+        return name in previewTextNames || extension in previewImages || extension in previewText ||
+            Regex("^\\.env(?:\\.(?:local|example|sample|development|production|test|staging)){0,2}$").matches(name)
+    }
 
     private val scheme = Regex("^[a-z][a-z\\d+.-]*:", RegexOption.IGNORE_CASE)
     private val drive = Regex("^[a-z]:[\\\\/]", RegexOption.IGNORE_CASE)

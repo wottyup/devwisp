@@ -1,4 +1,4 @@
-import { Globe, Search, X } from 'lucide-react'
+import { Globe, Search, X } from './common/Icons'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
@@ -205,7 +205,7 @@ export function WebSources({ sources }: { sources: WebSource[] }) {
   return <>
     <button ref={trigger} className="web-sources__toggle" type="button"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
-      title={ui('本轮检索来源')}
+      data-tooltip={ui('本轮检索来源')}
       onMouseEnter={scheduleOpen} onMouseLeave={scheduleClose} onClick={togglePinned}>
       <Search size={13} aria-hidden="true" />
       <span>{ui('本轮检索来源')}</span>
@@ -226,11 +226,11 @@ export function WebSources({ sources }: { sources: WebSource[] }) {
               <li className="web-sources__item" key={source.sourceId}>
                 <div className="web-sources__site-row">
                   <SourceIcon key={source.url} url={source.url} />
-                  <span className="web-sources__site" title={source.siteName || hostOf(source.url)}>{source.siteName || hostOf(source.url)}</span>
+                  <span className="web-sources__site" data-tooltip={source.siteName || hostOf(source.url)}>{source.siteName || hostOf(source.url)}</span>
                   {source.publishedAt ? <small className="web-sources__date">{source.publishedAt}</small> : null}
                   <span className="web-sources__number" aria-hidden="true">{index + 1}</span>
                 </div>
-                <a className="web-sources__title" href={source.url} target="_blank" rel="noopener noreferrer" title={source.url}>
+                <a className="web-sources__title" href={source.url} target="_blank" rel="noopener noreferrer" data-tooltip={source.url}>
                   {source.title || source.url}
                 </a>
                 {source.snippet ? <p className="web-sources__snippet">{source.snippet}</p> : null}

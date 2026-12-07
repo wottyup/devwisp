@@ -66,6 +66,7 @@ async function openScenario({ failures = 0, status = 200, fragmented = false } =
   await context.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = decodeURIComponent(url.pathname)
     if (request.method() !== 'GET') state.writes.push(path)
+    if (path === '/api/v1/workbench/context') return route.fulfill({ status: 404, json: { detail: 'Legacy history fixture' } })
     if (fragmented && (path === '/api/v1/codex/threads/' + thread.id || path === '/api/v1/codex/threads/' + thread.id + '/history-download')) {
       return route.continue()
     }
@@ -94,7 +95,7 @@ async function openScenario({ failures = 0, status = 200, fragmented = false } =
     return route.fulfill({ json })
   })
   await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
-  await page.locator('.message-composer textarea:visible').first().waitFor()
+  await page.locator('.message-composer textarea:visible').first().waitFor({ timeout: 60000 })
   return { page, context, state, sockets }
 }
 

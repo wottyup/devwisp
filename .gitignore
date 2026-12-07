@@ -16,8 +16,20 @@ android/local.properties
 /终端运行测试/
 # Internal development records stay local; do not force-add them.
 /docs/*
-# Keep the explicitly requested feature plan in version control.
+# Keep the explicitly requested feature plans in version control.
 !/docs/DEEPSEEK_CHAT_DEMO_FEATURE_PLAN.md
+!/docs/FEATURE_REQUIREMENTS.md
+!/docs/FEATURE_PARALLEL_DEVELOPMENT.md
+!/docs/feature-workstreams/
+/docs/feature-workstreams/*
+!/docs/feature-workstreams/01-composer-drafts.md
+!/docs/feature-workstreams/02-search-sessions.md
+!/docs/feature-workstreams/03-review-git.md
+!/docs/feature-workstreams/04-workspaces-execution.md
+!/docs/feature-workstreams/05-preview-devices.md
+!/docs/feature-workstreams/06-artifacts-rendering.md
+!/docs/feature-workstreams/07-engines-orchestration.md
+!/docs/feature-workstreams/08-remote-extensions.md
 /*_DEVELOPMENT.md
 /*_FIX.md
 /*_AUDIT.md

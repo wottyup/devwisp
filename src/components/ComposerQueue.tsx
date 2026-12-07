@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ChevronDown, LoaderCircle, Pencil, RotateCcw, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, LoaderCircle, Pencil, RotateCcw, X } from './common/Icons'
 import type { Dispatch, SetStateAction } from 'react'
 import { type QueuedMessageSendMode, type QueuedTurnMessage } from '../hooks/useDevWisp'
 import type { TranslationPreferences } from '../lib/translationPreferences'
@@ -70,7 +70,7 @@ export function ComposerQueue({
         aria-controls="composer-queue-list"
         aria-label={uiFormat("{0} {1} 条，{2}", submittingQueuedMessageId ? ui('待处理') : ui('已排队'), queuedMessages.length, queuedMessagesExpanded ? ui('收起内容') : ui('展开内容'))}
         aria-keyshortcuts="Control+ArrowUp Control+ArrowDown"
-        title={ui("Ctrl+↑ 展开 · Ctrl+↓ 收起")}
+        data-tooltip={ui("Ctrl+↑ 展开 · Ctrl+↓ 收起")}
         onClick={() => setQueuedMessagesExpanded((expanded) => !expanded)}
       >
         <span>{submittingQueuedMessageId ? ui('待处理') : ui('已排队')} {queuedMessages.length} {ui("条")}</span>
@@ -131,18 +131,18 @@ export function ComposerQueue({
           return (
             <div className={`composer-queue__item${isEditing ? ' composer-queue__item--editing' : ''}`} key={message.id}>
               <span className="composer-queue__index">{index + 1}</span>
-              <span className="composer-queue__copy"><strong>{summary}</strong><small title={translationFailed && message.translationError ? uiMessage(message.translationError) : undefined}>{queuedPreferencesLabel ? `${queuedPreferencesLabel} · ` : ''}{uiMessage(queueStatus)}</small>{message.images.length > 0 ? <span className="composer-queue__images">{message.images.map((image, imageIndex) => <ImagePreviewButton key={`${image.name}-${imageIndex}`} className="composer-queue__image" src={`data:${image.mediaType};base64,${image.data}`} name={image.name} gallery={previewImages} imageIndex={imageIndex} />)}</span> : null}</span>
+              <span className="composer-queue__copy"><strong>{summary}</strong><small data-tooltip={translationFailed && message.translationError ? uiMessage(message.translationError) : undefined}>{queuedPreferencesLabel ? `${queuedPreferencesLabel} · ` : ''}{uiMessage(queueStatus)}</small>{message.images.length > 0 ? <span className="composer-queue__images">{message.images.map((image, imageIndex) => <ImagePreviewButton key={`${image.name}-${imageIndex}`} className="composer-queue__image" src={`data:${image.mediaType};base64,${image.data}`} name={image.name} gallery={previewImages} imageIndex={imageIndex} />)}</span> : null}</span>
               <span className="composer-queue__order" role="group" aria-label={uiFormat("调整第 {0} 条发送顺序", index + 1)}>
-                <button className="composer-queue__move" type="button" disabled={!canMoveUp} onClick={() => previousMessage && void moveQueuedMessage(message.id, previousMessage.id, 'up')} aria-label={uiFormat("上移第 {0} 条排队消息", index + 1)} title={ui("上移一位")}><ArrowUp size={14} /></button>
-                <button className="composer-queue__move" type="button" disabled={!canMoveDown} onClick={() => nextMessage && void moveQueuedMessage(message.id, nextMessage.id, 'down')} aria-label={uiFormat("下移第 {0} 条排队消息", index + 1)} title={ui("下移一位")}><ArrowDown size={14} /></button>
+                <button className="composer-queue__move" type="button" disabled={!canMoveUp} onClick={() => previousMessage && void moveQueuedMessage(message.id, previousMessage.id, 'up')} aria-label={uiFormat("上移第 {0} 条排队消息", index + 1)} data-tooltip={ui("上移一位")}><ArrowUp size={14} /></button>
+                <button className="composer-queue__move" type="button" disabled={!canMoveDown} onClick={() => nextMessage && void moveQueuedMessage(message.id, nextMessage.id, 'down')} aria-label={uiFormat("下移第 {0} 条排队消息", index + 1)} data-tooltip={ui("下移一位")}><ArrowDown size={14} /></button>
               </span>
-              <button className="composer-queue__edit" type="button" disabled={queueLocked || isSubmitting || deliveryUnverified} onClick={() => message.editing ? void releaseQueuedEdit(message.id) : void beginQueuedEdit(message)} title={isSubmitting ? ui('消息正在提交，请稍候') : deliveryUnverified ? ui('请先核对这条消息是否已发送') : message.editing ? ui('解除其它设备的编辑暂停') : ui('在输入框中编辑排队消息')}>
+              <button className="composer-queue__edit" type="button" disabled={queueLocked || isSubmitting || deliveryUnverified} onClick={() => message.editing ? void releaseQueuedEdit(message.id) : void beginQueuedEdit(message)} data-tooltip={isSubmitting ? ui('消息正在提交，请稍候') : deliveryUnverified ? ui('请先核对这条消息是否已发送') : message.editing ? ui('解除其它设备的编辑暂停') : ui('在输入框中编辑排队消息')}>
                 <Pencil size={14} /><span>{isEditing ? ui('编辑中') : message.editing ? ui('解除编辑') : ui('编辑')}</span>
               </button>
-              <button className="composer-queue__send" type="button" disabled={queueLocked || sendingNow || isSubmitting || deliveryUnverified || message.editing || translationPending || composerEngine === 'antigravity' && isRunning} onClick={() => translationFailed ? void onRetryQueuedTranslation(message.id) : void sendQueuedNow(message.id, sendMode)} title={uiMessage(sendTitle)}>
+              <button className="composer-queue__send" type="button" disabled={queueLocked || sendingNow || isSubmitting || deliveryUnverified || message.editing || translationPending || composerEngine === 'antigravity' && isRunning} onClick={() => translationFailed ? void onRetryQueuedTranslation(message.id) : void sendQueuedNow(message.id, sendMode)} data-tooltip={uiMessage(sendTitle)}>
                 {sendingNow ? <LoaderCircle className="spin" size={14} /> : translationFailed ? <RotateCcw size={14} /> : translationPending ? <LoaderCircle className="spin" size={14} /> : <ArrowUp size={14} />}<span>{translationPending ? ui('翻译中') : translationFailed ? ui('重试翻译') : sendMode === 'steer' ? ui('插队') : ui('发送')}</span>
               </button>
-              <button className="composer-queue__remove" type="button" disabled={queueLocked || sendingNow || isSubmitting || message.editing} onClick={() => void onRemoveQueued(message.id)} aria-label={ui("删除排队消息")} title={isSubmitting ? ui('消息正在提交，请稍候') : ui('删除这条排队消息')}><X size={13} /><span>{ui("删除")}</span></button>
+              <button className="composer-queue__remove" type="button" disabled={queueLocked || sendingNow || isSubmitting || message.editing} onClick={() => void onRemoveQueued(message.id)} aria-label={ui("删除排队消息")} data-tooltip={isSubmitting ? ui('消息正在提交，请稍候') : ui('删除这条排队消息')}><X size={13} /><span>{ui("删除")}</span></button>
             </div>
           )
         })}

@@ -1,0 +1,35 @@
+.message-quote-card { --message-quote-accent: #91a7dc; position: relative; box-sizing: border-box; min-width: 0; margin: 0 0 10px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-left: 3px solid var(--message-quote-accent); border-radius: 8px; background: color-mix(in srgb, currentColor 5%, transparent); color: inherit; text-align: left; }
+.message-quote-card summary { display: flex; min-width: 0; align-items: center; gap: 9px; padding: 10px 11px; cursor: pointer; list-style: none; }
+.message-quote-card summary::-webkit-details-marker { display: none; }
+.message-quote-card summary > svg { flex: 0 0 auto; color: var(--message-quote-accent); }
+.message-quote-card__label { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.message-quote-card__label strong { font-size: calc(13px + var(--mobile-font-offset)); font-weight: 600; }
+.message-quote-card__label small { overflow: hidden; opacity: .7; font-size: calc(11px + var(--mobile-font-offset)); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.message-quote-card__count { display: grid; flex: 0 0 auto; gap: 4px; opacity: .75; font-size: calc(11px + var(--mobile-font-offset)); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.message-quote-card__count small { font: inherit; }
+.message-quote-card details[open] .message-quote-card__chevron { transform: rotate(180deg); }
+.message-quote-card summary:focus-visible, .message-quote-card button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.message-quote-card__content { max-height: min(320px, 45dvh); overflow: auto; padding: 0 12px 12px; overflow-wrap: anywhere; }
+.message-quote-card .message-quote-card__content .chat-message__content { width: auto; font-size: calc(12px + var(--mobile-font-offset)); }
+.composer-quotes { min-width: 0; max-height: min(320px, 30dvh); overflow: auto; margin: 0 0 9px; }
+.composer-quotes .message-quote-card { margin-bottom: 7px; }
+.message-quote-card--removable summary { padding-right: 37px; }
+.message-quote-card__remove { position: absolute; top: 6px; right: 4px; display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.message-quote-card__remove:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+.message-quote-card__remove:disabled { opacity: .4; cursor: not-allowed; }
+.message-quote-card__editor { display: grid; gap: 6px; padding: 0 11px 11px; }
+.message-quote-card__editor label { font-size: calc(11px + var(--mobile-font-offset)); }
+.message-quote-card .message-quote-card__editor textarea { box-sizing: border-box; width: 100%; height: auto; min-height: 130px; max-height: 260px; resize: vertical; padding: 8px; border: 1px solid color-mix(in srgb, currentColor 26%, transparent); border-radius: 5px; background: color-mix(in srgb, currentColor 3%, transparent); color: inherit; font: calc(12px + var(--mobile-font-offset))/1.5 monospace; }
+.message-quote-card .message-quote-card__editor textarea:focus { outline: 2px solid var(--message-quote-accent); outline-offset: 1px; }
+.message-quote-card__error { margin: 0; padding: 0 11px 10px; font-size: calc(11px + var(--mobile-font-offset)); line-height: 1.5; }
+.remote-shell--theme-light .message-quote-card { --message-quote-accent: #647fae; }
+.remote-shell--theme-warm .message-quote-card { --message-quote-accent: #9c7047; }
+.remote-shell--theme-custom .message-quote-card { --message-quote-accent: var(--custom-theme-text-color); }
+.remote-shell--theme-retro .message-quote-card { --message-quote-accent: #405f79; border-radius: 0; }
+.remote-shell--theme-pixel .message-quote-card { border-radius: 0; }
+.remote-shell--theme-chinese-retro .message-quote-card { --message-quote-accent: #548476; }
+@media (pointer: coarse) {
+  .message-quote-card summary { min-height: 44px; }
+  .message-quote-card--removable summary { padding-right: 47px; }
+  .message-quote-card__remove { top: 5px; width: 40px; height: 40px; }
+}

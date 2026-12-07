@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react'
+import { Check, X } from './common/Icons'
 import { useState } from 'react'
 import { permissionApprovalType } from '../lib/approvalTypeMemory'
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
@@ -43,7 +43,7 @@ export function ClaudePermissionCard({ request, onRespond }: Props) {
     <div className="approval-card__actions">
       <button type="button" disabled={submitting} onClick={() => respond(false)}><X size={14} />{ui("拒绝")}</button>
       <button className="approval-card__accept" type="button" disabled={submitting} onClick={() => respond(true)}><Check size={14} />{ui("允许")}</button>
-      {type ? <button className="approval-card__accept" type="button" disabled={submitting} onClick={() => respond(true, true)} title={ui(type.label)}><Check size={14} />{ui('该类型总是允许')}</button> : null}
+      {type ? <button className="approval-card__accept" type="button" disabled={submitting} onClick={() => respond(true, true)} data-tooltip={ui(type.label)}><Check size={14} />{ui('该类型总是允许')}</button> : null}
     </div>
     {type ? <small>{ui(type.label)} · {ui('在本浏览器所有聊天中生效，可在设置 → 自动批准中撤销。')}</small> : null}
   </ApprovalCard>

@@ -10,6 +10,7 @@ internal object MessageMarkdown {
         val markdown: String? = null,
         val code: String? = null,
         val language: String = "",
+        val fenceClosed: Boolean = true,
     )
 
     fun normalizedMarkdown(text: String, claudeFormatting: Boolean): String {
@@ -82,7 +83,7 @@ internal object MessageMarkdown {
 
         val unfinishedCode = code
         if (unfinishedCode != null) {
-            parts += AssistantMarkdownPart(code = unfinishedCode.toString(), language = language)
+            parts += AssistantMarkdownPart(code = unfinishedCode.toString(), language = language, fenceClosed = false)
         } else {
             flushMarkdown()
         }

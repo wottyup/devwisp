@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
-import { ChartNoAxesCombined, Copy, LoaderCircle, RefreshCw, Terminal } from 'lucide-react'
+import { ChartNoAxesCombined, Copy, LoaderCircle, RefreshCw, Terminal } from './common/Icons'
 import { AntigravityQuotaPanel } from './AntigravityQuotaPanel'
 import { devwispClient, type AntigravityStatus } from '../lib/devwispClient'
 import { copyTextToClipboard } from '../lib/clipboard'

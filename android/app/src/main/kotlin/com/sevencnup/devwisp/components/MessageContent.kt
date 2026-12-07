@@ -27,7 +27,9 @@ internal class MessageContent(
         MessageMarkdown.splitAssistantMarkdown(text).forEach { part ->
             if (part.code != null) {
                 container.addView(
-                    assistantCodeBlockView(part.language, part.code, maximumWidth),
+                    if (part.fenceClosed && part.language.equals("mermaid", ignoreCase = true))
+                        MermaidDiagram(ui, part.code, copyActionButton)
+                    else assistantCodeBlockView(part.language, part.code, maximumWidth),
                     LinearLayout.LayoutParams(maximumWidth, WRAP).apply { topMargin = dp(4); bottomMargin = dp(4) },
                 )
                 return@forEach

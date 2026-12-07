@@ -2,8 +2,10 @@ import { StrictMode, useEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { AppRecoveryBoundary } from './components/AppRecoveryBoundary'
+import { TooltipProvider } from './components/common/Tooltip'
 import { syncMobileLayout } from './lib/mobileLayout'
 import './styles.css'
+import './components/common/Button.css'
 
 syncMobileLayout()
 
@@ -195,9 +197,11 @@ function MobileViewportGuard({ children }: { children: ReactNode }) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MobileViewportGuard>
-      <AppRecoveryBoundary>
-        <App />
-      </AppRecoveryBoundary>
+      <TooltipProvider>
+        <AppRecoveryBoundary>
+          <App />
+        </AppRecoveryBoundary>
+      </TooltipProvider>
     </MobileViewportGuard>
   </StrictMode>,
 )

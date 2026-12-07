@@ -4,7 +4,9 @@ Android 客户端使用 Kotlin 和原生 Android View 绘制，不通过 WebView
 
 原生公共视图集中在 [components](app/src/main/kotlin/com/sevencnup/devwisp/components/README.md)，四种聊天模式通过相同入口使用消息、选择题/权限、文件变更、输入框、侧栏和文件树组件。连接、草稿和各引擎协议仍由控制层管理；网页 `src/components/` 作为职责参考，不直接导入 Android。
 
-首次启动时填写电脑网页地址，例如 `http://192.168.15.22:26546`，以及服务启动时显示的配对码。APP 会直接请求网页服务转发的 `/api/v1/pair` 接口；26546 网页端口不提供 `/health` 路径。
+首次启动时可点击「扫码连接」，扫描 Web 端「设置 → 连接管理」生成的二维码，确认电脑地址后连接；也可以粘贴配对链接。二维码短时有效且仅可使用一次，连接成功后会保存配对信息并自动重连。「添加电脑连接」也提供相同入口。
+
+手动连接时填写电脑网页地址，例如 `http://192.168.15.22:26546`，以及服务启动时显示的配对码。APP 会直接请求网页服务转发的 `/api/v1/pair` 接口；26546 网页端口不提供 `/health` 路径。
 
 Dev Wisp 保持原 Android application ID：`com.sevencnup.codexremote`，显示名称与源码 namespace 可以随品牌更新。使用相同签名安装即可覆盖旧版，并继续使用原来的连接配置、主题和聊天选择，无需重新配对。
 
@@ -19,11 +21,13 @@ ANDROID_HOME=/path/to/android-sdk ./gradlew assembleDebug
 
 APK 输出在 `app/build/outputs/apk/debug/devwisp-android-<版本号>-debug.apk`。发布安装包应配置正式签名后再构建 release 版本。
 
-## 本机内网更新
+## GitHub 更新
 
-设置页“检查更新”使用当前保存的电脑连接地址及配对凭据，通过当前配置的网页服务端口（默认 `26546`）访问 `/api/v1/android/update`，不会连接 GitHub。服务会从项目根目录 `artifacts/` 选择版本最高的 `devwisp-android-<版本号>-debug.apk`；后续打包后须将新文件以这个名字单独复制到该目录，历史包不要覆盖。更新下载在 App 内显示进度、百分比和大小，可取消或收起；收起后再次点击“检查更新”可恢复进度。下载任务可在后台继续，不显示系统下载通知；完成后校验安装包，再打开 Android 系统安装界面。首次使用时可能需要允许 Dev Wisp 安装未知应用；安装仍由用户在系统界面确认。
+从 `0.171.9-beta.2` 起，设置页“检查更新”直接读取 [GitHub Releases](https://github.com/wottyup/devwisp/releases)，无需连接或配对电脑。Beta 客户端可检测公开的后续 Beta 和正式版，正式版客户端只接收正式版；草稿及未附 Android 安装包的发布不参与更新。网络无法访问 GitHub 时会明确提示失败。
 
-为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`；同一目标版本的内部测试包递增 `-dev.N`。同版本重打包不会提示更新，文件名附加时间戳的归档也不会进入更新清单。完成后核对更新源选出的版本、文件大小和 SHA-256，再提供下载入口。
+更新下载在 App 内显示进度、百分比和大小，可取消、收起或在失败后断点续传；收起后再次点击“检查更新”可恢复进度。下载和 GitHub 的资源重定向均不发送电脑配对凭据。完成后核对安装包大小和 GitHub 提供的 SHA-256，再打开 Android 系统安装界面。首次使用时可能需要允许 Dev Wisp 安装未知应用；安装仍由用户在系统界面确认。
+
+为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`；同一目标版本的 Beta 测试包递增 `-beta.N`。在对应的 GitHub Release 附上 `devwisp-android-<版本号>-debug.apk`，确认上传完成且资源带有 SHA-256 摘要后再公开。Beta 可以标记为 Pre-release，客户端通过发布列表检测，不依赖 Latest。历史安装包不要覆盖，同版本重打包不会提示更新；本地打包或 GitHub 草稿不会被客户端检测到。
 
 ## 聊天文件下载
 

@@ -1,6 +1,6 @@
 import { ui } from '../lib/uiLanguage'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { RotateCw, Terminal } from 'lucide-react'
+import { RotateCw, Terminal } from './common/Icons'
 import { ChatOverlayPanel } from './ChatOverlayPanel'
 
 interface TerminalRecoveryBoundaryProps {

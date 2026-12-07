@@ -1,6 +1,6 @@
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
-import { memo, useMemo, useState } from 'react'
-import { Pencil, Table2, X } from 'lucide-react'
+import { memo, useId, useMemo, useState } from 'react'
+import { ChevronDown, ChevronUp, Pencil, Table2, X } from './common/Icons'
 import { parseMarkdownTableBlock, type MarkdownTableBlock } from '../lib/markdownTableParser.mjs'
 
 const maxPreviewRows = 200
@@ -46,11 +46,15 @@ interface PastedTablePreviewProps {
   onRemove?: () => void
   disabled?: boolean
   maxRows?: number
+  collapsible?: boolean
 }
 
-export const PastedTablePreview = memo(function PastedTablePreview({ content, onChange, onRemove, disabled = false, maxRows = maxPreviewRows }: PastedTablePreviewProps) {
+export const PastedTablePreview = memo(function PastedTablePreview({ content, onChange, onRemove, disabled = false, maxRows = maxPreviewRows, collapsible = false }: PastedTablePreviewProps) {
   useUiLanguage()
+  const previewId = useId()
+  const [expanded, setExpanded] = useState(false)
   const [editing, setEditing] = useState(false)
+  const visible = !collapsible || expanded
   const tables = useMemo(() => readTables(content), [content])
   const rowCount = tables?.reduce((total, table) => total + table.rows.length, 0) ?? 0
   const columnCount = tables?.reduce((maximum, table) => Math.max(maximum, table.headers.length), 0) ?? 0
@@ -79,52 +83,62 @@ export const PastedTablePreview = memo(function PastedTablePreview({ content, on
       <Table2 size={16} aria-hidden="true" />
       <span className="pasted-table-preview__title">
         <strong>{ui("粘贴表格")}</strong>
-        <small>{tables ? uiFormat("{0} 行 · {1} 列{2} · 左右滑动查看", rowCount.toLocaleString(), columnCount, tables.length > 1 ? uiFormat(' · {0} 张表', tables.length) : '') : ui('Markdown 原文')}</small>
+        <small>{tables ? uiFormat(visible ? "{0} 行 · {1} 列{2} · 左右滑动查看" : "{0} 行 · {1} 列{2}", rowCount.toLocaleString(), columnCount, tables.length > 1 ? uiFormat(' · {0} 张表', tables.length) : '') : ui('Markdown 原文')}</small>
       </span>
-      {onChange ? <button className="pasted-table-preview__action" type="button" disabled={disabled} onClick={() => setEditing((current) => !current)} aria-label={editing ? ui('完成表格编辑') : tables ? ui('编辑表格') : ui('编辑表格原文')}>{editing ? ui('完成') : <><Pencil size={13} aria-hidden="true" />{tables ? ui('编辑表格') : ui('编辑原文')}</>}</button> : null}
-      {onRemove ? <button className="pasted-table-preview__remove" type="button" disabled={disabled} onClick={onRemove} aria-label={ui("移除粘贴表格")} title={ui("移除粘贴表格")}><X size={15} /></button> : null}
+      {collapsible ? <button className="pasted-table-preview__action" type="button" aria-expanded={visible} aria-controls={previewId} aria-label={visible ? ui('收起表格') : ui('展开表格')} onClick={() => {
+        setExpanded((current) => !current)
+        setEditing(false)
+      }}>{visible ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}{visible ? ui('收起') : ui('展开')}</button> : null}
+      {onChange ? <button className="pasted-table-preview__action" type="button" disabled={disabled} onClick={() => {
+        setExpanded(true)
+        setEditing((current) => !current)
+      }} aria-label={editing ? ui('完成表格编辑') : tables ? ui('编辑表格') : ui('编辑表格原文')}>{editing ? ui('完成') : <><Pencil size={13} aria-hidden="true" />{tables ? ui('编辑表格') : ui('编辑原文')}</>}</button> : null}
+      {onRemove ? <button className="pasted-table-preview__remove" type="button" disabled={disabled} onClick={onRemove} aria-label={ui("移除粘贴表格")} data-tooltip={ui("移除粘贴表格")}><X size={15} /></button> : null}
     </div>
-    {editing && onChange
-      ? tables
-        ? <div className="pasted-table-preview__scroll" role="region" aria-label={ui("编辑粘贴表格")} tabIndex={0} onKeyDownCapture={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation()
-            setEditing(false)
-          }
-        }}>
-          {tables.map((table, tableIndex) => <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
-            <thead><tr>{table.headers.map((cell, columnIndex) => <th className="pasted-table-preview__edit-cell" key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>
-              <input className="pasted-table-preview__cell-input pasted-table-preview__cell-input--header" type="text" value={cell} onChange={(event) => updateCell(tableIndex, -1, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 列标题", tableIndex + 1, columnIndex + 1)} spellCheck={false} />
-            </th>)}</tr></thead>
-            <tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td className="pasted-table-preview__edit-cell" key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>
-              <input className="pasted-table-preview__cell-input" type="text" value={cell} onChange={(event) => updateCell(tableIndex, rowIndex, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 行第 {2} 列", tableIndex + 1, rowIndex + 1, columnIndex + 1)} spellCheck={false} />
-            </td>)}</tr>)}</tbody>
-          </table>)}
-        </div>
-        : <textarea className="pasted-table-preview__source" autoFocus value={content} onChange={(event) => onChange(event.currentTarget.value)} onKeyDownCapture={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation()
-            setEditing(false)
-          }
-        }} aria-label={ui("编辑表格 Markdown 原文")} spellCheck={false} />
-      : tables
-        ? <div className="pasted-table-preview__scroll" role="region" aria-label={ui("可左右滑动的粘贴表格")} tabIndex={0}>
-          {tables.map((table, tableIndex) => {
-            const remaining = Math.max(0, previewRowLimit - visibleRows)
-            const rows = table.rows.slice(0, remaining)
-            visibleRows += rows.length
-            if (tableIndex > 0 && remaining === 0) return null
-            return <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
-              <thead><tr>{table.headers.map((cell, columnIndex) => <th key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>{cell}</th>)}</tr></thead>
-              <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>{cell}</td>)}</tr>)}</tbody>
-            </table>
-          })}
-        </div>
-        : <pre className="pasted-table-preview__fallback">{content}</pre>}
-    {!editing && rowCount > previewRowLimit ? <p className="pasted-table-preview__note">{ui("仅预览前")} {previewRowLimit} {ui("行，发送时包含全部内容。")}</p> : null}
+    <div id={previewId} hidden={!visible}>
+      {visible && (editing && onChange
+        ? tables
+          ? <div className="pasted-table-preview__scroll" role="region" aria-label={ui("编辑粘贴表格")} tabIndex={0} onKeyDownCapture={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              setEditing(false)
+            }
+          }}>
+            {tables.map((table, tableIndex) => <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
+              <thead><tr>{table.headers.map((cell, columnIndex) => <th className="pasted-table-preview__edit-cell" key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>
+                <input className="pasted-table-preview__cell-input pasted-table-preview__cell-input--header" type="text" value={cell} onChange={(event) => updateCell(tableIndex, -1, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 列标题", tableIndex + 1, columnIndex + 1)} spellCheck={false} />
+              </th>)}</tr></thead>
+              <tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td className="pasted-table-preview__edit-cell" key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>
+                <input className="pasted-table-preview__cell-input" type="text" value={cell} onChange={(event) => updateCell(tableIndex, rowIndex, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 行第 {2} 列", tableIndex + 1, rowIndex + 1, columnIndex + 1)} spellCheck={false} />
+              </td>)}</tr>)}</tbody>
+            </table>)}
+          </div>
+          : <textarea className="pasted-table-preview__source" autoFocus value={content} onChange={(event) => onChange(event.currentTarget.value)} onKeyDownCapture={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              setEditing(false)
+            }
+          }} aria-label={ui("编辑表格 Markdown 原文")} spellCheck={false} />
+        : tables
+          ? <div className="pasted-table-preview__scroll" role="region" aria-label={ui("可左右滑动的粘贴表格")} tabIndex={0}>
+            {tables.map((table, tableIndex) => {
+              const remaining = Math.max(0, previewRowLimit - visibleRows)
+              const rows = table.rows.slice(0, remaining)
+              visibleRows += rows.length
+              if (tableIndex > 0 && remaining === 0) return null
+              return <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
+                <thead><tr>{table.headers.map((cell, columnIndex) => <th key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>{cell}</th>)}</tr></thead>
+                <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>{cell}</td>)}</tr>)}</tbody>
+              </table>
+            })}
+          </div>
+          : <pre className="pasted-table-preview__fallback">{content}</pre>)}
+      {visible && !editing && rowCount > previewRowLimit ? <p className="pasted-table-preview__note">{ui("仅预览前")} {previewRowLimit} {ui("行，发送时包含全部内容。")}</p> : null}
+    </div>
   </section>
 }, (previous, next) => previous.content === next.content
   && previous.disabled === next.disabled
   && previous.maxRows === next.maxRows
+  && previous.collapsible === next.collapsible
   && Boolean(previous.onChange) === Boolean(next.onChange)
   && Boolean(previous.onRemove) === Boolean(next.onRemove))

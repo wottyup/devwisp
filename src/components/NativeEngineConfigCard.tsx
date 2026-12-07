@@ -1,6 +1,6 @@
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Check, CircleCheck, CircleX, LoaderCircle, PlugZap, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { Check, CircleCheck, CircleX, LoaderCircle, PlugZap, Plus, RefreshCw, Save, Trash2 } from './common/Icons'
 import {
   devwispClient,
   RemoteApiError,
@@ -211,7 +211,7 @@ export function NativeEngineConfigCard({ token, engine, onDirtyChange }: {
         ]} />
         <div className="native-config__profile-actions">
           <button type="button" className="theme-notification-toggle" disabled={disabled || !profileId} onClick={() => choose('')}><Plus size={16} />{ui("新增")}</button>
-          <button type="button" className="theme-notification-toggle" disabled={disabled || !selected || profileId === config?.activeProfileId} onClick={() => { void remove() }} title={profileId === config?.activeProfileId ? ui('先应用另一套配置，再删除当前配置') : ui('删除此配置')}><Trash2 size={15} />{ui("删除")}</button>
+          <button type="button" className="theme-notification-toggle" disabled={disabled || !selected || profileId === config?.activeProfileId} onClick={() => { void remove() }} data-tooltip={profileId === config?.activeProfileId ? ui('先应用另一套配置，再删除当前配置') : ui('删除此配置')}><Trash2 size={15} />{ui("删除")}</button>
         </div>
       </div>
       <p className="native-config__current" aria-hidden={!config}>{ui("当前使用：")}<strong>{config ? active?.name ?? ui('本机配置（与已保存配置不同）') : null}</strong><span>{ui("选择配置用于编辑，点击“保存并应用”才会切换。")}</span></p>

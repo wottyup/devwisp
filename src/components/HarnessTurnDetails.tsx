@@ -21,10 +21,10 @@ export function HarnessTurnDetails({ value, streaming, onToggleDetails }: { valu
       <div className="harness-turn__metrics-content">
         <div className="harness-turn__status">
           <span role={streaming ? 'status' : undefined}>{ui(harnessPhaseLabels[value.phase] ?? '正在处理')}</span>
-          {value.continuity === 'restored' ? <span title={ui('对话记录已恢复；原进程结束或配置变化后，内部 shell 状态需要重新建立。')}>{ui('进程已重建')}</span>
+          {value.continuity === 'restored' ? <span data-tooltip={ui('对话记录已恢复；原进程结束或配置变化后，内部 shell 状态需要重新建立。')}>{ui('进程已重建')}</span>
             : value.continuity === 'reused' ? <span>{ui('进程已复用')}</span> : null}
         </div>
-        {Object.keys(value.usage).length ? <div title={ui('主 Agent 本轮已报告的用量；子任务单独列出。思考 Token 已包含在输出中。')}><Usage value={value.usage} />{value.usagePartial ? <span>{ui('部分请求未报告用量')}</span> : null}</div> : null}
+        {Object.keys(value.usage).length ? <div data-tooltip={ui('主 Agent 本轮已报告的用量；子任务单独列出。思考 Token 已包含在输出中。')}><Usage value={value.usage} />{value.usagePartial ? <span>{ui('部分请求未报告用量')}</span> : null}</div> : null}
         {pressureTokens !== undefined ? <div>{ui('最近请求上下文')} {pressureTokens.toLocaleString(getUiLanguage())}{contextWindow ? ` / ${contextWindow.toLocaleString(getUiLanguage())} (${Math.round(100 * pressureTokens / contextWindow)}%)` : ''} Token</div> : null}
       </div>
     </details>

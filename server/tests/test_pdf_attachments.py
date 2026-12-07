@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -15,6 +16,7 @@ from devwisp.app import (
     MAX_PDF_BYTES,
     PDF_ATTACHMENT_TTL_SECONDS,
     PdfAttachmentStore,
+    QueuedMessageRequest,
     SteerRequest,
     TurnRequest,
     create_app,
@@ -87,6 +89,73 @@ class PdfAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(stored.path.is_relative_to(self.workspace))
         if os.name != "nt":
             self.assertEqual(stored.path.stat().st_mode & 0o777, 0o600)
+
+    async def test_upload_request_receipt_allows_safe_retry_and_rejects_changed_content(self) -> None:
+        request_id = "upload_" + "a" * 32
+        original = b"%PDF-1.7\nORIGINAL\n%%EOF"
+        upload = self.endpoint("/api/v1/codex/pdf-attachments")
+        receipt = self.endpoint("/api/v1/codex/pdf-attachments/receipts/{request_id}")
+        initial_receipt = await receipt(request_id)
+        self.assertEqual(initial_receipt["state"], "missing")
+        self.assertEqual(initial_receipt["server_instance"], self.store.instance_id)
+        first = self.upload_request(original)
+        first.scope["query_string"] += f"&request_id={request_id}".encode()
+        result = await upload(first)
+        retry = self.upload_request(original)
+        retry.scope["query_string"] += f"&request_id={request_id}".encode()
+        self.assertEqual(await upload(retry), result)
+        self.assertEqual(result["request_id"], request_id)
+        self.assertEqual(len(self.store.attachments), 1)
+        self.assertEqual((await receipt(request_id))["attachment_id"], result["attachment_id"])
+        self.assertEqual((await receipt(request_id))["server_instance"], initial_receipt["server_instance"])
+        self.assertNotEqual(PdfAttachmentStore(self.store.directory).instance_id, initial_receipt["server_instance"])
+
+        changed = self.upload_request(b"%PDF-1.7\nDIFFERENT\n%%EOF")
+        changed.scope["query_string"] += f"&request_id={request_id}".encode()
+        with self.assertRaises(HTTPException) as conflict:
+            await upload(changed)
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertEqual(len(self.store.attachments), 1)
+
+    async def test_upload_receipt_rejects_invalid_identity_and_reports_expiry(self) -> None:
+        receipt = self.endpoint("/api/v1/codex/pdf-attachments/receipts/{request_id}")
+        with self.assertRaises(HTTPException) as invalid:
+            await receipt("../invalid")
+        self.assertEqual(invalid.exception.status_code, 422)
+        request_id = "upload_" + "b" * 32
+        attachment = self.store.save("invoice.pdf", b"%PDF-1.7\nPDF\n%%EOF", request_id)
+        attachment.last_accessed_at = time.time() - PDF_ATTACHMENT_TTL_SECONDS - 1
+        self.assertEqual((await receipt(request_id))["state"], "expired")
+        with self.assertRaises(ValueError):
+            self.store.save("invoice.pdf", b"%PDF-1.7\nPDF\n%%EOF", request_id)
+
+    async def test_simultaneous_retries_share_one_saved_original(self) -> None:
+        request_id = "upload_" + "c" * 32
+        original = b"%PDF-1.7\nSIMULTANEOUS\n%%EOF"
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            saved = list(pool.map(lambda _: self.store.save("invoice.pdf", original, request_id), range(4)))
+        self.assertEqual(len({item.attachment_id for item in saved}), 1)
+        self.assertEqual(len(self.store.attachments), 1)
+
+    async def test_original_attachment_preview_is_bound_to_the_saved_private_file(self) -> None:
+        attachment = self.store.save("invoice.pdf", b"%PDF-1.7\nORIGINAL\n%%EOF")
+        content = self.endpoint("/api/v1/codex/pdf-attachments/{attachment_id}/content")
+        response = await content(attachment.attachment_id)
+        self.assertEqual(Path(response.path), attachment.path)
+        self.assertEqual(response.media_type, "application/pdf")
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        with self.assertRaises(HTTPException) as missing:
+            await content("missing")
+        self.assertEqual(missing.exception.status_code, 404)
+
+    async def test_queue_retains_opaque_browser_attachment_identity(self) -> None:
+        local_id = 'a' * 32
+        message = QueuedMessageRequest.model_validate({
+            "id": "queued-identity-001", "text": "test", "requestText": "test", "createdAt": "2026-12-04T00:00:00Z",
+            "images": [{"name": "image.png", "mediaType": "image/png", "data": "AAAA"}],
+            "documents": [{"name": "note.txt", "content": "text", "localId": local_id}],
+        })
+        self.assertEqual(message.model_dump(exclude_none=True)["documents"][0]["localId"], local_id)
 
     async def test_upload_rejects_non_pdf_and_invalid_pdf_signatures(self) -> None:
         upload = self.endpoint("/api/v1/codex/pdf-attachments")

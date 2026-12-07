@@ -347,6 +347,65 @@ try {
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
     ...(process.env.DEVWISP_CHROMIUM_EXECUTABLE ? { executablePath: process.env.DEVWISP_CHROMIUM_EXECUTABLE } : {}) })
 
+  // Choice replies use the queue's immediate-send path while the turn is live.
+  // Codex enriches the uploaded image with its stored UUID filename, which is
+  // different from the clipboard filename even though the bytes are unchanged.
+  for (const width of [1280, 390]) for (const order of ['socket-first', 'http-first']) {
+    const turnId = 'choice-live', question = '报错时填写的 API 地址和模型名称是什么？'
+    const thread = { ...codexThread, slot: 0, status: { type: 'active' }, turns: [{
+      id: turnId, status: 'inProgress', startedAt: new Date().toISOString(), items: [
+        { id: 'initial-user', type: 'userMessage', content: '帮我检查配置' },
+        { id: 'assistant-choices', type: 'agentMessage', text: question,
+          questions: [{ title: question, options: [{ label: '默认配置' }] }], delivery: 'async' },
+      ],
+    }] }
+    const x = await newScenario({ width, thread }), page = x.page
+    x.state.running = true
+    x.state.runningTurnId = turnId
+    x.state.echoHold = true
+    const choices = page.locator('[aria-label="助手提出的选择题"]')
+    await choices.getByRole('button', { name: '其他答案（没有合适选项时填写）', exact: true }).click()
+    await choices.locator('textarea').evaluate((element, data) => {
+      const clipboard = new DataTransfer()
+      clipboard.items.add(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], 'image.png', { type: 'image/png' }))
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }))
+    }, fixtureImage)
+    await choices.locator('.question-answer-images img').waitFor()
+    await startObservation(page)
+    await choices.getByRole('button', { name: '发送并继续', exact: true }).click()
+    const body = await waitForBody(x, 'choice submit')
+    assert.equal(body.text, `1. ${question}\n答：已附加图片`)
+    assert.equal(body.images.length, 1)
+    const item = { id: 'server-choice-answer', type: 'userMessage', createdAt: new Date().toISOString(), content: [
+      { type: 'text', text: body.text },
+      { type: 'localImage', path: '/qa/images/upload-uuid.png', name: 'upload-uuid.png',
+        mediaType: body.images[0].mediaType, data: body.images[0].data },
+    ] }
+    const echo = () => {
+      for (const method of ['item/started', 'item/completed']) x.emit({ type: 'notification', method,
+        params: { threadId: thread.id, turnId, item } })
+    }
+    if (order === 'socket-first') {
+      echo()
+      await page.waitForFunction(() => document.querySelectorAll('.chat-message--user').length === 2)
+    }
+    x.emit({ type: 'turn.delivery', request_id: body.id, params: { threadId: thread.id, turnId } })
+    x.state.echoRelease()
+    if (order === 'http-first') {
+      await page.waitForFunction(() => document.querySelectorAll('.chat-message--user').length === 2)
+      echo()
+    }
+    await assertSingleImageThroughout(page, 2)
+    assert.equal(x.writes.filter(write => write.path.endsWith('/submit')).length, 1, 'one choice answer is sent once')
+    x.state.threads.find(entry => entry.id === thread.id).turns[0].items.push(item)
+    await page.reload()
+    await page.waitForFunction(() => document.querySelectorAll('.chat-message--user').length === 2)
+    assert.equal(await page.locator('.chat-message--user').last().locator('img').count(), 1)
+    assert.ok((await page.locator('.chat-message--user').last().innerText()).includes(body.text))
+    await x.context.close()
+    console.log(`choice image echo: ${order} passed at ${width}px`)
+  }
+
   // New turn: the live event arrives before the submit HTTP response.
   {
     const x = await newScenario({ width: 1280, thread: { ...harnessThread, slot: 0 } }), page = x.page

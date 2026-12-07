@@ -1,9 +1,10 @@
-import { AlertTriangle, Check, Copy, FileText, RefreshCw, UsersRound } from 'lucide-react'
+import { AlertTriangle, Check, Copy, FileText, RefreshCw, UsersRound } from './common/Icons'
 import { memo, useMemo } from 'react'
 import { type CodexActivityTimelineEntry, type CodexFileChange, type CodexOperation } from '../hooks/useDevWisp'
 import { useStreamingTextReveal } from '../hooks/useStreamingTextReveal'
 import { isLegacyTeamPrompt } from '../lib/legacyTeamPrompt'
-import { type CodexImageAttachment, type CodexMessage } from '../lib/devwispClient'
+import { type CodexDocumentAttachment, type CodexImageAttachment, type CodexMessage } from '../lib/devwispClient'
+import { createMessageQuoteDocument, readMessageQuote } from '../lib/messageQuote'
 import { parseAssistantChoiceContent, type MessageChoiceGroup } from '../lib/messageChoices'
 import { type TranslationPreferences } from '../lib/translationPreferences'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
@@ -14,13 +15,19 @@ import { type ChatEngine, type ChoiceReplyDelivery, type ComposerMenuOption } fr
 import { ChatOperationLog, formatTurnDuration } from './ChatStatusBar'
 import { HarnessTurnDetails } from './HarnessTurnDetails'
 import { ImagePreviewButton } from './ImagePreviewButton'
+import { useHistoryImageAnnotation, type HistoryImageAnnotationDraft } from '../features/composer/annotation/HistoryImageAnnotation'
 import { MessageChoiceForm } from './MessageChoiceForm'
 import { MessageContent } from './MessageContent'
 import { MessageFileLinks } from './MessageFileLink'
+import { MessageQuoteMenu } from './MessageQuoteMenu'
+import { MessageQuoteCard } from './MessageQuoteCard'
 import { AssistantFormattingContext, AssistantMessageContext } from './MessageFormattingContext'
 import { PastedTablePreview } from './PastedTablePreview'
 import { sourcesFromOperations, type WebSource } from '../lib/webActivity'
 import { WebSources } from './WebSources'
+import { PlanMessageContext, type PlanDraftBinding } from '../features/artifacts/PlanMessageContext'
+import { MessagePlanPreviews, PlanSelectionCard } from '../features/artifacts/PlanPreview'
+import { planSetsFromText, readPlanSelection } from '../features/artifacts/planModel'
 
 function formatMessageTimestamp(value: string | undefined) {
   if (!value) return null
@@ -28,7 +35,7 @@ function formatMessageTimestamp(value: string | undefined) {
   return Number.isNaN(date.getTime()) ? null : dateFormatters[getUiLanguage()].messageTimestamp.format(date)
 }
 
-export const MessageBubble = memo(function MessageBubble({ token, cwd, translation, translationRevision, message, originalTextOverride, assistantName, operations, fileChanges, activityTimeline, showOperations, showSources, sources, choiceVisible, choiceEnabled, choiceGroupFilter, onUseChoices, onSendChoices, assistantModelOptions, copyFeedback, onCopy, onResend, resendingMessageId, canResend, onToggleDetails, onOpenFile, onOpenImage, assistantDisplayName, assistantEngineOverride }: {
+export const MessageBubble = memo(function MessageBubble({ token, cwd, translation, translationRevision, message, originalTextOverride, assistantName, operations, fileChanges, activityTimeline, showOperations, showSources, sources, choiceVisible, choiceEnabled, choiceGroupFilter, onUseChoices, onSendChoices, assistantModelOptions, copyFeedback, onCopy, onQuote, onResend, resendingMessageId, canResend, onToggleDetails, onOpenFile, onOpenImage, assistantDisplayName, assistantEngineOverride, annotationDraft, planDraft }: {
   token: string
   cwd?: string
   translation: TranslationPreferences
@@ -56,22 +63,38 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
   assistantModelOptions: ComposerMenuOption[]
   copyFeedback: string | null
   onCopy: (message: CodexMessage, displayedText?: string) => void | Promise<void>
+  onQuote?: (quote: CodexDocumentAttachment, images: CodexImageAttachment[]) => boolean
   onResend: (message: CodexMessage) => boolean | Promise<boolean>
   resendingMessageId: string | null
   canResend: boolean
   onToggleDetails?: () => void
   onOpenFile: (path: string, diff?: string) => void
   onOpenImage: (path: string) => void
+  annotationDraft?: HistoryImageAnnotationDraft
+  planDraft?: PlanDraftBinding
 }) {
   useUiLanguage()
+  const planSets = useMemo(() => message.role === 'assistant' ? planSetsFromText(message.text) : [], [message.role, message.text])
+  const planHost = useMemo(() => message.role === 'assistant' ? { sets: planSets, draft: planDraft, streaming: Boolean(message.streaming),
+    source: { threadId: planDraft?.threadId ?? '', messageId: message.id, turnId: message.turnId } } : null, [planSets, planDraft, message.role, message.streaming, message.id, message.turnId])
+  const annotateHistory = useHistoryImageAnnotation(annotationDraft)
   const previewImages = useMemo(() => message.images?.map((image) => ({ src: image.previewUrl, name: image.name })), [message.images])
   // Whole-message copy waits for the turn; rendered tables and closed code blocks can be copied immediately.
   const showCopyAction = !message.streaming && Boolean(message.text || message.documents?.length || message.images?.length)
-  const resendImages = message.role === 'user' ? resendImageAttachments(message.images) : []
+  const quoteImages = useMemo(() => resendImageAttachments(message.images), [message.images])
+  const resendImages = message.role === 'user' ? quoteImages : []
   const resendingThisMessage = resendingMessageId === message.id
   const renderCopyAction = (displayedText: string, includeResend = false) => showCopyAction ? <div className="chat-message__actions">
-    {includeResend ? <button className="chat-message__resend" type="button" onClick={() => void onResend(message)} disabled={!canResend || !resendImages || resendingMessageId !== null} aria-label={ui('重新发送')} title={ui('重新发送')}><RefreshCw className={resendingThisMessage ? 'spin' : undefined} size={13} /></button> : null}
+    {includeResend ? <button className="chat-message__resend" type="button" onClick={() => void onResend(message)} disabled={!canResend || !resendImages || resendingMessageId !== null} aria-label={ui('重新发送')} data-tooltip={ui('重新发送')}><RefreshCw className={resendingThisMessage ? 'spin' : undefined} size={13} /></button> : null}
     <button type="button" onClick={() => void onCopy(message, displayedText)}>{copyFeedback && copyFeedback !== '复制失败' ? <Check size={13} /> : <Copy size={13} />}{copyFeedback ? uiMessage(copyFeedback) : ui('复制')}</button>
+    {onQuote ? <MessageQuoteMenu images={quoteImages} quote={{
+      text: [displayedText.trim() ? displayedText : '',
+        ...(message.images?.map((image) => uiFormat('[图片：{0}]', image.name)) ?? []),
+        ...(message.documents?.map((document) => uiFormat('[附件：{0}]', document.name)) ?? []),
+      ].filter(Boolean).join('\n\n').replace(/\r\n?/g, '\n'),
+      author: message.role === 'user' ? ui('你') : assistantDisplayName ?? assistantName,
+      role: message.role,
+    }} onQuote={(quote, images) => onQuote(createMessageQuoteDocument(quote), images)} /> : null}
   </div> : null
   const sentAtLabel = formatMessageTimestamp(message.sentAt)
   const replyStartedAtLabel = formatMessageTimestamp(message.role === 'assistant' ? message.replyStartedAt : undefined)
@@ -130,16 +153,21 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
     <MessageFileLinks token={token} cwd={cwd} enabled={message.role === 'assistant'}>
       <AssistantMessageContext.Provider value={message.role === 'assistant'}>
         <AssistantFormattingContext.Provider value={message.role === 'assistant'}>
+          <PlanMessageContext.Provider value={planHost}>
           <article className={`chat-message chat-message--${message.role}`} data-message-id={message.id}>
             <span className="chat-message__avatar">{message.role === 'user' ? ui('你') : 'C'}</span>
             <div className="chat-message__body">
               <div className="chat-message__meta">
                 {message.role === 'assistant' ? <strong className={`chat-message__assistant-name chat-message__assistant-name--${assistantEngine === 'claude-code' ? 'claude' : assistantEngine === 'deepseek-harness' ? 'deepseek' : 'codex'}`}><EngineBrandIcon engine={assistantEngine} size={14} />{assistantDisplayName ?? assistantName}</strong> : null}
-                {message.role === 'assistant' && sentAtLabel ? <time className="chat-message__timing" aria-live="off" dateTime={message.sentAt} title={message.sentAt ? new Date(message.sentAt).toLocaleString(getUiLanguage()) : undefined}>{ui("发送")} {sentAtLabel}</time> : replyStartedAtLabel ? <time className="chat-message__timing" aria-live="off" dateTime={message.replyStartedAt} title={message.replyStartedAt ? new Date(message.replyStartedAt).toLocaleString(getUiLanguage()) : undefined}>{ui("开始")} {replyStartedAtLabel}</time> : null}
+                {message.role === 'assistant' && sentAtLabel ? <time className="chat-message__timing" aria-live="off" dateTime={message.sentAt} data-tooltip={message.sentAt ? new Date(message.sentAt).toLocaleString(getUiLanguage()) : undefined}>{ui("发送")} {sentAtLabel}</time> : replyStartedAtLabel ? <time className="chat-message__timing" aria-live="off" dateTime={message.replyStartedAt} data-tooltip={message.replyStartedAt ? new Date(message.replyStartedAt).toLocaleString(getUiLanguage()) : undefined}>{ui("开始")} {replyStartedAtLabel}</time> : null}
                 {!message.streaming && message.replyDurationMs !== undefined ? <time className="chat-message__timing" aria-live="off">{ui("用时")} {formatTurnDuration(message.replyDurationMs)}</time> : null}
               </div>
-              {message.images?.length ? <div className="chat-message__images">{message.images.map((image, index) => <ImagePreviewButton key={`${image.name}-${index}`} src={image.previewUrl} name={image.name} gallery={previewImages} imageIndex={index} />)}</div> : null}
-              {message.documents?.map((document, index) => document.name === 'pasted-table.md' && !document.sourceFileId
+              {message.images?.length ? <div className="chat-message__images">{message.images.map((image, index) => <ImagePreviewButton key={`${image.name}-${index}`} src={image.previewUrl} name={image.name} gallery={previewImages} imageIndex={index} onAnnotate={annotateHistory ? (selected, imageIndex, trigger) => annotateHistory({ ...selected, imageIndex, messageId: message.id }, trigger) : undefined} />)}</div> : null}
+              {message.documents?.map((document, index) => readPlanSelection(document)
+                ? <PlanSelectionCard key={`${document.name}-${index}`} document={document} />
+                : readMessageQuote(document)
+                ? <MessageQuoteCard key={`${document.name}-${index}`} document={document} onToggle={onToggleDetails} />
+                : document.name === 'pasted-table.md' && !document.sourceFileId
                 ? <PastedTablePreview key={`${document.name}-${index}`} content={document.content} maxRows={60} />
                 : <div className="message-document" key={`${document.name}-${document.sourceFileId ?? index}`}><FileText size={15} /><span><strong>{document.name}</strong><small>{document.sourceFileId ? ui('原始文件 · Codex 读取原件') : uiFormat("{0} 个字符", document.charCount.toLocaleString())}</small></span></div>)}
               {message.role === 'user' && isLegacyTeamPrompt(message.text)
@@ -147,6 +175,7 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
                 : message.role === 'assistant' && (translateAssistant || !message.streaming)
                   ? <AssistantTranslation token={token} text={translateAssistant ? completedAssistantText : message.text} preferences={translation} revision={translationRevision} streaming={Boolean(message.streaming)} questions={translateAssistant ? structuredQuestions ?? undefined : undefined} choiceEnabled={choiceEnabled} onUseChoices={onUseChoices} onSendChoices={onSendChoices} renderCopyAction={renderCopyAction} onToggleDetails={onToggleDetails} renderText={renderReplyText}>{translateAssistant ? renderReplyText(completedAssistantText) : bodyContent}</AssistantTranslation>
                   : bodyContent}
+              <MessagePlanPreviews />
               {message.role === 'assistant' && (showSources ?? showOperations) ? <WebSources sources={sources ?? sourcesFromOperations(operations)} /> : null}
               {originalUserText ? <details className="chat-message__alternate-text"><summary>{showTranslatedUser ? ui('查看中文原文') : ui('查看英文发送内容')}</summary><MessageContent text={showTranslatedUser ? originalUserText : message.text} hideStandaloneSeparators={false} preferWebUrlLabel={false} /></details> : null}
               {message.harness ? <HarnessTurnDetails value={message.harness} streaming={message.streaming} onToggleDetails={onToggleDetails} /> : null}
@@ -161,11 +190,12 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
             ) : null}
             {message.role === 'user' && (sentAtLabel || showCopyAction) ? (
               <div className="chat-message__footer">
-                {sentAtLabel ? <time className="chat-message__sent-at" dateTime={message.sentAt} title={message.sentAt ? new Date(message.sentAt).toLocaleString(getUiLanguage()) : undefined}>{ui("发送")} {sentAtLabel}</time> : null}
+                {sentAtLabel ? <time className="chat-message__sent-at" dateTime={message.sentAt} data-tooltip={message.sentAt ? new Date(message.sentAt).toLocaleString(getUiLanguage()) : undefined}>{ui("发送")} {sentAtLabel}</time> : null}
                 {renderCopyAction(displayedUserText, true)}
               </div>
             ) : null}
           </article>
+          </PlanMessageContext.Provider>
         </AssistantFormattingContext.Provider>
       </AssistantMessageContext.Provider>
     </MessageFileLinks>

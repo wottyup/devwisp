@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ChevronDown, LoaderCircle, Plus, Save, Trash2 } from 'lucide-react'
+import { ChevronDown, LoaderCircle, Plus, Save, Trash2 } from './common/Icons'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { TranslationSelect } from './TranslationSelect'
 import {

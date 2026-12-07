@@ -46,7 +46,7 @@ class AppUpdateDownloadTest {
 
     private fun partial(spec: AppUpdateSpec) = File(directory, spec.file(directory).name + ".part")
 
-    @Test fun appRequestSendsAuthenticationAndPublishesOnlyTheVerifiedCompleteApk() {
+    @Test fun publicRequestOmitsAuthenticationAndPublishesOnlyTheVerifiedCompleteApk() {
         val authorization = AtomicReference<String>()
         val encoding = AtomicReference<String>()
         val spec = fixture {
@@ -55,11 +55,11 @@ class AppUpdateDownloadTest {
             it.reply(200, payload)
         }
         val phases = mutableListOf<AppUpdatePhase>()
-        val result = AppUpdateTransfer(client).download(spec, directory, "Bearer fixture-update") {
+        val result = AppUpdateTransfer(client).download(spec, directory) {
             phases += it.phase
             if (it.phase != AppUpdatePhase.READY) assertFalse(spec.file(directory).exists())
         }
-        assertEquals("Bearer fixture-update", authorization.get())
+        assertNull(authorization.get())
         assertEquals("identity", encoding.get())
         assertArrayEquals(payload, result.readBytes())
         assertFalse(partial(spec).exists())
@@ -81,18 +81,34 @@ class AppUpdateDownloadTest {
                 it.reply(206, payload.copyOfRange(prefix, payload.size))
             }
         }
-        assertThrows(IOException::class.java) { AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {} }
+        assertThrows(IOException::class.java) { AppUpdateTransfer(client).download(spec, directory) {} }
         assertFalse(spec.file(directory).exists())
         assertEquals(prefix.toLong(), partial(spec).length())
-        val result = AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {}
+        val result = AppUpdateTransfer(client).download(spec, directory) {}
         assertEquals("bytes=$prefix-", range.get())
         assertArrayEquals(payload, result.readBytes())
+    }
+
+    @Test fun releaseAssetRedirectsDownloadWithoutSendingComputerCredentials() {
+        val authorization = AtomicReference<String>()
+        FixtureServer {
+            authorization.set(it.requestHeaders.getFirst("Authorization"))
+            it.reply(200, payload)
+        }.use { assetServer ->
+            val spec = fixture {
+                assertNull(it.requestHeaders.getFirst("Authorization"))
+                it.responseHeaders.add("Location", "http://127.0.0.1:${assetServer.port}/signed-asset.apk")
+                it.reply(302, byteArrayOf())
+            }
+            assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory) {}.readBytes())
+            assertNull(authorization.get())
+        }
     }
 
     @Test fun serverIgnoringRangeRestartsInsteadOfAppendingTheFullFile() {
         val spec = fixture { it.reply(200, payload) }
         partial(spec).writeBytes(payload.copyOf(8192))
-        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {}.readBytes())
+        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory) {}.readBytes())
     }
 
     @Test fun anInvalidResumeRangeCannotPublishOrOverwritePartialData() {
@@ -101,7 +117,7 @@ class AppUpdateDownloadTest {
             it.reply(206, payload)
         }
         partial(spec).writeBytes(payload.copyOf(8192))
-        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {} }
+        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory) {} }
         assertEquals(8192L, partial(spec).length())
         assertFalse(spec.file(directory).exists())
     }
@@ -109,18 +125,18 @@ class AppUpdateDownloadTest {
     @Test fun checksumAndOversizedResponsesNeverBecomeInstallableFiles() {
         val content = AtomicReference(payload.copyOf().apply { this[0] = 42 })
         val spec = fixture { it.reply(200, content.get()) }
-        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {} }
+        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory) {} }
         assertFalse(partial(spec).exists())
         assertFalse(spec.file(directory).exists())
         content.set(payload + byteArrayOf(1))
-        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {} }
+        assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory) {} }
         assertFalse(spec.file(directory).exists())
     }
 
-    @Test fun expiredPairingIsReportedWithoutWritingTheErrorBodyAsAnApk() {
+    @Test fun restrictedPublicDownloadsDoNotWriteTheErrorBodyAsAnApk() {
         val spec = fixture { it.reply(401, "unauthorized".toByteArray()) }
-        val failure = assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {} }
-        assertEquals("配对已失效，请重新连接电脑", failure.messageKey)
+        val failure = assertThrows(AppUpdateFailure::class.java) { AppUpdateTransfer(client).download(spec, directory) {} }
+        assertEquals("更新下载受限，请稍后重试", failure.messageKey)
         assertFalse(spec.file(directory).exists())
         assertFalse(partial(spec).exists())
     }
@@ -129,7 +145,7 @@ class AppUpdateDownloadTest {
         val spec = fixture { it.reply(200, payload) }
         val transfer = AppUpdateTransfer(client)
         assertThrows(IOException::class.java) {
-            transfer.download(spec, directory, "Bearer fixture") { if (it.bytes > 0) transfer.cancel() }
+            transfer.download(spec, directory) { if (it.bytes > 0) transfer.cancel() }
         }
         assertFalse(spec.file(directory).exists())
         assertFalse(partial(spec).exists())
@@ -139,11 +155,11 @@ class AppUpdateDownloadTest {
         val attempts = AtomicInteger()
         val spec = fixture { attempts.incrementAndGet(); it.reply(200, payload) }
         spec.file(directory).writeBytes(payload)
-        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {}.readBytes())
+        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory) {}.readBytes())
         assertEquals(0, attempts.get())
         spec.file(directory).delete()
         partial(spec).writeBytes(payload)
-        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory, "Bearer fixture") {}.readBytes())
+        assertArrayEquals(payload, AppUpdateTransfer(client).download(spec, directory) {}.readBytes())
         assertEquals(0, attempts.get())
     }
 

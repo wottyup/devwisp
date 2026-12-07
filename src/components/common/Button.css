@@ -1,0 +1,43 @@
+/* Dark neutral fill is reserved for controls that are currently selected. */
+:is(.remote-shell--theme-dark, .app-root--theme-dark) {
+  --app-button-selected-surface: #2c2c2e;
+  --app-button-selected-text: #f2f2f7;
+}
+
+/* Opening the terminal uses the filled surface without an extra selection edge.
+   Keep the border space stable and leave keyboard focus feedback intact. */
+:is(.remote-shell--theme-dark, .app-root--theme-dark) .terminal-open-button[aria-expanded="true"] {
+  border-color: transparent;
+}
+
+/* Terminal tools and close actions stay visibly filled even without selection. */
+:is(.remote-shell--theme-dark, .app-root--theme-dark)
+:is(button, input[type="button"], input[type="submit"], input[type="reset"], [role="button"]):is(.terminal-open-button, .terminal-dialog button, .terminal-context-menu button,
+  .pane-close-button, .app-drawer__close, .workspace-explorer__close,
+  .workspace-file-search__icon, .workspace-pane-tab__close, .web-sources__close,
+  .chat-overlay-panel__close, .remote-sidebar__close, .thread-completion-toast__close,
+  .icon-button[aria-label^="关闭"], .icon-button[aria-label^="Close"],
+  .icon-button[aria-label="返回对话"]):not(:where(
+    .message-composer *, .composer-menu__popover *, .composer-schedule-panel *
+  )) {
+  background: var(--app-button-selected-surface) !important;
+  color: var(--app-button-selected-text) !important;
+}
+
+:is(.remote-shell--theme-dark, .app-root--theme-dark)
+:is(button, input[type="button"], input[type="submit"], input[type="reset"], [role="button"], .attach-button, .sidebar-settings):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [aria-current="page"], [aria-expanded="true"], [class*="--active"], [class*="--selected"], [class*="--enabled"]):not(:where(
+  .thread-row, .thread-list__section-toggle, .workspace-pane-tab,
+  .workspace-explorer__entry, .workspace-explorer__breadcrumb,
+  .composer-file-change-summary__file, .composer-file-change-summary__toggle,
+  .image-preview-button, .composer-image, .theme-option,
+  .theme-background-framing__preview,
+  .message-composer *, .composer-menu__popover *, .composer-schedule-panel *,
+  [class*="--primary"], [class*="--danger"], [class*="__danger"],
+  [class*="__delete"], [class*="__remove"], [data-variant="destructive"],
+  .send-button, .pair-submit,
+  .approval-card__actions button, .thread-delete-dialog__actions > button:last-child,
+  .s2-command-palette__results button
+)) {
+  background: var(--app-button-selected-surface) !important;
+  color: var(--app-button-selected-text) !important;
+}

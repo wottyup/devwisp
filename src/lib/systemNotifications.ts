@@ -1,3 +1,5 @@
+import { createOnlineNotificationDelivery } from '../features/connectivity/onlineNotifications'
+
 export interface AndroidNotificationBridge {
   changeEndpoint?: () => void
   copyToClipboard?: (text: string) => boolean
@@ -73,34 +75,15 @@ export async function requestSystemNotificationPermission(): Promise<boolean> {
   }
 }
 
-export function sendSystemNotification(title: string, body: string, threadId: string, eventKey: string) {
-  const android = window.DevWispAndroid
-  if (android?.showSystemNotification) {
-    try {
-      if (android.isAppInBackground && !android.isAppInBackground()) return false
-      return android.showSystemNotification(title, body, threadId, eventKey)
-    } catch {
-      return false
-    }
-  }
+let onlineDelivery: ReturnType<typeof createOnlineNotificationDelivery> | undefined
 
-  if (document.visibilityState !== 'hidden') return false
-  if (!window.isSecureContext || !('Notification' in window) || Notification.permission !== 'granted') return false
-  try {
-    const notification = new Notification(title, {
-      body,
-      icon: '/devwisp-mark.png',
-      tag: eventKey,
-    })
-    notification.onclick = () => {
-      window.focus()
-      notifyThreadOpenedBySystem(threadId)
-      notification.close()
-    }
-    return true
-  } catch {
-    return false
-  }
+/** Compatibility for existing callers; new sources use NotificationDelivery.notify. */
+export function sendSystemNotification(title: string, body: string, threadId: string, eventKey: string) {
+  onlineDelivery ??= createOnlineNotificationDelivery(source => notifyThreadOpenedBySystem(source.threadId))
+  return onlineDelivery.deliver({
+    id: eventKey, dedupeKey: eventKey, kind: 'legacy', occurredAt: Date.now(), title, summary: body,
+    source: { connectionId: window.location.origin, threadId },
+  }, { enabled: true, content: 'summary' }).status === 'accepted'
 }
 
 export function notifyThreadOpenedBySystem(threadId: string) {

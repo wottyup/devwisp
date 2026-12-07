@@ -1,0 +1,29 @@
+.composer-new-thread-trigger { position: relative; }
+.composer-new-thread-trigger__plus { position: absolute; right: 2px; bottom: 2px; border-radius: 50%; background: var(--panel, #15171c); }
+.composer-new-thread-fan { position: fixed; z-index: 460; width: 0; height: 0; overflow: visible; pointer-events: none; font-size: 11px; }
+.composer-new-thread-fan__item { position: absolute; left: 0; top: 0; display: flex; width: 68px; height: 54px; flex-direction: column; align-items: center; gap: 3px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; pointer-events: auto; translate: calc(var(--fan-x) - 34px) calc(var(--fan-y) - 17px); }
+.composer-new-thread-fan__icon { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border: 1px solid var(--fan-line); border-radius: 50%; background: var(--fan-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 16%); transition: transform 140ms cubic-bezier(.16, 1, .3, 1), border-color 140ms; }
+.composer-new-thread-fan__label { display: block; max-width: 84px; padding: 1px 4px; border-radius: 4px; background: var(--fan-surface); line-height: 15px; white-space: nowrap; }
+.composer-new-thread-fan__item[data-current="true"] .composer-new-thread-fan__icon { border-color: var(--fan-accent); }
+.composer-new-thread-fan__item:hover:not(:disabled) .composer-new-thread-fan__icon { transform: scale(1.06); border-color: var(--fan-accent); }
+.composer-new-thread-fan__item:focus-visible { outline: none; }
+.composer-new-thread-fan__item:focus-visible .composer-new-thread-fan__icon { outline: 2px solid var(--fan-accent); outline-offset: 3px; }
+.composer-new-thread-fan__item:disabled { opacity: .42; cursor: not-allowed; }
+.composer-new-thread-fan[data-open="true"] .composer-new-thread-fan__item { animation: composer-new-thread-fan-in 240ms cubic-bezier(.16, 1, .3, 1) var(--fan-delay) both; }
+.composer-new-thread-fan[data-open="false"] .composer-new-thread-fan__item { pointer-events: none; animation: composer-new-thread-fan-out 150ms cubic-bezier(.25, 1, .5, 1) both; }
+.composer-new-thread-error { max-width: 220px; color: #e28175; font-size: 12px; }
+.composer-new-thread-fan.remote-shell--theme-pixel .composer-new-thread-fan__icon { border-radius: 0; }
+.composer-new-thread-fan.remote-shell--theme-retro .composer-new-thread-fan__icon { border-radius: 4px; box-shadow: 2px 2px 0 rgb(0 0 0 / 20%); }
+@keyframes composer-new-thread-fan-in {
+  from { opacity: 0; transform: translate(calc(-1 * var(--fan-x)), calc(-1 * var(--fan-y))) scale(.35); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes composer-new-thread-fan-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate(calc(-1 * var(--fan-x)), calc(-1 * var(--fan-y))) scale(.35); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-new-thread-fan[data-open] .composer-new-thread-fan__item { animation: none; }
+  .composer-new-thread-fan__icon { transition: none; }
+  .composer-new-thread-fan[data-open="false"] { visibility: hidden; }
+}

@@ -1,6 +1,6 @@
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useId, useState, type FormEvent } from 'react'
-import { Languages, LoaderCircle } from 'lucide-react'
+import { Languages, LoaderCircle } from './common/Icons'
 import { devwispClient, type TranslationApiProtocol, type TranslationConfigInput, type TranslationConfigResponse, type TranslationProvider } from '../lib/devwispClient'
 import type { TranslationPreferences } from '../lib/translationPreferences'
 import { TranslationSelect } from './TranslationSelect'

@@ -1,0 +1,10 @@
+.common-tooltip { pointer-events: none; position: fixed; inset: auto; z-index: 160; display: grid; gap: 4px; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100dvw - 16px)); max-height: calc(100dvh - 16px); margin: 0; overflow: auto; padding: 8px 11px; border: 1px solid var(--line, #3c414c); border-radius: 8px; background: var(--panel, #15171c); color: #e9ebef; box-shadow: 0 4px 16px #0003; font-family: inherit; font-size: calc(13px + var(--mobile-font-offset, 0px)); font-weight: 500; line-height: 1.5; letter-spacing: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.common-tooltip__content { min-width: 0; }
+.common-tooltip small { color: var(--muted, currentColor); font-size: .85em; }
+.common-tooltip[data-theme="dark"] { background: #2c2c2e; }
+.common-tooltip[data-theme="light"] { background: var(--panel, #f5f5f5); color: #202020; }
+.common-tooltip[data-theme="warm"] { background: var(--panel, #fbf6ef); color: #40362c; }
+.common-tooltip[data-theme="custom"] { border-color: var(--custom-theme-border); background: color-mix(in srgb, var(--custom-theme-module-color) 92%, var(--custom-theme-menu-shade)); color: var(--custom-theme-text-color); }
+.common-tooltip[data-theme="retro"] { border-radius: 0; background: var(--panel, #ededed); color: #20252b; box-shadow: none; }
+.common-tooltip[data-theme="pixel"] { border-radius: 0; background: var(--panel, #252a37); color: var(--pixel-text, #e8eaf0); box-shadow: none; }
+.common-tooltip[data-theme="chinese-retro"] { background: var(--panel, #e8f3f5); color: #293c39; }

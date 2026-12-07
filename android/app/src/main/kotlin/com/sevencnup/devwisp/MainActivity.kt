@@ -1,5 +1,8 @@
 package com.sevencnup.devwisp
 
+import com.google.zxing.client.android.Intents
+import com.google.zxing.integration.android.IntentIntegrator
+
 import android.animation.ValueAnimator
 import android.Manifest
 import android.app.Activity
@@ -890,7 +893,6 @@ class MainActivity : Activity() {
     private var translatedInputEntries = JSONArray()
     private var translatedInputMarker = ""
     private var translatedInputFetchInFlight = false
-    private data class LocalAndroidUpdate(val version: String, val filename: String, val sizeBytes: Long, val sha256: String)
     private data class AndroidUpdateDownloadSnapshot(val status: Int, val reason: Int, val bytes: Long, val total: Long)
     private data class AndroidUpdateDownloadUi(
         val id: Long, val dialog: Dialog, val status: TextView, val progress: ProgressBar, val details: TextView,
@@ -913,6 +915,10 @@ class MainActivity : Activity() {
         val restoreDraftOnFailure: Boolean = true,
     )
     private val connectionProfiles = mutableListOf<ConnectionProfile>()
+    private var pendingQrConnectionName = ""
+    private var qrPairingInProgress = false
+    private var qrPairingDialog: Dialog? = null
+    private val qrPairingClient by lazy { PairingLinkClient() }
     private val draftFilesByScope = mutableMapOf<String, MutableList<JSONObject>>()
     private val pendingUserMessages = mutableMapOf<String, MutableList<JSONObject>>()
     private val unconfirmedSubmissions = mutableMapOf<String, UnconfirmedSubmission>()
@@ -1067,6 +1073,7 @@ class MainActivity : Activity() {
     }
     private var pendingWebDownload: PendingWebDownload? = null
     private var pendingChatDownload: ChatFileDownload? = null
+    private var chatFileActionsDialog: Dialog? = null
     private var webDownloadsDialog: Dialog? = null
     private var sidebarHost: EdgeDrawerHost? = null
     private var sidebarLongPressActive = false
@@ -1413,6 +1420,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingQrConnectionName = savedInstanceState?.getString("qrConnectionName").orEmpty()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         applySystemBarTheme()
 
@@ -1516,6 +1524,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("qrConnectionName", pendingQrConnectionName)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onPause() {
         tokenUsagePanel?.pause()
         dismissComposerPreferences()
@@ -1554,6 +1567,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        qrPairingDialog?.dismiss()
+        qrPairingDialog = null
+        chatFileActionsDialog?.dismiss()
         tokenUsagePanel?.close()
         tokenUsagePanel = null
         composerFileChangesCleanup?.invoke()
@@ -1756,31 +1772,50 @@ class MainActivity : Activity() {
         })
         card.addView(label("${appDisplayName.uppercase(Locale.ROOT)} · ANDROID", 10, MUTED, true), widthWrap())
         card.addView(label("连接 Dev Wisp", 25, TEXT, true).apply { setPadding(0, dp(8), 0, dp(4)) }, widthWrap())
-        card.addView(label("输入电脑网页地址和终端显示的匹配码。配对信息保存在本机，之后会自动重连。", 13, MUTED).apply {
+        card.addView(label("扫码或粘贴配对链接后会自动连接，无需填写地址和匹配码。配对信息保存在本机，之后会自动重连。", 13, MUTED).apply {
             setLineSpacing(dp(2).toFloat(), 1.2f)
         }, widthWrap())
+
+        card.addView(qrPairingActions(), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
 
         connectionProfiles.filter { it.token.isNotBlank() }.forEach { profile ->
             card.addView(settingsActionRow("切换到 ${profile.name}", profile.endpoint) { switchConnection(profile.id) }, widthWrap())
         }
 
-        card.addView(label("电脑网页地址", 12, SUBTLE, true).apply { setPadding(0, dp(22), 0, dp(6)) }, widthWrap())
-        val address = editField("http://192.168.x.x:26546", endpoint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        address.setSingleLine(true)
-        card.addView(address, LinearLayout.LayoutParams(MATCH, dp(48)))
-        card.addView(label("匹配码", 12, SUBTLE, true).apply { setPadding(0, dp(13), 0, dp(6)) }, widthWrap())
-        val code = editField("输入电脑终端显示的匹配码", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        code.setSingleLine(true)
-        card.addView(code, LinearLayout.LayoutParams(MATCH, dp(48)))
-        val connect = actionButton("检测并连接")
-        card.addView(connect, LinearLayout.LayoutParams(MATCH, dp(46)).apply { topMargin = dp(14) })
         val status = label(message.orEmpty(), 12, if (message == null) MUTED else ERROR).apply {
+            visibility = if (message.isNullOrBlank()) View.GONE else View.VISIBLE
             setPadding(0, dp(12), 0, 0)
             setLineSpacing(dp(2).toFloat(), 1.2f)
         }
         card.addView(status, widthWrap())
-        card.addView(label("手机需要能访问电脑上的 Dev Wisp 服务。地址和配对码只用于本机连接。", 11, MUTED).apply {
-            setPadding(0, dp(24), 0, 0)
+
+        val manualForm = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val manualButton = dialogTextButton("手动输入地址和匹配码", ACCENT) {}.apply {
+            background = rounded(PANEL_INSET, dp(9), BORDER, dp(1))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        manualButton.setOnClickListener {
+            manualForm.visibility = View.VISIBLE
+            manualButton.visibility = View.GONE
+        }
+        card.addView(manualButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        card.addView(manualForm, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        manualForm.addView(label("电脑网页地址", 12, SUBTLE, true).apply { setPadding(0, dp(14), 0, dp(6)) }, widthWrap())
+        val address = editField("http://192.168.x.x:26546", endpoint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        address.setSingleLine(true)
+        manualForm.addView(address, LinearLayout.LayoutParams(MATCH, dp(48)))
+        manualForm.addView(label("匹配码", 12, SUBTLE, true).apply { setPadding(0, dp(13), 0, dp(6)) }, widthWrap())
+        val code = editField("输入电脑终端显示的匹配码", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        code.setSingleLine(true)
+        manualForm.addView(code, LinearLayout.LayoutParams(MATCH, dp(48)))
+        val connect = actionButton("检测并连接")
+        manualForm.addView(connect, LinearLayout.LayoutParams(MATCH, dp(46)).apply { topMargin = dp(14) })
+        manualForm.addView(label("手机需要能访问电脑上的 Dev Wisp 服务。地址和配对码只用于本机连接。", 11, MUTED).apply {
+            setPadding(0, dp(18), 0, 0)
         }, widthWrap())
         connect.setOnClickListener {
             val rawEndpoint = address.text.toString()
@@ -1788,15 +1823,18 @@ class MainActivity : Activity() {
             val normalized = try {
                 RemoteApi.normalizeEndpoint(rawEndpoint)
             } catch (error: Exception) {
+                status.visibility = View.VISIBLE
                 status.text = error.message
                 return@setOnClickListener
             }
             if (pairingCode.isBlank()) {
+                status.visibility = View.VISIBLE
                 status.text = "请输入电脑终端显示的匹配码。"
                 return@setOnClickListener
             }
             connect.isEnabled = false
             connect.text = "正在连接…"
+            status.visibility = View.VISIBLE
             status.setTextColor(MUTED)
             status.text = "正在连接电脑服务并验证配对码…"
             io.execute {
@@ -1818,6 +1856,120 @@ class MainActivity : Activity() {
         }
         setContentView(root)
         installWindowInsets(root)
+    }
+
+    private fun qrPairingActions(onPasteBack: (() -> Unit)? = null, beforeLaunch: () -> Unit = {}): View {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(label("请在 Web 端设置页面连接管理中扫码连接。", 12, MUTED).apply {
+            setLineSpacing(dp(2).toFloat(), 1.15f)
+            setPadding(0, dp(6), 0, dp(9))
+        }, widthWrap())
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(dialogTextButton("扫码连接", TEXT) {
+            beforeLaunch()
+            startQrPairingScanner()
+        }.apply { background = rounded(PANEL_INSET, dp(9), BORDER, dp(1)); isFocusable = true },
+            LinearLayout.LayoutParams(0, dp(46), 1f))
+        actions.addView(dialogTextButton("粘贴配对链接", TEXT) {
+            beforeLaunch()
+            showPairingLinkInput(onBack = onPasteBack)
+        }.apply { background = rounded(PANEL_INSET, dp(9), BORDER, dp(1)); isFocusable = true },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(8) })
+        container.addView(actions, widthWrap())
+        return container
+    }
+
+    private fun startQrPairingScanner(name: String = "") {
+        if (qrPairingInProgress) { showToast("正在连接电脑，请稍候。"); return }
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            showToast("当前设备没有相机，请粘贴配对链接。")
+            showPairingLinkInput(name)
+            return
+        }
+        pendingQrConnectionName = name
+        val integrator = IntentIntegrator(this)
+            .setCaptureActivity(PairingScannerActivity::class.java)
+            .setRequestCode(REQUEST_PAIRING_QR)
+            .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+            .setPrompt(tr("扫描 Web 端设置页面连接管理中的二维码"))
+            .setOrientationLocked(false).setBeepEnabled(false).setBarcodeImageEnabled(false)
+            .addExtra(Intents.Scan.SHOW_MISSING_CAMERA_PERMISSION_DIALOG, false)
+        try { integrator.initiateScan() }
+        catch (_: Exception) {
+            pendingQrConnectionName = ""
+            showToast("无法打开相机，请粘贴配对链接。")
+            showPairingLinkInput(name)
+        }
+    }
+
+    private fun showPairingLinkInput(name: String = "", onBack: (() -> Unit)? = null) {
+        if (qrPairingInProgress) { showToast("正在连接电脑，请稍候。"); return }
+        val input = editField("粘贴 Web 端生成的配对链接", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).apply {
+            setSingleLine(true)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        showInputDialog(
+            "使用配对链接", input, "继续",
+            cancelLabel = if (onBack == null) "返回" else "返回配对方式",
+            onCancel = onBack,
+        ) {
+            val link = try { PairingLink.parse(input.text.toString()) }
+            catch (error: IllegalArgumentException) {
+                input.error = tr(error.message.orEmpty())
+                return@showInputDialog false
+            }
+            input.text?.clear()
+            handler.post { confirmQrPairing(link, name) }
+            true
+        }
+    }
+
+    private fun confirmQrPairing(raw: String, name: String) {
+        val link = try { PairingLink.parse(raw) } catch (error: IllegalArgumentException) {
+            showToast(error.message.orEmpty()); return
+        }
+        confirmQrPairing(link, name)
+    }
+
+    private fun confirmQrPairing(link: PairingLink, name: String) {
+        if (qrPairingInProgress || isFinishing || isDestroyed) return
+        showConfirmDialog("确认连接电脑", "${tr("确认后，App 将获得这台电脑的访问权限。")}\n\n${link.endpoint}", trConnectionAction("连接")) {
+            if (qrPairingInProgress) return@showConfirmDialog
+            qrPairingInProgress = true
+            val generation = connectionGeneration
+            val settingsY = settingsScroll?.scrollY?.takeIf { settingsOverlay != null }
+            val progress = Dialog(this).apply {
+                requestWindowFeature(Window.FEATURE_NO_TITLE)
+                setCancelable(false)
+                setContentView(label("正在扫码连接电脑…", 13, TEXT).apply {
+                    setPadding(dp(22), dp(22), dp(22), dp(22))
+                    background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
+                })
+                show()
+                window?.setBackgroundDrawableResource(android.R.color.transparent)
+            }
+            qrPairingDialog = progress
+            io.execute {
+                val result = runCatching { qrPairingClient.redeem(link) }
+                handler.post {
+                    progress.dismiss()
+                    if (qrPairingDialog === progress) qrPairingDialog = null
+                    qrPairingInProgress = false
+                    if (isFinishing || isDestroyed) return@post
+                    result.onSuccess { newToken ->
+                        val profile = saveConnectionProfile(link.endpoint, newToken, name)
+                        // Save the durable credential before requesting status or conversation data.
+                        persistConnectionProfiles()
+                        if (generation == connectionGeneration) switchConnection(profile, settingsY)
+                        else showToast("新电脑连接已保存，可在连接列表中切换。")
+                    }.onFailure { error ->
+                        showConfirmDialog("扫码连接失败", error.message ?: "扫码连接失败，请重新生成二维码后重试。", "重新扫码") {
+                            startQrPairingScanner(name)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun verifySavedConnection(homeAlreadyOpen: Boolean = false) {
@@ -2995,7 +3147,7 @@ class MainActivity : Activity() {
         }
         searchRow.addView(searchBox, LinearLayout.LayoutParams(0, MATCH, 4f))
         sidebarNewThreadButton = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_new_chat)
+            setPixelAwareImageResource(R.drawable.ic_new_chat)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(5), dp(5), dp(5), dp(5))
             isClickable = true
@@ -6014,7 +6166,7 @@ class MainActivity : Activity() {
                 val target = MessageFileReferences.target(path, fileScope.cwd)
                 val replacement = object : URLSpan(original.url) {
                     override fun onClick(widget: View) {
-                        if (target != null) beginChatFileDownload(ChatFileDownload(fileScope, target))
+                        if (target != null) showChatFileActions(ChatFileDownload(fileScope, target))
                         else showStatus("无法确定文件位置，请使用完整路径")
                     }
                     override fun updateDrawState(paint: android.text.TextPaint) {
@@ -6129,6 +6281,35 @@ class MainActivity : Activity() {
 
     private fun chatDownloadKey(download: ChatFileDownload) =
         listOf(download.scope.endpoint, download.target.cwd.orEmpty(), download.target.path).joinToString("\n")
+
+    private fun showChatFileActions(file: ChatFileDownload) {
+        if (!chatFileScopeIsCurrent(file.scope)) return
+        chatFileActionsDialog?.dismiss()
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val canOpen = MessageFileReferences.canPreview(file.target.name)
+        val content = ChatFileActions(nativeChatUi).create(file.target.name, file.target.path, canOpen,
+            onOpen = {
+                dialog.dismiss()
+                if (canOpen && chatFileScopeIsCurrent(file.scope)) {
+                    showFilePreview(file.target.path, file.target.cwd, file.scope)
+                }
+            },
+            onDownload = {
+                dialog.dismiss()
+                beginChatFileDownload(file)
+            },
+            onClose = { dialog.dismiss() })
+        dialog.setContentView(content)
+        dialog.setOnDismissListener { if (chatFileActionsDialog === dialog) chatFileActionsDialog = null }
+        chatFileActionsDialog = dialog
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(min(dp(340), resources.displayMetrics.widthPixels - dp(32)), WRAP)
+            setGravity(Gravity.CENTER)
+        }
+    }
 
     private fun beginChatFileDownload(download: ChatFileDownload) {
         if (!chatFileScopeIsCurrent(download.scope)) return
@@ -10827,7 +11008,14 @@ class MainActivity : Activity() {
         popup.showAtLocation(root, Gravity.TOP or Gravity.START, x, y)
     }
 
-    private fun showInputDialog(title: String, input: EditText, positiveLabel: String, onPositive: () -> Boolean) {
+    private fun showInputDialog(
+        title: String,
+        input: EditText,
+        positiveLabel: String,
+        cancelLabel: String = "取消",
+        onCancel: (() -> Unit)? = null,
+        onPositive: () -> Boolean,
+    ) {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val card = LinearLayout(this).apply {
@@ -10838,7 +11026,10 @@ class MainActivity : Activity() {
         card.addView(label(title, 15, TEXT, true), widthWrap())
         card.addView(input, LinearLayout.LayoutParams(MATCH, if (input.minLines > 1) dp(112) else dp(46)).apply { topMargin = dp(12) })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        actions.addView(dialogTextButton("取消", MUTED) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dp(38)))
+        actions.addView(dialogTextButton(cancelLabel, MUTED) {
+            dialog.dismiss()
+            onCancel?.invoke()
+        }, LinearLayout.LayoutParams(WRAP, dp(38)))
         actions.addView(dialogTextButton(positiveLabel, ACCENT) {
             if (onPositive()) dialog.dismiss()
         }, LinearLayout.LayoutParams(WRAP, dp(38)).apply { leftMargin = dp(8) })
@@ -11141,7 +11332,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(38), dp(38)))
             connection.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
         }
-        connection.addView(settingsActionRow("添加电脑连接", "输入地址和匹配码") {
+        connection.addView(settingsActionRow("添加电脑连接", "扫码、配对链接或匹配码") {
             showChangeConnectionDialog()
         }, widthWrap())
 
@@ -11606,6 +11797,7 @@ class MainActivity : Activity() {
 
     private fun checkForUpdates() {
         if (updateCheckDialog?.isShowing == true) return
+        discardLegacyUpdateDownload()
         if (prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L) > 0L &&
             compareAppVersions(prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(), BuildConfig.VERSION_NAME) > 0
         ) {
@@ -11614,58 +11806,22 @@ class MainActivity : Activity() {
             checkPendingUpdateDownload()
             return
         }
-        val updateEndpoint = endpoint
-        val updateToken = token
-        if (updateEndpoint.isBlank() || updateToken.isBlank()) {
-            showToast("请先连接电脑，再检查更新")
-            return
-        }
         val progressDialog = showUpdateCheckDialog()
         io.execute {
             try {
-                val client = socketClient.newBuilder().callTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
-                val request = Request.Builder()
-                    .url("$updateEndpoint/api/v1/android/update")
-                    .header("Authorization", "Bearer $updateToken")
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "DevWisp-Android/${BuildConfig.VERSION_NAME}")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (response.code == 404) {
-                        handler.post {
-                            dismissUpdateCheckDialog(progressDialog)
-                            if (!isFinishing && !isDestroyed && endpoint == updateEndpoint) showToast("本机尚无 Android 安装包")
-                        }
-                        return@use
-                    }
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val body = JSONObject(response.body?.string().orEmpty())
-                    val latest = LocalAndroidUpdate(
-                        body.getString("version"), body.getString("filename"), body.getLong("sizeBytes"), body.getString("sha256")
-                    )
-                    if (parseAppVersion(latest.version) == null ||
-                        latest.filename != "devwisp-android-${latest.version}-debug.apk" ||
-                        !latest.sha256.matches(Regex("[0-9a-f]{64}")) || latest.sizeBytes <= 0L
-                    ) throw IOException("Invalid Android update manifest")
-                    handler.post {
-                        dismissUpdateCheckDialog(progressDialog)
-                        if (isFinishing || isDestroyed || endpoint != updateEndpoint || token != updateToken) return@post
-                        when {
-                            compareAppVersions(latest.version, BuildConfig.VERSION_NAME) <= 0 -> showToast("当前已是最新版本")
-                            prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "") == latest.version &&
-                                prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L) > 0L -> {
-                                updateDownloadHidden = false
-                                updateDownloadPromptedId = -1L
-                                checkPendingUpdateDownload()
-                            }
-                            else -> {
-                                val size = formatDownloadSize(latest.sizeBytes)
-                                val message = if (appLanguage == "en")
-                                    "Version ${latest.version} is available ($size). Download it from this computer?"
-                                else "发现版本 ${latest.version}（$size）。从当前电脑下载更新？"
-                                showConfirmDialog(tr("发现新版本"), message, tr("下载更新")) {
-                                    startAndroidUpdateDownload(updateEndpoint, updateToken, latest)
-                                }
+                val latest = AppUpdates().latest(BuildConfig.VERSION_NAME)
+                handler.post {
+                    dismissUpdateCheckDialog(progressDialog)
+                    if (isFinishing || isDestroyed) return@post
+                    when {
+                        latest == null -> showToast("尚无公开发布的 Android 版本")
+                        compareAppVersions(latest.version, BuildConfig.VERSION_NAME) <= 0 -> showToast("当前已是最新版本")
+                        else -> {
+                            val message = if (appLanguage == "en")
+                                "Version ${latest.version} is available. Download the update?"
+                            else "发现版本 ${latest.version}。下载更新？"
+                            showConfirmDialog(tr("发现新版本"), message, tr("下载更新")) {
+                                prepareAndroidUpdateDownload(latest)
                             }
                         }
                     }
@@ -11673,15 +11829,36 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 handler.post {
                     dismissUpdateCheckDialog(progressDialog)
-                    if (!isFinishing && !isDestroyed && endpoint == updateEndpoint) {
-                        showToast(if (error.message == "HTTP 401") "配对已失效，请重新连接电脑" else "检查更新失败，请稍后重试")
+                    if (!isFinishing && !isDestroyed) {
+                        showToast((error as? AppUpdateFailure)?.messageKey ?: "无法连接更新服务，请检查网络后重试")
                     }
                 }
             }
         }
     }
 
-    private fun showUpdateCheckDialog(): Dialog {
+    private fun prepareAndroidUpdateDownload(release: PublishedAppUpdate) {
+        if (updateCheckDialog?.isShowing == true) return
+        val progressDialog = showUpdateCheckDialog("正在准备更新下载…")
+        io.execute {
+            try {
+                val spec = AppUpdates().packageFor(release)
+                handler.post {
+                    dismissUpdateCheckDialog(progressDialog)
+                    if (!isFinishing && !isDestroyed) startAndroidUpdateDownload(spec)
+                }
+            } catch (error: Exception) {
+                handler.post {
+                    dismissUpdateCheckDialog(progressDialog)
+                    if (!isFinishing && !isDestroyed) {
+                        showToast((error as? AppUpdateFailure)?.messageKey ?: "无法读取更新安装包信息，请检查网络后重试")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdateCheckDialog(message: String = "正在检查更新…"): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val content = LinearLayout(this).apply {
@@ -11691,12 +11868,12 @@ class MainActivity : Activity() {
             background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
             addView(ProgressBar(this@MainActivity).apply {
                 isIndeterminate = true
-                contentDescription = tr("正在检查更新…")
+                contentDescription = tr(message)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     indeterminateTintList = ColorStateList.valueOf(ACCENT)
                 }
             }, LinearLayout.LayoutParams(dp(22), dp(22)))
-            addView(label("正在检查更新…", 13, TEXT, true), LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            addView(label(message, 13, TEXT, true), LinearLayout.LayoutParams(WRAP, WRAP).apply {
                 leftMargin = dp(12)
             })
         }
@@ -11720,12 +11897,10 @@ class MainActivity : Activity() {
         if (dialog.isShowing) dialog.dismiss()
     }
 
-    private fun startAndroidUpdateDownload(updateEndpoint: String, updateToken: String, update: LocalAndroidUpdate) {
-        if (endpoint != updateEndpoint || token != updateToken) {
-            showToast("连接已切换，请重新检查更新")
-            return
-        }
+    private fun startAndroidUpdateDownload(update: AppUpdateSpec) {
         if (prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L) > 0L &&
+            isAppUpdateUrl(prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(),
+                prefs.getString(KEY_UPDATE_DOWNLOAD_FILENAME, "").orEmpty(), prefs.getString(KEY_UPDATE_DOWNLOAD_URL, "").orEmpty()) &&
             compareAppVersions(prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(), BuildConfig.VERSION_NAME) > 0
         ) {
             updateDownloadHidden = false
@@ -11737,9 +11912,10 @@ class MainActivity : Activity() {
         prefs.edit().putLong(KEY_UPDATE_DOWNLOAD_ID, id)
             .putString(KEY_UPDATE_DOWNLOAD_VERSION, update.version)
             .putString(KEY_UPDATE_DOWNLOAD_SHA256, update.sha256)
-            .putLong(KEY_UPDATE_DOWNLOAD_SIZE, update.sizeBytes)
+            .putLong(KEY_UPDATE_DOWNLOAD_SIZE, update.size)
             .putString(KEY_UPDATE_DOWNLOAD_FILENAME, update.filename)
-            .putString(KEY_UPDATE_DOWNLOAD_ENDPOINT, updateEndpoint)
+            .putString(KEY_UPDATE_DOWNLOAD_URL, update.url)
+            .remove(KEY_UPDATE_DOWNLOAD_ENDPOINT)
             .putBoolean(KEY_UPDATE_DOWNLOAD_IN_APP, true).apply()
         updateDownloadHidden = false
         updateDownloadPromptedId = -1L
@@ -11747,27 +11923,22 @@ class MainActivity : Activity() {
         checkPendingUpdateDownload()
     }
 
-    private fun appUpdateSpec(): AppUpdateSpec = AppUpdateSpec(
-        prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(),
-        prefs.getString(KEY_UPDATE_DOWNLOAD_FILENAME, "").orEmpty(),
-        prefs.getLong(KEY_UPDATE_DOWNLOAD_SIZE, -1),
-        prefs.getString(KEY_UPDATE_DOWNLOAD_SHA256, "").orEmpty(),
-        prefs.getString(KEY_UPDATE_DOWNLOAD_ENDPOINT, "").orEmpty().trimEnd('/') +
-            "/api/v1/android/update/" + Uri.encode(prefs.getString(KEY_UPDATE_DOWNLOAD_FILENAME, "").orEmpty()),
-    )
+    private fun appUpdateSpec(): AppUpdateSpec {
+        val spec = AppUpdateSpec(
+            prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(),
+            prefs.getString(KEY_UPDATE_DOWNLOAD_FILENAME, "").orEmpty(),
+            prefs.getLong(KEY_UPDATE_DOWNLOAD_SIZE, -1),
+            prefs.getString(KEY_UPDATE_DOWNLOAD_SHA256, "").orEmpty(),
+            prefs.getString(KEY_UPDATE_DOWNLOAD_URL, "").orEmpty(),
+        )
+        require(isAppUpdateUrl(spec.version, spec.filename, spec.url))
+        return spec
+    }
 
     private fun resumeAppUpdateDownload(id: Long, retry: Boolean = false) {
         if (prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L) != id) return
-        val source = prefs.getString(KEY_UPDATE_DOWNLOAD_ENDPOINT, "").orEmpty()
-        val sourceToken = connectionProfiles.firstOrNull { it.endpoint == source }?.token?.takeIf(String::isNotBlank)
-            ?: token.takeIf { endpoint == source && it.isNotBlank() }
-        if (sourceToken == null) {
-            updateDownloadPromptedId = id
-            showToast("请连接原电脑后重试更新")
-            return
-        }
         runCatching {
-            AppUpdateDownloads.start(id, appUpdateSpec(), File(filesDir, "updates"), "Bearer $sourceToken", retry)
+            AppUpdateDownloads.start(id, appUpdateSpec(), File(filesDir, "updates"), retry)
             updateDownloadPromptedId = -1L
         }.onFailure {
             clearPendingUpdateDownload()
@@ -11820,7 +11991,8 @@ class MainActivity : Activity() {
         val id = prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L)
         prefs.edit().remove(KEY_UPDATE_DOWNLOAD_ID).remove(KEY_UPDATE_DOWNLOAD_VERSION)
             .remove(KEY_UPDATE_DOWNLOAD_SHA256).remove(KEY_UPDATE_DOWNLOAD_SIZE)
-            .remove(KEY_UPDATE_DOWNLOAD_FILENAME).remove(KEY_UPDATE_DOWNLOAD_ENDPOINT).remove(KEY_UPDATE_DOWNLOAD_IN_APP).apply()
+            .remove(KEY_UPDATE_DOWNLOAD_FILENAME).remove(KEY_UPDATE_DOWNLOAD_ENDPOINT).remove(KEY_UPDATE_DOWNLOAD_URL)
+            .remove(KEY_UPDATE_DOWNLOAD_IN_APP).apply()
         handler.removeCallbacks(updateDownloadPoll)
         if (updateDownloadVerifyingId == id) updateDownloadVerifyingId = -1L
         if (pendingUpdateInstallId == id) pendingUpdateInstallId = -1L
@@ -11924,7 +12096,17 @@ class MainActivity : Activity() {
         ui.progress.contentDescription = "${ui.status.text}, ${ui.details.text}"
     }
 
+    private fun discardLegacyUpdateDownload() {
+        val id = prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L)
+        if (id <= 0L || isAppUpdateUrl(prefs.getString(KEY_UPDATE_DOWNLOAD_VERSION, "").orEmpty(),
+                prefs.getString(KEY_UPDATE_DOWNLOAD_FILENAME, "").orEmpty(), prefs.getString(KEY_UPDATE_DOWNLOAD_URL, "").orEmpty())) return
+        if (prefs.getBoolean(KEY_UPDATE_DOWNLOAD_IN_APP, false)) AppUpdateDownloads.cancel(id)
+        else runCatching { (getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(id) }
+        clearPendingUpdateDownload()
+    }
+
     private fun checkPendingUpdateDownload() {
+        discardLegacyUpdateDownload()
         handler.removeCallbacks(updateDownloadPoll)
         if (!foreground) return
         val id = prefs.getLong(KEY_UPDATE_DOWNLOAD_ID, -1L)
@@ -12029,23 +12211,6 @@ class MainActivity : Activity() {
         }
         runCatching { startActivity(intent) }
             .onFailure { showToast("无法打开系统安装界面") }
-    }
-
-    private fun parseAppVersion(value: String): List<Int>? {
-        val match = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-(dev|beta)\\.(\\d+))?$").matchEntire(value) ?: return null
-        val stage = when (match.groupValues[4]) { "dev" -> 0; "beta" -> 1; else -> 2 }
-        return listOf(match.groupValues[1].toInt(), match.groupValues[2].toInt(), match.groupValues[3].toInt(), stage,
-            match.groupValues[5].toIntOrNull() ?: 0)
-    }
-
-    private fun compareAppVersions(left: String, right: String): Int {
-        val a = parseAppVersion(left) ?: return -1
-        val b = parseAppVersion(right) ?: return 1
-        for (index in a.indices) {
-            val difference = a[index].compareTo(b[index])
-            if (difference != 0) return difference
-        }
-        return 0
     }
 
     private fun settingsActionRow(title: String, description: String, action: () -> Unit): View =
@@ -12321,7 +12486,7 @@ class MainActivity : Activity() {
         }
         val listHeight = min(connectionProfiles.size * dp(61), min(dp(320), resources.displayMetrics.heightPixels / 2))
         card.addView(scroll, LinearLayout.LayoutParams(MATCH, listHeight).apply { topMargin = dp(6) })
-        card.addView(settingsActionRow("添加电脑连接", "填写地址和匹配码") {
+        card.addView(settingsActionRow("添加电脑连接", "扫码或手动配对") {
             dialog.dismiss()
             setSidebarVisible(false)
             showChangeConnectionDialog()
@@ -12387,6 +12552,39 @@ class MainActivity : Activity() {
         if (queueEditPending || queueEditItem != null) { showStatus("请先结束排队消息编辑"); return }
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(15), dp(18), dp(12))
+            background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
+        }
+        card.addView(label("添加电脑连接", 15, TEXT, true), widthWrap())
+        card.addView(qrPairingActions(onPasteBack = { showChangeConnectionDialog() }) { dialog.dismiss() },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        card.addView(label("也可以使用电脑地址和终端匹配码手动配对。", 11, MUTED).apply {
+            setPadding(0, dp(12), 0, dp(5))
+        }, widthWrap())
+        card.addView(settingsActionRow("手动输入地址和匹配码", "电脑地址和终端匹配码") {
+            dialog.dismiss()
+            showManualConnectionDialog()
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        actions.addView(dialogTextButton("取消", MUTED) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dp(38)))
+        card.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        dialog.setContentView(card)
+        settingsDialog = dialog
+        dialog.setOnDismissListener { if (settingsDialog === dialog) settingsDialog = null }
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(min(dp(380), resources.displayMetrics.widthPixels - dp(28)), WRAP)
+            setGravity(Gravity.CENTER)
+        }
+    }
+
+    private fun showManualConnectionDialog() {
+        if (queueEditPending || queueEditItem != null) { showStatus("请先结束排队消息编辑"); return }
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(11), 0, 0)
@@ -12405,7 +12603,14 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(15), dp(18), dp(12))
             background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
         }
-        card.addView(label("添加电脑连接", 15, TEXT, true), widthWrap())
+        card.addView(dialogTextButton("返回扫码/粘贴链接", ACCENT) {
+            dialog.dismiss()
+            showChangeConnectionDialog()
+        }.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), dp(8), dp(8))
+        }, widthWrap())
+        card.addView(label("手动添加电脑连接", 15, TEXT, true), widthWrap())
         card.addView(form, LinearLayout.LayoutParams(MATCH, WRAP))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
         actions.addView(dialogTextButton("取消", MUTED) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dp(38)))
@@ -13471,8 +13676,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showFilePreview(path: String, cwd: String?) {
+    private fun showFilePreview(path: String, cwd: String?, source: ChatFileScope? = null) {
+        if (source != null && !chatFileScopeIsCurrent(source)) return
         parkActivityInputFocus()
+        val requestEndpoint = source?.endpoint ?: endpoint
+        val requestToken = source?.token ?: token
+        val sourceIsCurrent = { source == null || chatFileScopeIsCurrent(source) }
         val effectiveCwd = cwd?.takeIf { it.isNotBlank() && it != "null" }
             ?: activeThread?.optString("cwd")?.takeIf { it.isNotBlank() && it != "null" }
             ?: runtime.optString("workspace").takeIf { it.isNotBlank() && it != "null" }
@@ -13499,6 +13708,11 @@ class MainActivity : Activity() {
             setPadding(dp(9), dp(9), dp(9), dp(9)); background = rounded(if (lightTheme) Color.rgb(246, 247, 249) else Color.rgb(14, 16, 20), dp(8))
             minHeight = dp(280)
             visibility = View.GONE
+            if (source != null) {
+                keyListener = null
+                setTextIsSelectable(true)
+                isCursorVisible = false
+            }
         }
         previewInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -13528,7 +13742,7 @@ class MainActivity : Activity() {
             contentDescription = fileGlyph(path)
         }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
         header.addView(label(path.substringAfterLast('/'), if (retroTheme) 17 else 13, if (retroTheme) ANDROID1_TITLE_TEXT else TEXT, true, translateUi = false).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        val saveButton = textIconAction("保存", "save", "保存") { savePreviewFile(requestPath, effectiveCwd, previewInput.text.toString(), previewInput.tag?.toString().orEmpty(), previewInput) }.apply {
+        val saveButton = textIconAction("保存", "save", "保存") {}.apply {
             visibility = View.GONE
         }
         header.addView(saveButton)
@@ -13568,7 +13782,7 @@ class MainActivity : Activity() {
             pageStatus.text = if (appLanguage == "en") "Page ${currentPage + 1} of $pageCount" else "第 ${currentPage + 1} / $pageCount 页"
             previousPageButton.isEnabled = !loadingPage && currentPage > 0
             nextPageButton.isEnabled = !loadingPage && currentPage < pageCount - 1
-            saveButton.isEnabled = !loadingPage
+            saveButton.isEnabled = !loadingPage && source == null
         }
         fun assembleFileContent(): String {
             if (currentPage in sourcePages.indices) editedPages[currentPage] = previewInput.text.toString()
@@ -13593,13 +13807,13 @@ class MainActivity : Activity() {
                 io.execute {
                     val highlightedPage = highlightedCode(requestPath, pageContent)
                     handler.post {
-                        if (!dialog.isShowing || generation != pageRenderGeneration) return@post
+                        if (!dialog.isShowing || !sourceIsCurrent() || generation != pageRenderGeneration) return@post
                         applyingPageContent = true
                         previewInput.setText(highlightedPage)
                         applyingPageContent = false
                         previewInput.setSelection(previewInput.length())
                         previewInput.isEnabled = true
-                        saveButton.isEnabled = true
+                        saveButton.isEnabled = source == null
                         previewScroll.scrollTo(0, 0)
                         refreshPageControls()
                     }
@@ -13607,6 +13821,7 @@ class MainActivity : Activity() {
             }
         }
         saveButton.setOnClickListener {
+            if (source != null) return@setOnClickListener
             val content = assembleFileContent()
             val currentOffset = (0 until currentPage).sumOf { index ->
                 (editedPages[index] ?: sourcePages[index]).length
@@ -13638,7 +13853,7 @@ class MainActivity : Activity() {
 
         val showPreviewError = { error: Throwable ->
             handler.post {
-                if (dialog.isShowing) {
+                if (dialog.isShowing && sourceIsCurrent()) {
                     loadingStatus.text = "加载失败：${error.message ?: "无法预览文件"}"
                     loadingStatus.setTextColor(ERROR)
                     retryButton.visibility = View.VISIBLE
@@ -13646,7 +13861,11 @@ class MainActivity : Activity() {
             }
         }
         lateinit var loadPreview: () -> Unit
-        loadPreview = {
+        loadPreview = load@{
+            if (!sourceIsCurrent()) {
+                dialog.dismiss()
+                return@load
+            }
             state.visibility = View.VISIBLE
             previewScroll.visibility = View.GONE
             loadingStatus.text = "正在加载文件…"
@@ -13659,7 +13878,7 @@ class MainActivity : Activity() {
                 try {
                     val query = "?path=${Uri.encode(requestPath)}" + if (effectiveCwd.isNullOrBlank()) "" else "&cwd=${Uri.encode(effectiveCwd)}"
                     val isImage = requestPath.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("png", "jpg", "jpeg", "webp", "gif")
-                    val file = RemoteApi(endpoint, token).get("/api/v1/codex/workspace/${if (isImage) "image" else "file"}$query")
+                    val file = RemoteApi(requestEndpoint, requestToken).get("/api/v1/codex/workspace/${if (isImage) "image" else "file"}$query")
                     val bitmap = if (isImage) {
                         val encoded = file.optString("data")
                         if (encoded.length > MAX_FILE_PREVIEW_BASE64_CHARS) throw IOException("图片过大，无法在 APP 内预览")
@@ -13671,6 +13890,10 @@ class MainActivity : Activity() {
                     val highlightedContent = filePages.firstOrNull()?.let { highlightedCode(requestPath, it) }
                     handler.post {
                         if (!dialog.isShowing) return@post
+                        if (!sourceIsCurrent()) {
+                            dialog.dismiss()
+                            return@post
+                        }
                         state.visibility = View.GONE
                         previewScroll.visibility = View.VISIBLE
                         if (isImage) {
@@ -13685,7 +13908,7 @@ class MainActivity : Activity() {
                             previewInput.setText(highlightedContent)
                             applyingPageContent = false
                             previewInput.visibility = View.VISIBLE
-                            saveButton.visibility = View.VISIBLE
+                            saveButton.visibility = if (source == null) View.VISIBLE else View.GONE
                             refreshPageControls()
                         }
                     }
@@ -14613,6 +14836,16 @@ class MainActivity : Activity() {
     @Deprecated("Use Activity Result APIs when the Android module adopts AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PAIRING_QR) {
+            val name = pendingQrConnectionName
+            pendingQrConnectionName = ""
+            val value = data?.getStringExtra(Intents.Scan.RESULT)
+            if (resultCode == RESULT_OK && !value.isNullOrBlank()) confirmQrPairing(value, name)
+            else if (data?.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false) == true) {
+                showToast("未获得相机权限，可粘贴配对链接连接。")
+            }
+            return
+        }
         if (requestCode == REQUEST_BROWSER_FILE) {
             val callback = browserFileCallback
             val page = browserFilePage
@@ -15765,7 +15998,7 @@ class MainActivity : Activity() {
     private fun connectionProfileActionButton(icon: String, description: String, action: () -> Unit): ImageButton =
         iconButton(icon, description, action).apply {
             if (!retroTheme && !pixelTheme) {
-                setImageResource(if (icon == "edit") R.drawable.ic_settings_edit_line else R.drawable.ic_settings_delete_line)
+                setPixelAwareImageResource(if (icon == "edit") R.drawable.ic_settings_edit_line else R.drawable.ic_settings_delete_line)
                 imageTintList = ColorStateList.valueOf(MUTED)
             }
             setPadding(dp(9), dp(9), dp(9), dp(9))
@@ -15814,10 +16047,12 @@ class MainActivity : Activity() {
         if (retroTheme) null else ColorStateList.valueOf(color)
 
     private fun ImageView.setPixelAwareImageResource(resourceId: Int) {
+        stopAnimateUiIcon()
         setImageResource(resourceId)
         if (pixelTheme && resourceId in pixelIconResourceIds) {
             (drawable as? BitmapDrawable)?.setFilterBitmap(false)
         }
+        applyAnimateUiIcon(resourceId, pixelTheme && resourceId in pixelIconResourceIds)
     }
 
     private fun pixelIconResource(icon: String): Int? = when (icon) {
@@ -16351,6 +16586,7 @@ class MainActivity : Activity() {
         private const val KEY_UPDATE_DOWNLOAD_SIZE = "local_android_update_download_size"
         private const val KEY_UPDATE_DOWNLOAD_FILENAME = "local_android_update_download_filename"
         private const val KEY_UPDATE_DOWNLOAD_ENDPOINT = "local_android_update_download_endpoint"
+        private const val KEY_UPDATE_DOWNLOAD_URL = "github_android_update_download_url"
         private const val KEY_UPDATE_DOWNLOAD_IN_APP = "local_android_update_download_in_app"
         private const val KEY_CONNECTION_PROFILES = "native_connection_profiles"
         private const val KEY_ACTIVE_CONNECTION_ID = "native_active_connection_id"
@@ -16376,6 +16612,7 @@ class MainActivity : Activity() {
         private const val REQUEST_THREAD_EXPORT = 4105
         private const val REQUEST_WORKSPACE_UPLOAD = 4106
         private const val REQUEST_BROWSER_FILE = 4107
+        private const val REQUEST_PAIRING_QR = 4108
         private const val MAX_WORKSPACE_UPLOAD_BYTES = 512L * 1024 * 1024
         private const val CHANNEL_ID = "devwisp_native"
         private const val EXTRA_THREAD_ID = "notification_thread_id"

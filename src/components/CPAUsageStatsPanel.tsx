@@ -1,7 +1,7 @@
 import { UsageTrendChart } from './UsageTrendChart'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Activity, ChartLine, Database, DollarSign, Filter, RefreshCw, Settings2, X } from 'lucide-react'
+import { Activity, ChartLine, Database, DollarSign, Filter, RefreshCw, Settings2, X } from './common/Icons'
 import {
   fetchCodexProxyUsageAnalytics,
   fetchCodexProxyClientKeys,
@@ -218,7 +218,7 @@ export function CPAUsageStatsPanel({
           <p>{ui("数据来自你在设置中选择的")} {sourceName}。</p>
         </div>
         <div className="cpa-usage-panel__header-actions">
-          <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui("刷新统计")} title={ui("刷新统计")} disabled={!configured || loading || clientKeysLoading} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={16} className={loading || clientKeysLoading ? 'spin' : undefined} /></button>
+          <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui("刷新统计")} data-tooltip={ui("刷新统计")} disabled={!configured || loading || clientKeysLoading} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={16} className={loading || clientKeysLoading ? 'spin' : undefined} /></button>
           <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui("返回对话")} onClick={onClose}><X size={18} /></button>
         </div>
       </header>
@@ -259,7 +259,7 @@ export function CPAUsageStatsPanel({
                   </select>
                 </label> : null}
                 {isCPAMP && filterLoading && !apiKeyHashes.length ? <span className="cpa-usage-filter-status">{ui("正在读取密钥…")}</span> : null}
-                {isCPAMP && filterError ? <span className="cpa-usage-filter-status cpa-usage-filter-status--error" title={uiMessage(filterError)}>{ui("密钥筛选项加载失败")}</span> : null}
+                {isCPAMP && filterError ? <span className="cpa-usage-filter-status cpa-usage-filter-status--error" data-tooltip={uiMessage(filterError)}>{ui("密钥筛选项加载失败")}</span> : null}
               </div>
               {data?.generated_at_ms ? <span>{ui("更新于")} {dateTimeFormatters[getUiLanguage()].format(new Date(data.generated_at_ms))}</span> : null}
             </section>
@@ -299,11 +299,11 @@ export function CPAUsageStatsPanel({
                 {!isCodexProxy ? <div className={'cpa-usage-breakdown-grid' + (isNewAPI ? ' cpa-usage-breakdown-grid--single' : '')}>
                   <section className="theme-settings-card cpa-usage-section">
                     <div className="theme-settings-card__heading"><div><h2>{ui("按模型")}</h2><p>{models.length} {ui("个模型")}</p></div></div>
-                    {models.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("模型")}</th><th>{ui("请求")}</th><th>{ui("金额")}</th><th>Token</th></tr></thead><tbody>{models.map((model) => <tr key={model.model}><td title={model.model}>{model.model || ui('未知模型')}</td><td>{count(model.calls)}</td><td>{typeof model.cost === 'number' && Number.isFinite(model.cost) ? moneyFormatter.format(model.cost) : '—'}</td><td>{count(model.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无模型数据。")}</div>}
+                    {models.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("模型")}</th><th>{ui("请求")}</th><th>{ui("金额")}</th><th>Token</th></tr></thead><tbody>{models.map((model) => <tr key={model.model}><td data-tooltip={model.model}>{model.model || ui('未知模型')}</td><td>{count(model.calls)}</td><td>{typeof model.cost === 'number' && Number.isFinite(model.cost) ? moneyFormatter.format(model.cost) : '—'}</td><td>{count(model.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无模型数据。")}</div>}
                   </section>
                   {!isNewAPI ? <section className="theme-settings-card cpa-usage-section">
                     <div className="theme-settings-card__heading"><div><h2>{ui("按账号")}</h2><p>{accounts.length} {ui("个接入账号")}</p></div></div>
-                    {accounts.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("账号")}</th><th>{ui("请求")}</th><th>Token</th></tr></thead><tbody>{accounts.map((account) => <tr key={account.id}><td title={accountLabel(account)}><span>{accountLabel(account)}</span>{account.auth_provider_snapshot ? <small>{account.auth_provider_snapshot}</small> : null}</td><td>{count(account.calls)}</td><td>{count(account.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无账号数据。")}</div>}
+                    {accounts.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("账号")}</th><th>{ui("请求")}</th><th>Token</th></tr></thead><tbody>{accounts.map((account) => <tr key={account.id}><td data-tooltip={accountLabel(account)}><span>{accountLabel(account)}</span>{account.auth_provider_snapshot ? <small>{account.auth_provider_snapshot}</small> : null}</td><td>{count(account.calls)}</td><td>{count(account.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无账号数据。")}</div>}
                   </section> : null}
                 </div> : null}
               </>

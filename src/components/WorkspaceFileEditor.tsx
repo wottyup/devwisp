@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from './common/Icons'
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import type { HighlightedCodeSegment } from '../lib/codeHighlight'
 import { fileMatchIndexAt, findFileTextMatches, replaceFileTextMatches, type FileSearchMatch } from '../lib/workspaceFileSearch'
@@ -209,18 +209,18 @@ export function WorkspaceFileEditor({ path, value, disabled, editorRef, searchRe
   return <div className="workspace-file-editor" onKeyDown={handleKeyDown}>
     {searchOpen ? <div className="workspace-file-search" role="search" aria-label={ui('文件内查找和替换')}>
       <div className="workspace-file-search__row">
-        <button className="workspace-file-search__icon" type="button" onClick={() => setReplaceOpen((current) => !current)} aria-expanded={replaceOpen} aria-label={replaceOpen ? ui('隐藏替换') : ui('显示替换')} title={replaceOpen ? ui('隐藏替换') : ui('显示替换')}>{replaceOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+        <button className="workspace-file-search__icon" type="button" onClick={() => setReplaceOpen((current) => !current)} aria-expanded={replaceOpen} aria-label={replaceOpen ? ui('隐藏替换') : ui('显示替换')} data-tooltip={replaceOpen ? ui('隐藏替换') : ui('显示替换')}>{replaceOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
         <input ref={findInput} type="text" value={query} placeholder={ui('查找')} aria-label={ui('查找内容')} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" onChange={(event) => { setQuery(event.currentTarget.value); setAnchor(editorRef.current?.selectionStart ?? 0); setNotice(''); setRevealRevision((current) => current + 1) }} onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
           event.preventDefault()
           navigate(event.shiftKey)
         }} />
-        <button className="workspace-file-search__icon" type="button" onClick={() => { setMatchCase((current) => !current); setNotice(''); setRevealRevision((current) => current + 1) }} aria-label={ui('区分大小写')} title={ui('区分大小写')} aria-pressed={matchCase}>Aa</button>
+        <button className="workspace-file-search__icon" type="button" onClick={() => { setMatchCase((current) => !current); setNotice(''); setRevealRevision((current) => current + 1) }} aria-label={ui('区分大小写')} data-tooltip={ui('区分大小写')} aria-pressed={matchCase}>Aa</button>
         <small className="workspace-file-search__count" role="status" aria-live="polite">{matchLabel}</small>
         <div className="workspace-file-search__navigation">
-          <button className="workspace-file-search__icon" type="button" disabled={!matches.length} onClick={() => navigate(true)} aria-label={ui('上一个匹配项')} title={ui('上一个匹配项（Shift+Enter）')}><ArrowUp size={14} /></button>
-          <button className="workspace-file-search__icon" type="button" disabled={!matches.length} onClick={() => navigate()} aria-label={ui('下一个匹配项')} title={ui('下一个匹配项（Enter）')}><ArrowDown size={14} /></button>
-          <button className="workspace-file-search__icon" type="button" onClick={closeSearch} aria-label={ui('关闭查找')} title={ui('关闭查找（Esc）')}><X size={14} /></button>
+          <button className="workspace-file-search__icon" type="button" disabled={!matches.length} onClick={() => navigate(true)} aria-label={ui('上一个匹配项')} data-tooltip={ui('上一个匹配项（Shift+Enter）')}><ArrowUp size={14} /></button>
+          <button className="workspace-file-search__icon" type="button" disabled={!matches.length} onClick={() => navigate()} aria-label={ui('下一个匹配项')} data-tooltip={ui('下一个匹配项（Enter）')}><ArrowDown size={14} /></button>
+          <button className="workspace-file-search__icon" type="button" onClick={closeSearch} aria-label={ui('关闭查找')} data-tooltip={ui('关闭查找（Esc）')}><X size={14} /></button>
         </div>
       </div>
       {replaceOpen ? <div className="workspace-file-search__row workspace-file-search__row--replace">

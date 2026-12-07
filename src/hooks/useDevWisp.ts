@@ -1,5 +1,5 @@
 import { parseHarnessTelemetry, harnessPhaseLabels } from '../lib/harnessTelemetry'
-import { startTransition, useCallback, useEffect, useMemo, useReducer, useRef, useState, type SetStateAction } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useReducer, useRef, useState, type DependencyList, type SetStateAction } from 'react'
 import {
   devwispClient,
   deepSeekPermissionModes,
@@ -36,6 +36,8 @@ import { collapseAssistantMessagesForTurn, completedAssistantText, reconcileAssi
 import { deliveredQueuedMessageIdsFromHistory, historyMissingCurrentUserMessages, insertDeliveredLocalMessage, insertRemoteUserMessage, legacyDuplicateQueuedMessageId, mergeObservedUserMessages, mightBeLegacyDuplicateQueuedMessage, preserveLocalQueuedMessages, preserveUserMessageImages, queuedRequestText, reconcileDeliveredLocalMessage, sameMessageDocuments, sameMessageImages, sameQueuedMessageHistoryContent, startsNewAssistantStreamSegment } from '../lib/threadMessageMerge'
 import { canUseCachedThreadHistory, threadHistoryVersionChanged } from '../lib/threadHistoryPolicy'
 import { ThreadLiveHistory } from '../lib/threadLiveHistory'
+import { watchRemoteRead } from '../lib/watchRemoteRead'
+import { historyMemoryCharacters } from '../lib/historyMemory'
 import { deleteThreadHistoryCache, readThreadHistoryCache, serializedCacheSizeBytes, threadHistoryCacheMaxBytes, threadHistoryCacheMaxEntries, writeThreadHistoryCache } from '../lib/threadHistoryStorage'
 import { eventTimestamp, latestTurnState, resolveTurnStartedAt } from '../lib/turnTiming'
 import { canAutomaticallyAdvanceQueue, completionReleasesQueueBarrier, reconcileQueueRecoveryBarrier, restoreQueueRecoveryBarriers, type QueueRecoveryBarrier, type QueueRecoveryBarriers } from '../lib/queueRecovery'
@@ -91,6 +93,7 @@ export interface CodexThreadCompletion {
 }
 
 export interface SelectThreadOptions {
+  historyWindow?: CodexThreadDetails
   refreshHistory?: boolean
 }
 
@@ -390,6 +393,7 @@ function readPersistedActiveThreadCache(threadId: string | null): PersistedActiv
 function compactThread(thread: CodexThread): CodexThread {
   return {
     id: thread.id,
+    ...(thread.historyPartial ? { historyPartial: true } : {}),
     ...(thread.engine ? { engine: thread.engine } : {}),
     ...(thread.name !== undefined ? { name: thread.name } : {}),
     ...(thread.preview !== undefined ? { preview: thread.preview } : {}),
@@ -559,7 +563,7 @@ function queuedPayloadFromInput(input: SendMessageInput): QueuedTurnPayload {
     ...(input.translationStatus ? { translationStatus: input.translationStatus } : {}),
     ...(input.translationError ? { translationError: input.translationError } : {}),
     requestText: queuedRequestText(text, documents),
-    images: input.images,
+    images: input.images.map(({ name, mediaType, data }) => ({ name, mediaType, data })),
     ...(documents.length > 0 ? { documents } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
@@ -598,12 +602,13 @@ function persistedQueuedDocument(value: unknown): CodexDocumentAttachment | unde
   if (!value || typeof value !== 'object') return undefined
   const document = value as Record<string, unknown>
   if (typeof document.name !== 'string' || typeof document.content !== 'string') return undefined
+  const localId = typeof document.localId === 'string' && /^[a-f0-9]{32}$/.test(document.localId) ? document.localId : undefined
   if (typeof document.sourceFileId === 'string') {
     if (!/^[A-Za-z0-9_-]{24,64}$/.test(document.sourceFileId) || !document.name || document.name.length > 512) return undefined
-    return { name: document.name, content: '', sourceFileId: document.sourceFileId }
+    return { name: document.name, content: '', sourceFileId: document.sourceFileId, ...(localId ? { localId } : {}) }
   }
   if (!document.name || document.name.length > 512) return undefined
-  return { name: document.name, content: document.content }
+  return { name: document.name, content: document.content, ...(localId ? { localId } : {}) }
 }
 
 function persistedQueuedDocuments(value: unknown): CodexDocumentAttachment[] {
@@ -889,6 +894,7 @@ function sameMessages(left: CodexMessage[], right: CodexMessage[]) {
 
 function sameActiveThread(left: CodexThread | null, right: CodexThread) {
   return left?.id === right.id
+    && left.historyPartial === right.historyPartial
     && left.engine === right.engine
     && left.name === right.name
     && left.preview === right.preview
@@ -1558,6 +1564,33 @@ function finishTurnOperations(current: OperationsByTurn, turnId: string, status:
   }
 }
 
+// Keep the snapshot factory in its own lexical scope. Long-lived callbacks in
+// useDevWisp must not retain this render's messages/diffs via a shared context.
+interface ControllerHistory {
+  activeThread: CodexThread | null
+  messages: CodexMessage[]
+  fileChangesByTurn: FileChangesByTurn
+  operationsByTurn: OperationsByTurn
+  activityTimelineByTurn: ActivityTimelineByTurn
+}
+
+function useControllerSnapshot<T>(snapshot: T, history: { current: ControllerHistory }, dependencies: DependencyList) {
+  // UI callbacks and old component props can outlive a closed pane. They keep
+  // a view of its current history, not another owner of a previous large copy.
+  // The dependency list still changes controller identity for React rendering.
+  return useMemo(() => ({ ...snapshot,
+    get activeThread() { return history.current.activeThread },
+    get messages() { return history.current.messages },
+    get fileChangesByTurn() { return history.current.fileChangesByTurn },
+    get operationsByTurn() { return history.current.operationsByTurn },
+    get activityTimelineByTurn() { return history.current.activityTimelineByTurn },
+  }), dependencies)
+}
+
+function useMergedQueuedMessages(server: QueuedTurnMessage[], pending: QueuedTurnMessage[]) {
+  return useMemo(() => mergePendingQueuedMessages(server, pending), [server, pending])
+}
+
 export function useDevWisp(token: string, onUnauthorized: () => void, options: UseDevWispOptions = {}) {
   const persistActiveThread = options.persistActiveThread ?? true
   const enabled = options.enabled ?? true
@@ -1606,19 +1639,27 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const turnStartedAtRef = useRef<number | null>(null)
   const [activity, setActivity] = useState<CodexActivity | null>(null)
   const [fileChangesByTurn, setFileChangesByTurn] = useState<FileChangesByTurn>({})
+  const fileChangesByTurnRef = useRef(fileChangesByTurn)
+  fileChangesByTurnRef.current = fileChangesByTurn
   const [operationsByTurn, setOperationsByTurn] = useState<OperationsByTurn>({})
   const [activityTimelineByTurn, setActivityTimelineByTurn] = useState<ActivityTimelineByTurn>({})
+  const controllerHistoryRef = useRef<ControllerHistory>({ activeThread, messages, fileChangesByTurn, operationsByTurn, activityTimelineByTurn })
+  controllerHistoryRef.current = { activeThread, messages, fileChangesByTurn, operationsByTurn, activityTimelineByTurn }
   const [writerConflict, setWriterConflict] = useState(false)
   const [updatingApprovalPolicy, setUpdatingApprovalPolicy] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(() => initialActiveThreadId !== null)
   const [error, setError] = useState<string | null>(null)
+  const [connectionError, setConnectionError] = useState<string | null>(null)
+  const [threadListError, setThreadListError] = useState<string | null>(null)
+  const [modelError, setModelError] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<{ threadId: string; message: string } | null>(null)
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
   const approval = approvals[0] ?? null
   const [deepseekQuestions, setDeepseekQuestions] = useState<HarnessQuestionRequest[]>([])
   const deepseekQuestionRevision = useRef(0)
   const refreshingDeepseekQuestions = useRef(false)
-  const deepseekQuestion = deepseekQuestions.find((request) => request.threadId === activeThread?.id) ?? null
+  const selectedThreadId = activeThread?.id ?? null
+  const deepseekQuestion = deepseekQuestions.find((request) => request.threadId === selectedThreadId) ?? null
   const [claudePermissions, setClaudePermissions] = useState<ClaudePermissionRequest[]>([])
   const claudePermissionRevision = useRef(0)
   const refreshingClaudePermissions = useRef(false)
@@ -1742,8 +1783,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [token])
 
   useEffect(() => {
-    socketRef.current?.subscribeThread(isBackground() ? null : activeThread?.id ?? null)
-  }, [activeThread?.id, isBackground])
+    socketRef.current?.subscribeThread(isBackground() ? null : selectedThreadId)
+  }, [selectedThreadId, isBackground])
 
   const publishServerQueue = useCallback((threadId: string, queue: QueuedTurnPayload[]) => {
     serverQueuedMessagesByThreadRef.current = { ...serverQueuedMessagesByThreadRef.current, [threadId]: queue }
@@ -1775,9 +1816,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [isBackground, onUnauthorized, publishServerQueue, token])
 
   useEffect(() => {
-    if (!enabled || !activeThread?.id) return
-    void refreshServerQueue(activeThread.id)
-  }, [activeThread?.id, enabled, refreshServerQueue])
+    if (!enabled || !selectedThreadId) return
+    void refreshServerQueue(selectedThreadId)
+  }, [selectedThreadId, enabled, refreshServerQueue])
 
   useEffect(() => {
     if (!enabled || !persistActiveThread) return
@@ -1806,7 +1847,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [enabled, onUnauthorized, persistActiveThread, refreshServerQueue, token])
 
   useEffect(() => {
-    const threadId = activeThread?.id
+    const threadId = selectedThreadId
     if (!enabled || !threadId) return
     const owners = activeQueueControllers.get(threadId) ?? new Set<string>()
     owners.add(queueControllerId.current)
@@ -1815,7 +1856,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       owners.delete(queueControllerId.current)
       if (owners.size === 0) activeQueueControllers.delete(threadId)
     }
-  }, [activeThread?.id, enabled])
+  }, [selectedThreadId, enabled])
 
   useEffect(() => {
     const syncQueue = (event: Event) => {
@@ -2129,7 +2170,6 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
 
   const cacheThreadSnapshot = useCallback((thread: CodexThread, nextMessages: CodexMessage[], state?: Partial<Pick<ThreadCacheEntry, 'running' | 'turnId' | 'fileChangesByTurn' | 'operationsByTurn' | 'activityTimelineByTurn' | 'complete'>>) => {
     if (deletedThreadIds.current.has(thread.id)) return
-    const characters = cachedHistoryCharacters(nextMessages)
     const cache = threadHistoryCache.current
     const previous = cache.get(thread.id) ?? pendingPersistentThreadCache.current.get(thread.id)
     const entry: ThreadCacheEntry = {
@@ -2140,12 +2180,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       activityTimelineByTurn: state?.activityTimelineByTurn ?? previous?.activityTimelineByTurn ?? {},
       running: state?.running ?? previous?.running ?? threadIsRunning(thread),
       turnId: state?.turnId ?? previous?.turnId ?? null,
-      characters,
+      characters: 0,
       complete: state?.complete ?? previous?.complete ?? persistentThreadCacheKnown.current.has(thread.id),
     }
+    entry.characters = historyMemoryCharacters(entry)
     schedulePersistentThreadCacheWrite(thread.id, entry)
-    if (characters > maxInMemoryThreadCacheCharacters) return
     cache.delete(thread.id)
+    if (entry.characters > maxInMemoryThreadCacheCharacters) return
     cache.set(thread.id, entry)
 
     let totalCharacters = [...cache.values()].reduce((total, entry) => total + entry.characters, 0)
@@ -2159,14 +2200,16 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [schedulePersistentThreadCacheWrite])
 
   const restorePersistentThreadCache = useCallback(async (threadId: string) => {
+    const revision = historyRevision.current
     const snapshot = await readThreadHistoryCache<PersistedThreadCacheSnapshot>(threadId)
+    if (activeThreadId.current !== threadId || historyRevision.current !== revision) return null
     if (!snapshot || snapshot.version !== persistentThreadCacheVersion || !isThreadCacheEntry(snapshot.entry, threadId)) return null
     const entry = snapshot.entry
     const restored: ThreadCacheEntry = {
       ...entry,
       activityTimelineByTurn: entry.activityTimelineByTurn ?? {},
       thread: compactThread(entry.thread),
-      characters: cachedHistoryCharacters(entry.messages),
+      characters: historyMemoryCharacters(entry),
       complete: true,
     }
     const sizeBytes = serializedCacheSizeBytes(snapshot)
@@ -2465,13 +2508,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         threadListRef.current = next
         threadListLoadedRef.current = true
         threadListFetchedAtRef.current = Date.now()
+        setThreadListError(null)
         if (loadThreads) setThreads(next)
         scheduleThreadPrefetch(next)
         return next
       } catch (reason) {
         if (isBackground() || (reason instanceof Error && reason.name === 'AbortError')) return null
         if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
-        setError(reason instanceof Error ? reason.message : '无法读取对话记录')
+        setThreadListError(reason instanceof Error ? reason.message : '无法读取对话记录')
         return null
       }
     })()
@@ -2482,6 +2526,15 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       if (threadListRequest.current === request) threadListRequest.current = null
     }
   }, [isBackground, loadThreads, onUnauthorized, scheduleThreadPrefetch, token])
+
+  useEffect(() => {
+    if (!enabled || !loadThreads || handedOff) return
+    return watchRemoteRead(async () => {
+      const threads = await refreshThreads()
+      if (threads === null) throw new Error('无法读取对话记录')
+      return threads
+    }, { onValue: () => {}, isPaused: isBackground })
+  }, [enabled, handedOff, isBackground, loadThreads, refreshThreads])
 
   const applyThreadName = useCallback((threadId: string, name: string | null) => {
     const updateName = (thread: CodexThread) => thread.id === threadId ? { ...thread, name } : thread
@@ -2551,28 +2604,73 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     if (!loadModels || handedOffRef.current) return null
     try {
       const next = await devwispClient.models(token)
+      if (next.length === 0) throw new Error('暂未读取到 Codex 模型，正在自动重试。')
       setModels(next)
+      setModelError(null)
       return next
     } catch (reason) {
       if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
+      setModelError(reason instanceof Error ? `读取 Codex 模型失败：${reason.message}` : '读取 Codex 模型失败，正在自动重试。')
       return null
     }
   }, [loadModels, onUnauthorized, token])
 
   useEffect(() => {
-    if (!enabled || !loadModels) return
+    if (!enabled || !loadModels || handedOff) return
+    let disposed = false
+    let inFlight: ReturnType<typeof refreshModels> | null = null
+    let retryTimer: number | undefined
+    let retryDelay = 1_000
+    const load = (): ReturnType<typeof refreshModels> => {
+      if (disposed || isBackground() || handedOffRef.current) return Promise.resolve(null)
+      if (inFlight) return inFlight
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      retryTimer = undefined
+      const pending = refreshModels().then((next) => {
+        if (disposed || handedOffRef.current) return null
+        if (next !== null) retryDelay = 1_000
+        else {
+          retryTimer = window.setTimeout(() => { void load() }, retryDelay)
+          retryDelay = Math.min(30_000, retryDelay * 2)
+        }
+        return next
+      }).finally(() => { inFlight = null })
+      inFlight = pending
+      return pending
+    }
+    // Catalogs are shared by every pane. A slow/failed status probe must not
+    // prevent them from loading, or leave empty menus after socket recovery.
+    void load()
+    const refresh = () => { void load() }
     const onConfigChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ engine?: string; model?: string }>).detail
       if (detail?.engine !== 'codex') return
-      void refreshModels().then((next) => {
+      // An earlier read can contain the previous native configuration. Wait
+      // for it, then fetch the catalog saved by this configuration change.
+      void (async () => {
+        if (inFlight) await inFlight
+        const next = await load()
+        if (disposed) return
         if (detail.model && next?.some((model) => (model.model ?? model.id) === detail.model)) {
           window.dispatchEvent(new CustomEvent('devwisp:native-models-loaded', { detail }))
         }
-      })
+      })()
     }
     window.addEventListener('devwisp:native-config-changed', onConfigChanged)
-    return () => window.removeEventListener('devwisp:native-config-changed', onConfigChanged)
-  }, [enabled, loadModels, refreshModels])
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('devwisp:resume', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      disposed = true
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      window.removeEventListener('devwisp:native-config-changed', onConfigChanged)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('devwisp:resume', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [connection, enabled, handedOff, isBackground, loadModels, refreshModels])
 
   const loadThread = useCallback(async (
     threadId: string,
@@ -2589,6 +2687,17 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     try {
       const received = snapshot ?? await devwispClient.readThread(token, threadId)
       if (activeThreadId.current !== threadId || revision !== historyRevision.current || readSequence !== historyReadSequence.current) return false
+      if (snapshot?.historyPartial) {
+        const messages = messagesFromThread(snapshot)
+        setActiveThread(snapshot)
+        setMessages(messages)
+        setFileChangesByTurn({})
+        operationsByTurnRef.current = {}; setOperationsByTurn({})
+        activityTimelineByTurnRef.current = {}; setActivityTimelineByTurn({})
+        cacheThreadSnapshot(snapshot, messages, { complete: false, running: threadIsRunning(snapshot), turnId: null,
+          fileChangesByTurn: {}, operationsByTurn: {}, activityTimelineByTurn: {} })
+        return true
+      }
       const thread = liveTurnHistory.current.reconcile(received)
       if (!thread) {
         pendingThreadHistoryRefresh.current.add(threadId)
@@ -2910,18 +3019,20 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [isBackground, refreshActiveThreadIfChanged])
 
   const cacheVisibleThread = useCallback(() => {
+    const activeThread = activeThreadRef.current
+    const messages = messagesRef.current
     if (!activeThread || activeThread.id !== activeThreadId.current) return
     if (threadHistoryGaps.current.has(activeThread.id)) return
     // An unopened thread has no history to restore yet; keep its loading state truthful.
     if (messages.length === 0 && !threadHistoryCache.current.has(activeThread.id)) return
     cacheThreadSnapshot(activeThread, messages, {
-      running: isRunning,
+      running: isRunningRef.current,
       turnId: activeTurnId.current,
-      fileChangesByTurn,
-      operationsByTurn,
+      fileChangesByTurn: fileChangesByTurnRef.current,
+      operationsByTurn: operationsByTurnRef.current,
       activityTimelineByTurn: activityTimelineByTurnRef.current,
     })
-  }, [activeThread, cacheThreadSnapshot, fileChangesByTurn, isRunning, messages, operationsByTurn])
+  }, [cacheThreadSnapshot])
 
   useEffect(() => {
     // Keep the in-memory/IndexedDB snapshot complete at idle. While a reply
@@ -2929,7 +3040,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     // whole-thread snapshot for each chunk makes long conversations jank.
     // Switching threads still calls cacheVisibleThread() explicitly.
     if (!isRunning && !isBackground()) cacheVisibleThread()
-  }, [cacheVisibleThread, isBackground, isRunning])
+  }, [activeThread, cacheVisibleThread, fileChangesByTurn, isBackground, isRunning, messages, operationsByTurn, activityTimelineByTurn])
 
   const dispatchInterrupt = useCallback(async (threadId: string, turnId: string) => {
     if (handedOffRef.current) return false
@@ -3106,11 +3217,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const cachedThread = threadHistoryCache.current.get(threadId)
     if (cachedThread?.messages.some((message) => message.id === messageId)) {
       const cachedMessages = cachedThread.messages.filter((message) => message.id !== messageId)
-      threadHistoryCache.current.set(threadId, {
+      const updated = {
         ...cachedThread,
         messages: cachedMessages,
-        characters: cachedHistoryCharacters(cachedMessages),
-      })
+        characters: 0,
+      }
+      updated.characters = historyMemoryCharacters(updated)
+      threadHistoryCache.current.set(threadId, updated)
     }
     if (activeThreadId.current !== threadId) return
     observedUserItems.current.delete(messageId)
@@ -3586,7 +3699,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [applyServerQueueResponse, onUnauthorized, refreshServerQueue, serverQueuedMessagesByThreadRef, sharedQueueAction, token])
 
   useEffect(() => {
-    const threadId = activeThread?.id
+    const threadId = selectedThreadId
     const queued = threadId ? queuedMessagesByThread[threadId] : undefined
     const deferredAdvance = threadId ? deferredQueueAdvanceAfterEdit.current.has(threadId) : false
     if (
@@ -3606,7 +3719,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     }
     if (deferredAdvance) deferredQueueAdvanceAfterEdit.current.delete(threadId)
     void startNextQueuedMessage(threadId)
-  }, [activeThread?.id, connection, handedOff, isInterrupting, isRunning, loadingHistory, queueEditRevision, queueRecoveryReadyThreadId, queuedMessagesByThread, startNextQueuedMessage, writerConflict])
+  }, [selectedThreadId, connection, handedOff, isInterrupting, isRunning, loadingHistory, queueEditRevision, queueRecoveryReadyThreadId, queuedMessagesByThread, startNextQueuedMessage, writerConflict])
 
   const restoreActiveThread = useCallback(async () => {
     if (handedOffRef.current || isBackground()) return
@@ -3615,7 +3728,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     restoringThreadId.current = threadId
     if (messagesRef.current.length === 0) setLoadingHistory(true)
     try {
-      const threadListRefresh = refreshThreads()
+      // History is independently authenticated and contains its own metadata.
+      // A slow catalog must not hold every restored pane behind a global list.
+      void refreshThreads()
       let cached = threadHistoryCache.current.get(threadId) ?? null
       if (!cached?.complete) cached = await restorePersistentThreadCache(threadId) ?? cached
       if (activeThreadId.current !== threadId) return
@@ -3635,7 +3750,6 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         setLoadingHistory(false)
       }
 
-      await threadListRefresh
       if (activeThreadId.current !== threadId) return
       const latestThread = threadListRef.current.find((candidate) => candidate.id === threadId)
       const hasQueuedMessages = Boolean(queuedMessagesByThreadRef.current[threadId]?.length)
@@ -3796,13 +3910,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         fallbackReason: event.fallbackReason ?? null,
         error: event.error ?? null,
       })
-      if (eventHandedOff) setError(null)
-      else if (event.error) setError(event.error)
-      else if (event.connected) setError(null)
+      if (eventHandedOff || (event.connected && !event.error)) setConnectionError(null)
+      else if (event.error) setConnectionError(event.error)
       return
     }
     if (event.type === 'error') {
-      setError(event.message ?? 'Codex 请求失败')
+      if (event.source === 'connection') setConnectionError(event.message ?? 'Codex 请求失败')
+      else setError(event.message ?? 'Codex 请求失败')
       return
     }
     if (event.type === 'server_request.resolved') {
@@ -4420,7 +4534,6 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           void restoreActiveThread()
           if (activeThreadId.current) void refreshServerQueue(activeThreadId.current)
           if (loadThreads) void refreshThreads()
-          if (loadModels) void refreshModels()
         } else if (nextState === 'disconnected' || nextState === 'unavailable') {
           if (retryTimer !== undefined || isBackground()) return
           retryTimer = window.setTimeout(() => {
@@ -4544,14 +4657,13 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         connect()
         void restoreActiveThread()
         if (loadThreads) void refreshThreads()
-        if (loadModels) void refreshModels()
       } catch (reason) {
         if (disposed) return
         if (reason instanceof RemoteApiError && reason.status === 401) {
           onUnauthorized()
           return
         }
-        setError(reason instanceof Error ? reason.message : '无法连接本机服务')
+        setConnectionError(reason instanceof Error ? reason.message : '无法连接本机服务')
         setConnectionState('unavailable')
         connect()
         setLoadingHistory(false)
@@ -4580,7 +4692,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       window.removeEventListener('devwisp:resume', handleAppResume)
       window.removeEventListener('devwisp-app-background', handleAppBackground)
     }
-  }, [enabled, isBackground, loadModels, loadThreads, onUnauthorized, refreshActiveThreadIfChanged, refreshClaudePermissions, refreshDeepseekQuestions, refreshModels, refreshServerQueue, refreshThreads, restoreActiveThread, setConnectionState, setHandoffState, token])
+  }, [enabled, isBackground, loadThreads, onUnauthorized, refreshActiveThreadIfChanged, refreshClaudePermissions, refreshDeepseekQuestions, refreshServerQueue, refreshThreads, restoreActiveThread, setConnectionState, setHandoffState, token])
 
   const selectThread = useCallback(async (thread: CodexThread, options: SelectThreadOptions = {}) => {
     if (handedOffRef.current) return
@@ -4588,11 +4700,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const refreshHistory = options.refreshHistory ?? false
     if (thread.id === activeThreadId.current) {
       clearThreadCompletion(thread.id)
-      if (!refreshHistory) return
+      if (!refreshHistory && !options.historyWindow) return
       const threadRevision = ++historyRevision.current
       if (messagesRef.current.length === 0) setLoadingHistory(true)
       try {
-        const loaded = await loadThread(thread.id, threadRevision)
+        const loaded = await loadThread(thread.id, threadRevision, false, null, options.historyWindow)
         if (loaded) setError(null)
       } finally {
         if (activeThreadId.current === thread.id && historyRevision.current === threadRevision) setLoadingHistory(false)
@@ -4603,7 +4715,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       window.clearTimeout(cachedActiveThreadRefreshTimer.current)
       cachedActiveThreadRefreshTimer.current = undefined
     }
-    const previousThread = activeThread
+    const previousThread = activeThreadRef.current
     cacheVisibleThread()
     const requestId = ++loadRequest.current
     const threadRevision = ++historyRevision.current
@@ -4680,6 +4792,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     setWriterConflict(false)
     activityItemId.current = null
     setLoadingHistory(!cachedThread)
+    if (options.historyWindow) {
+      try { await loadThread(thread.id, threadRevision, false, null, options.historyWindow) }
+      finally { if (requestId === loadRequest.current) setLoadingHistory(false) }
+      return
+    }
     if (previousThread && previousThread.id !== thread.id) void prefetchThread(previousThread, true)
 
     if (loadThreads && (connectionRef.current !== 'connected' || Date.now() - threadListFetchedAtRef.current > threadMetadataFreshnessMs)) {
@@ -4751,7 +4868,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     } finally {
       if (requestId === loadRequest.current) setLoadingHistory(false)
     }
-  }, [activeThread, cacheThreadSnapshot, cacheVisibleThread, clearThreadCompletion, clearTurnTimer, loadThread, loadThreads, onUnauthorized, persistActiveThread, prefetchThread, refreshThreads, resetStreamingAssistant, restorePersistentThreadCache, setActiveTurnId])
+  }, [cacheThreadSnapshot, cacheVisibleThread, clearThreadCompletion, clearTurnTimer, loadThread, loadThreads, onUnauthorized, persistActiveThread, prefetchThread, refreshThreads, resetStreamingAssistant, restorePersistentThreadCache, setActiveTurnId])
 
   const createThread = useCallback(async (
     model?: string,
@@ -4769,7 +4886,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       window.clearTimeout(cachedActiveThreadRefreshTimer.current)
       cachedActiveThreadRefreshTimer.current = undefined
     }
-    const previousThread = activeThread
+    const previousThread = activeThreadRef.current
     const pendingMessage = pendingPayload ? localMessageFromQueuedPayload(pendingPayload) : null
     const creationRequest = ++loadRequest.current
     cacheVisibleThread()
@@ -4815,7 +4932,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     } finally {
       if (creationRequest === loadRequest.current) setLoadingHistory(false)
     }
-  }, [activeEngine, activeThread, cacheVisibleThread, clearTurnTimer, onUnauthorized, persistActiveThread, prefetchThread, resetStreamingAssistant, setActiveTurnId, token, upsertThread])
+  }, [activeEngine, cacheVisibleThread, clearTurnTimer, onUnauthorized, persistActiveThread, prefetchThread, resetStreamingAssistant, setActiveTurnId, token, upsertThread])
 
   const sendMessage = useCallback(async (input: SendMessageInput) => {
     if (handedOffRef.current) {
@@ -4831,7 +4948,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       return false
     }
     if (input.continuePaused) {
-      const threadId = activeThread?.id
+      const threadId = activeThreadId.current
       if (!threadId || isRunning || isInterrupting) return false
       setIsRunning(true)
       setActivity({ label: '正在继续回复' })
@@ -4861,7 +4978,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     }
     let payload = queuedPayloadFromInput(input)
     if (!payload.text && payload.images.length === 0 && !payload.documents?.length) return false
-    let thread = activeThread
+    let thread = activeThreadRef.current
     let createdThread = false
     if (!thread) {
       thread = input.scheduledAt || input.sendDirectly
@@ -5261,11 +5378,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     } finally {
       pendingTurnDeliveries.current.delete(payload.id)
     }
-  }, [activeEngine, activeThread, appendQueuedMessageToActiveThread, applyServerQueueResponse, applyTurnDelivery, clearTurnTimer, confirmedTurnDelivery, createThread, dispatchInterrupt, finalizeVisibleStreamingTurn, finishTurnTimer, isInterrupting, isRunning, loadThread, messages, onUnauthorized, refreshServerQueue, refreshThreads, removeQueuedMessageFromActiveThread, requestTurnDelivery, requestTurnStart, resetStreamingAssistant, runningTurnId, sendQueuedMessageNow, setActiveTurnId, setQueueRecoveryBarrier, startNextQueuedMessage, startTurnTimerForTurn, token, updateQueuedMessages])
+  }, [activeEngine, appendQueuedMessageToActiveThread, applyServerQueueResponse, applyTurnDelivery, clearTurnTimer, confirmedTurnDelivery, createThread, dispatchInterrupt, finalizeVisibleStreamingTurn, finishTurnTimer, isInterrupting, isRunning, loadThread, onUnauthorized, refreshServerQueue, refreshThreads, removeQueuedMessageFromActiveThread, requestTurnDelivery, requestTurnStart, resetStreamingAssistant, runningTurnId, sendQueuedMessageNow, setActiveTurnId, setQueueRecoveryBarrier, startNextQueuedMessage, startTurnTimerForTurn, token, updateQueuedMessages])
 
   const interrupt = useCallback(async () => {
     if (handedOffRef.current) return false
-    const threadId = activeThread?.id ?? activeThreadId.current
+    const threadId = activeThreadId.current
     if (!threadId || !isRunning || isInterrupting) return false
     interruptRequestedThreadId.current = threadId
     interruptRequestedTurnId.current = activeTurnId.current
@@ -5274,7 +5391,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     const turnId = activeTurnId.current
     if (!turnId) return true
     return dispatchInterrupt(threadId, turnId)
-  }, [activeThread, dispatchInterrupt, isInterrupting, isRunning])
+  }, [dispatchInterrupt, isInterrupting, isRunning])
 
   const stopInterruptedThread = useCallback(async (threadId: string) => {
     try {
@@ -5405,6 +5522,65 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     if (activeThreadId.current) void loadThread(activeThreadId.current)
   }, [loadThread])
 
+  const releaseThreadHistory = useCallback(() => {
+    // Closing a window is not deleting or interrupting its server conversation.
+    // Invalidate late reads before releasing every large local history owner.
+    loadRequest.current += 1
+    historyRevision.current += 1
+    historyReadSequence.current += 1
+    activeThreadId.current = null
+    activeThreadRef.current = null
+    controllerHistoryRef.current = { activeThread: null, messages: [], fileChangesByTurn: {}, operationsByTurn: {}, activityTimelineByTurn: {} }
+    restoringThreadId.current = null
+    resumedThreadId.current = null
+    socketRef.current?.subscribeThread(null)
+    resetStreamingAssistant()
+    const reconciliation = liveHistoryRefresh.current
+    reconciliation.generation += 1
+    reconciliation.inFlight = false
+    reconciliation.dirty = false
+    if (reconciliation.timer !== undefined) window.clearTimeout(reconciliation.timer)
+    reconciliation.timer = undefined
+    if (cachedActiveThreadRefreshTimer.current !== undefined) window.clearTimeout(cachedActiveThreadRefreshTimer.current)
+    cachedActiveThreadRefreshTimer.current = undefined
+    if (writerRefreshTimer.current !== undefined) window.clearTimeout(writerRefreshTimer.current)
+    writerRefreshTimer.current = undefined
+    if (threadPrefetchTimer.current !== undefined) window.clearTimeout(threadPrefetchTimer.current)
+    threadPrefetchTimer.current = undefined
+    for (const timer of persistentThreadCacheTimers.current.values()) window.clearTimeout(timer)
+    persistentThreadCacheTimers.current.clear()
+    for (const [threadId, entry] of pendingPersistentThreadCache.current) writePersistentThreadCacheEntry(threadId, entry)
+    pendingPersistentThreadCache.current.clear()
+    threadHistoryCache.current.clear()
+    threadHistoryGaps.current.clear()
+    failedHistoryReads.current.clear()
+    pendingThreadHistoryRefresh.current.clear()
+    turnDisplayPreferences.current.clear()
+    turnStartedAtById.current.clear()
+    setTurnWebToolsByThread({})
+    setActiveThread(null)
+    messagesRef.current = []
+    setMessages([])
+    fileChangesByTurnRef.current = {}
+    setFileChangesByTurn({})
+    operationsByTurnRef.current = {}
+    setOperationsByTurn({})
+    activityTimelineByTurnRef.current = {}
+    setActivityTimelineByTurn({})
+    setActiveTurnId(null)
+    setIsRunning(false)
+    setIsInterrupting(false)
+    clearTurnTimer()
+    setQueueRecoveryReadyThreadId(null)
+    setActivity(null)
+    activityItemId.current = null
+    writerConflictRef.current = false
+    setWriterConflict(false)
+    setHistoryError(null)
+    setError(null)
+    setLoadingHistory(false)
+  }, [clearTurnTimer, resetStreamingAssistant, setActiveTurnId, writePersistentThreadCacheEntry])
+
   const updateApprovalPolicy = useCallback(async (approvalPolicy: CodexApprovalPolicy) => {
     const threadId = activeThreadId.current
     if (!threadId || handedOffRef.current) return false
@@ -5422,9 +5598,9 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     }
   }, [onUnauthorized, token])
 
-  const uploadPdfAttachment = useCallback(async (file: File) => {
+  const uploadPdfAttachment = useCallback(async (file: File, requestId?: string, previousInstance?: string, recordInstance?: (instance: string) => Promise<boolean>) => {
     try {
-      return await devwispClient.uploadPdfAttachment(token, file)
+      return await devwispClient.uploadPdfAttachment(token, file, requestId, previousInstance, recordInstance)
     } catch (reason) {
       if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
       throw reason
@@ -5433,18 +5609,16 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
 
   const serverQueuedMessages = activeThread ? serverQueuedMessagesByThread[activeThread.id] ?? emptyQueuedMessages : emptyQueuedMessages
   const pendingSubmittedMessages = activeThread ? pendingSubmittedByThread[activeThread.id] ?? emptyQueuedMessages : emptyQueuedMessages
-  const queuedMessages = useMemo(() => mergePendingQueuedMessages(serverQueuedMessages, pendingSubmittedMessages), [serverQueuedMessages, pendingSubmittedMessages])
+  const queuedMessages = useMergedQueuedMessages(serverQueuedMessages, pendingSubmittedMessages)
 
   // These hooks share a page component across panes. Preserve the controller
   // identity when only another pane received a streaming update.
-  return useMemo(() => ({
+  return useControllerSnapshot({
     connection,
     runtime,
     threads,
     models,
-    activeThread,
     activeEngine,
-    messages,
     turnWebTools: activeThread ? turnWebToolsByThread[activeThread.id] : undefined,
     queuedMessages,
     queueRevision,
@@ -5454,14 +5628,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     isInterrupting,
     turnStartedAt,
     activity,
-    fileChangesByTurn,
-    operationsByTurn,
-    activityTimelineByTurn,
     writerConflict,
     handedOff,
     handoffInProgress,
     loadingHistory,
-    error: error ?? (historyError?.threadId === activeThreadId.current ? historyError.message : null),
+    error: error ?? (historyError?.threadId === activeThreadId.current ? historyError.message : null) ?? connectionError ?? threadListError ?? (activeEngine === 'codex' && models.length === 0 ? modelError : null),
     updatingApprovalPolicy,
     approval,
     approvals,
@@ -5499,13 +5670,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     automaticApprovalFailures,
     clearThreadCompletion,
     refreshActiveThread,
+    releaseThreadHistory,
     updateApprovalPolicy,
-  }), [
+  }, controllerHistoryRef, [
     connection, runtime, threads, models, activeThread, activeEngine, messages, turnWebToolsByThread,
     queuedMessages, queueRevision, pinRevision, isRunning, runningTurnId,
     isInterrupting, turnStartedAt, activity, fileChangesByTurn, operationsByTurn,
     activityTimelineByTurn, writerConflict, handedOff, handoffInProgress,
-    loadingHistory, error, historyError, updatingApprovalPolicy, approval, approvals, claudePermission, claudePermissions, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
+    loadingHistory, error, historyError, connectionError, threadListError, modelError, updatingApprovalPolicy, approval, approvals, claudePermission, claudePermissions, deepseekQuestions, deepseekQuestion, respondToDeepseekQuestion, completedThreadIds,
     latestThreadCompletion, refreshThreads, upsertThread, removeDeletedThread,
     renameThread, bindThreadWorkspace, refreshModels, selectThread, createThread,
     sendMessage, stopInterruptedThread, uploadPdfAttachment,
@@ -5514,7 +5686,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     beginEditQueuedMessage, sharedUpdateQueuedMessage, updateQueuedMessage,
     sharedEndQueuedEdit, endEditQueuedMessage, sharedRemoveQueuedMessage,
     removeQueuedMessage, sharedMoveQueuedMessage, interrupt, handoffToLocalCodex, reclaimForRemote,
-    respondToApproval, respondToClaudePermission, automaticApprovalPending, automaticApprovalFailures, clearThreadCompletion, refreshActiveThread, updateApprovalPolicy,
+    respondToApproval, respondToClaudePermission, automaticApprovalPending, automaticApprovalFailures, clearThreadCompletion, refreshActiveThread, releaseThreadHistory, updateApprovalPolicy,
   ])
 }
 

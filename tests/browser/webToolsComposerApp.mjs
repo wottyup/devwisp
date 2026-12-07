@@ -336,7 +336,7 @@ try {
           await line.click({ button: 'right', position: { x: 8, y: 8 } })
           const menu = page.locator('.workspace-selection-context-menu')
           await menu.waitFor()
-          assert.equal(await menu.locator('.workspace-file-context-menu__name').getAttribute('title'), previewFixtures.text)
+          assert.equal(await menu.locator('.workspace-file-context-menu__name').getAttribute('data-tooltip'), previewFixtures.text)
           assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['添加到对话'])
           await page.keyboard.press('Escape')
           await menu.waitFor({ state: 'detached' })

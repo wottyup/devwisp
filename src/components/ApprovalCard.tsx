@@ -1,4 +1,4 @@
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle } from './common/Icons'
 import type { ReactNode } from 'react'
 
 /** Presentation only: every adapter retains ownership of its decision protocol. */

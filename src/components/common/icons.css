@@ -1,0 +1,12 @@
+@keyframes app-icon-action-feedback {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  45% { transform: scale(1.1) rotate(-4deg); }
+}
+
+svg[data-app-animated-icon-active] {
+  animation: app-icon-action-feedback 220ms cubic-bezier(.22, 1, .36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  svg[data-app-animated-icon-active] { animation: none; }
+}

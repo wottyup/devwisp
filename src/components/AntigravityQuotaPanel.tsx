@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LoaderCircle, RefreshCw } from 'lucide-react'
+import { LoaderCircle, RefreshCw } from './common/Icons'
 import { devwispClient, type AntigravityQuota } from '../lib/devwispClient'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import './AntigravityQuotaPanel.css'
@@ -62,7 +62,7 @@ export function AntigravityQuotaPanel({ token }: { token: string }) {
         {bucket.remainingPercent !== null && <progress max={100} value={bucket.remainingPercent}
           aria-label={uiFormat('{0} · {1}剩余额度', groupName(group.name), bucketName(bucket))} />}
         <div className="antigravity-quota__detail"><span>{ui('已用')} {percent(bucket.usedPercent)}</span>
-          <span>{bucket.resetAt ? <>{ui('重置：')}<time dateTime={bucket.resetAt} title={new Date(bucket.resetAt).toLocaleString(getUiLanguage())}>{localTime(bucket.resetAt)}</time></> : ui('重置时间未提供')}</span></div>
+          <span>{bucket.resetAt ? <>{ui('重置：')}<time dateTime={bucket.resetAt} data-tooltip={new Date(bucket.resetAt).toLocaleString(getUiLanguage())}>{localTime(bucket.resetAt)}</time></> : ui('重置时间未提供')}</span></div>
       </div>)}</div>
     </section>)}
     <footer>{data?.updatedAt && <span>{ui('更新于')} <time dateTime={new Date(data.updatedAt).toISOString()}>{localTime(data.updatedAt)}</time></span>}

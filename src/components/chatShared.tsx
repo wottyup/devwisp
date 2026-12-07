@@ -1,7 +1,10 @@
+import { scopedComposerDraft, newThreadComposerDraftScope } from '../lib/composerScope'
+export { newThreadComposerDraftScope } from '../lib/composerScope'
 import { lazy, useEffect, type ButtonHTMLAttributes, type RefObject } from 'react'
 import { type CodexOperation } from '../hooks/useDevWisp'
 import { type CodexDocumentAttachment, type CodexImageAttachment, type CodexMessage, type CodexModel, type CodexThread } from '../lib/devwispClient'
 import { isMobileLayout } from '../lib/mobileLayout'
+import { readMessageQuote } from '../lib/messageQuote'
 import { ui, type UiLanguage } from '../lib/uiLanguage'
 import { type ChatEngine } from './chatTypes'
 
@@ -161,7 +164,7 @@ const composerTableDraftStoragePrefix = 'devwisp.composer-table-draft.'
 
 export const maxComposerTableDraftStorageLength = 2_000_000
 
-export const newThreadComposerDraftScope = 'new'
+
 
 export const deletedTableDraftScopes = new Set<string>()
 
@@ -216,7 +219,7 @@ export function workspacePathsMissingFromDraft(draft: string, paths: string[]) {
 }
 
 export function composerDraftScopeForThread(threadId?: string) {
-  return threadId ? `thread:${threadId}` : newThreadComposerDraftScope
+  return threadId ? scopedComposerDraft(`thread:${threadId}`) : newThreadComposerDraftScope
 }
 
 function composerDraftStorageKeyFor(scope: string) {
@@ -229,6 +232,7 @@ export function readComposerDraft(scope: string) {
     const storageKey = composerDraftStorageKeyFor(scope)
     const savedDraft = window.localStorage.getItem(storageKey)
     if (savedDraft !== null) return savedDraft
+    if (scope.startsWith('paired:')) return ''
     // Keep an existing draft from older versions, but assign it to the first
     // active scope instead of continuing to leak it into every conversation.
     const legacyDraft = window.localStorage.getItem(legacyComposerDraftStorageKey)
@@ -266,7 +270,7 @@ export function saveComposerTableDraft(scope: string, documents: CodexDocumentAt
       window.localStorage.removeItem(key)
       return true
     }
-    const tables = documents.filter((item) => item.name === 'pasted-table.md' && !item.sourceFileId)
+    const tables = documents.filter((item) => !item.sourceFileId && (item.name === 'pasted-table.md' || readMessageQuote(item)))
       .map(({ name, content }) => ({ name, content }))
     if (tables.length > 0) {
       const serialized = JSON.stringify(tables)

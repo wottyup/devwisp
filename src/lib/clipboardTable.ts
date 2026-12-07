@@ -23,7 +23,7 @@ function toMarkdownTable(rows: string[][]) {
 }
 
 function tableRowsFromHtml(html: string) {
-  if (!html.toLowerCase().includes('<table')) return []
+  if (!/<table/i.test(html)) return []
 
   try {
     const parsed = new DOMParser().parseFromString(html, 'text/html')

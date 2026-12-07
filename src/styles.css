@@ -191,7 +191,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .sidebar-selection-bar__actions button.sidebar-selection-bar__delete { background: rgba(151, 55, 64, .2); color: #f2b8bc; }
 .sidebar-selection-bar__actions button.sidebar-selection-bar__delete:hover:not(:disabled) { background: rgba(151, 55, 64, .34); }
 .sidebar-selection-bar button:disabled { cursor: default; opacity: .48; }
-.thread-list { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; min-height: 0; overflow-y: auto; }
+.thread-list { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 /* Isolate the two sidebar scroll viewports from the rest of the workbench. */
 .thread-list, .workspace-explorer__tree { will-change: transform; }
 /* Offscreen reply pulses otherwise keep recalculating styles during scrolling. */
@@ -230,6 +230,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .thread-row__checkbox--checked svg { stroke: #fff; }
 .thread-row:disabled { cursor: default; opacity: .62; }
 .thread-row__copy { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 5px; }
+.thread-row__title-line { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-row__copy strong { overflow: hidden; color: inherit; font-size: calc(13.5px + var(--mobile-font-offset)); font-weight: 520; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
 @property --thread-row-reply-strength { syntax: '<percentage>'; inherits: true; initial-value: 6.5%; }
 .thread-row > .thread-row__breath { position: absolute; z-index: 0; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; }
@@ -352,7 +353,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .remote-pane-slot { min-width: 0; min-height: 0; overflow: hidden; background: var(--thread-row-panel-surface, #101114); }
 @media (min-width: 701px) and (pointer: fine) {
   .remote-workspace:not(.remote-workspace--multi-pane) .chat-message { max-width: var(--chat-content-max-width); margin-inline: auto; }
-  .remote-shell:not(.remote-shell--theme-retro) .remote-workspace:not(.remote-workspace--multi-pane) .chat-message--user { padding-inline: 14px 28px; }
+  .remote-shell:not(.remote-shell--theme-retro) .remote-workspace:not(.remote-workspace--multi-pane) .chat-message--user { padding-inline: 0; }
+  .remote-shell:not(.remote-shell--theme-retro) .remote-workspace:not(.remote-workspace--multi-pane) .chat-message--assistant .chat-message__body { padding-inline: 0; }
   .remote-workspace:not(.remote-workspace--multi-pane) .shared-chat-composer .composer-dock { max-width: var(--chat-content-max-width); }
   .remote-workspace--multi-pane .remote-pane-grid {
     grid-template-columns: repeat(var(--pane-count, 1), minmax(min(280px, 100%), 1fr));
@@ -3284,6 +3286,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
   .remote-shell--theme-retro .thread-row__pane-dot { display: none; }
   .remote-shell--theme-retro .thread-row__copy,
   .remote-shell--theme-retro .thread-row__copy strong { display: inline; overflow: visible; color: inherit; font: inherit; text-overflow: clip; white-space: normal; }
+  .remote-shell--theme-retro .thread-row__title-line { overflow-wrap: anywhere; white-space: normal; }
   .remote-shell--theme-retro .remote-sidebar__actions { display: block; margin: 1em 0; }
   .remote-shell--theme-retro .remote-sidebar__actions .sidebar-settings { display: inline; width: auto; min-height: 0; margin-right: .7em; padding: 0; border: 0; border-radius: 0; background: transparent; color: #00e; font: inherit; text-decoration: underline; }
   .remote-shell--theme-retro .remote-sidebar__actions .sidebar-settings svg,
@@ -4701,7 +4704,8 @@ html[lang="en"] .remote-shell--theme-retro .workspace-explorer__header-actions .
 .theme-settings-panel__crumb { overflow: hidden; font-size: var(--settings-font-caption, calc(12.5px + var(--mobile-font-offset))); font-weight: 500; opacity: .55; text-overflow: ellipsis; white-space: nowrap; }
 .theme-settings-panel--navigation .theme-settings-panel__close { width: 34px; height: 34px; border: 0; border-image: none; border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); box-shadow: none; }
 .theme-settings-panel--navigation .theme-settings-panel__close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
-.theme-settings-panel--navigation .theme-settings-panel__layout { display: grid; grid-template-columns: 242px minmax(0, 1fr); gap: 8px; width: min(100%, 1240px); height: 100%; min-height: 0; margin-inline: auto; }
+/* The right viewport includes its whitespace; only the readable column is capped. */
+.theme-settings-panel--navigation .theme-settings-panel__layout { --settings-page-gutter: max(0px, calc((100cqw - 1240px) / 2)); display: grid; grid-template-columns: 242px minmax(0, 1fr); gap: 8px; width: 100%; height: 100%; min-height: 0; margin-inline: auto; padding-inline-start: var(--settings-page-gutter); }
 .theme-settings-panel--navigation .theme-settings-panel__nav { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 6px 0 18px 20px; padding: 14px 10px 16px; overflow: auto; border: 0; border-radius: 16px; background: color-mix(in srgb, currentColor 3.6%, transparent); }
 .theme-settings-search { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; height: 34px; margin: 0 0 14px; padding: 0 10px; border: 1px solid transparent; border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; transition: background-color .16s ease, border-color .16s ease; }
 .theme-settings-search > svg { flex: 0 0 auto; opacity: .6; }
@@ -4724,7 +4728,11 @@ html[lang="en"] .remote-shell--theme-retro .workspace-explorer__header-actions .
 .theme-settings-panel__nav-item--active > svg { opacity: 1; color: var(--settings-nav-accent); }
 .theme-settings-panel__nav-item > span { min-width: 0; }
 .theme-settings-panel__session { margin-top: auto; padding-top: 16px; border-top: 0; }
-.theme-settings-panel--navigation .theme-settings-panel__content { width: 100%; max-width: 880px; height: 100%; min-height: 0; margin-inline: auto; padding: 22px clamp(20px, 3.2vw, 40px) 56px; overflow: auto; overscroll-behavior: contain; }
+.theme-settings-panel--navigation .theme-settings-panel__content { --settings-content-gutter: max(0px, calc((100% - var(--settings-page-gutter) - 880px) / 2)); width: 100%; max-width: none; height: 100%; min-height: 0; margin-inline: 0; padding: 22px clamp(20px, 3.2vw, 40px) 56px; padding-inline-start: calc(clamp(20px, 3.2vw, 40px) + var(--settings-content-gutter)); padding-inline-end: calc(clamp(20px, 3.2vw, 40px) + var(--settings-content-gutter) + var(--settings-page-gutter)); overflow: auto; overscroll-behavior: contain; }
+/* Keep settings scrolling independent of the wallpaper and adjacent panels. */
+.theme-settings-panel--navigation .theme-settings-panel__content { will-change: transform; }
+/* Inline windows must keep the settings panel as their containing block. */
+.theme-settings-panel--navigation .theme-settings-panel__content:has(.chat-overlay-backdrop:not([hidden])) { will-change: auto; }
 .remote-shell--theme-dark .theme-settings-panel--navigation .theme-option { border-color: transparent; background: rgba(255, 255, 255, .048); }
 .remote-shell--theme-dark .theme-settings-panel--navigation .theme-option:hover { border-color: transparent; background: rgba(255, 255, 255, .085); }
 .remote-shell--theme-dark .theme-settings-panel--navigation .theme-option--active,
@@ -5376,7 +5384,7 @@ html[lang="en"] .remote-shell--theme-retro .workspace-explorer__header-actions .
 .local-usage-panel .cpa-usage-key-filter.translation-select select { width: auto; max-width: min(190px, 40vw); min-height: 34px; padding: 0; border: 0; outline: none; background: transparent; color: inherit; cursor: pointer; font: inherit; }
 
 /* Official Antigravity brand mark, shared by engine tabs and settings. */
-.engine-brand-icon--antigravity { --engine-brand-mask: url('/brands/antigravity.svg'); background-color: #4285f4; }
+.engine-brand-icon--antigravity { background: url('/brands/antigravity.svg') center / contain no-repeat; -webkit-mask: none; mask: none; }
 .remote-chat--antigravity { --deepseek-user-message-background: color-mix(in oklch, #4285f4 25%, var(--surface, #f5f7ff)); }
 .remote-shell .remote-chat--antigravity .chat-message--assistant .assistant-reply code {
   background: color-mix(in srgb, #4285f4 12%, #101114);

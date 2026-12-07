@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
-import { X } from 'lucide-react'
+import { X } from './common/Icons'
 import { devwispClient, type CodexImageAttachment } from '../lib/devwispClient'
 import { answerWithImageReferences, clipboardQuestionImages, maxQuestionImages, readQuestionImages } from '../lib/questionImages'
 import { ui } from '../lib/uiLanguage'
@@ -59,7 +59,7 @@ export function QuestionAnswerImages({ images, disabled, onRemove }: {
   return <div className="question-answer-images" aria-label={ui('回答图片')}>
     {images.map((image, index) => <div className="question-answer-images__item" key={index}>
       <img src={'data:' + image.mediaType + ';base64,' + image.data} alt={image.name} />
-      <button type="button" disabled={disabled} onClick={() => onRemove(index)} aria-label={ui('删除图片')} title={ui('删除图片')}><X size={13} /></button>
+      <button type="button" disabled={disabled} onClick={() => onRemove(index)} aria-label={ui('删除图片')} data-tooltip={ui('删除图片')}><X size={13} /></button>
     </div>)}
   </div>
 }

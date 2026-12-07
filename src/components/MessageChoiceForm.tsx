@@ -13,25 +13,26 @@ export function MessageChoiceForm({ groups, replyGroups = groups, enabled, onUse
   const [inserted, setInserted] = useState(false)
   const [sending, setSending] = useState(false)
   const [submitted, setSubmitted] = useState<ChoiceReplyDelivery | null>(null)
-  const [notice, setNotice] = useState('选好后可直接发送，也可填入输入框修改')
+  const [notice, setNotice] = useState(groups.length === 1 && groups[0].options.length ? '点击选项直接发送；其他答案填写后发送' : '选好后可直接发送，也可填入输入框修改')
   const sendingRef = useRef(false)
   const submittedRef = useRef(false)
   const composingRef = useRef(false)
   const lastCompositionEndAt = useRef(0)
   const images = useQuestionAnswerImages()
-  const complete = selected.every((optionIndex, index) => optionIndex >= 0 || optionIndex === -2 && Boolean(customAnswers[index].trim() || images.has(String(index))))
-  const selectedImages = () => selected.flatMap((value, index) => value === -2 ? images.get(String(index)) : [])
+  const isComplete = (selection: number[]) => selection.every((optionIndex, index) => optionIndex >= 0 || optionIndex === -2 && Boolean(customAnswers[index].trim() || images.has(String(index))))
+  const complete = isComplete(selected)
+  const selectedImages = (selection = selected) => selection.flatMap((value, index) => value === -2 ? images.get(String(index)) : [])
   // The displayed groups may be translated while the reply must still be
   // composed from the original (English) option labels so the AI receives
   // text consistent with the conversation.
-  const reply = () => formatAssistantChoiceReply(replyGroups, selected, customAnswers.map((value, index) => value.trim() || (images.has(String(index)) ? ui('已附加图片') : '')))
+  const reply = (selection = selected) => formatAssistantChoiceReply(replyGroups, selection, customAnswers.map((value, index) => value.trim() || (images.has(String(index)) ? ui('已附加图片') : '')))
 
-  async function sendAnswer() {
-    if (!enabled || !complete || images.isBusy() || inserted || submittedRef.current || sendingRef.current) return
+  async function sendAnswer(selection = selected) {
+    if (!enabled || !isComplete(selection) || images.isBusy() || inserted || submittedRef.current || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
     try {
-      const result = await onSend(reply(), selectedImages())
+      const result = await onSend(reply(selection), selectedImages(selection))
       if (result) {
         submittedRef.current = true
         setSubmitted(result)
@@ -69,10 +70,18 @@ export function MessageChoiceForm({ groups, replyGroups = groups, enabled, onUse
           options={[...group.options.map((label, index) => ({ value: String(index), label, description: group.descriptions?.[index] })),
           { value: '-2', label: ui('其他答案（没有合适选项时填写）') }]}
           selected={[String(selected[groupIndex])]} disabled={!enabled || inserted || sending || images.busy || submitted !== null}
-          onToggle={(value) => setSelected((current) => current.map((previous, index) => index === groupIndex
-            ? previous === Number(value) ? -1 : Number(value) : previous))}>
+          onToggle={(value) => {
+            if (!enabled || inserted || sendingRef.current || submittedRef.current || images.isBusy()) return
+            const option = Number(value)
+            const direct = groups.length === 1 && option >= 0
+            const next = selected.map((previous, index) => index === groupIndex
+              ? direct ? option : previous === option ? -1 : option : previous)
+            setSelected(next)
+            // React has not rendered the new selection yet; send this click's snapshot.
+            if (direct) void sendAnswer(next)
+          }}>
           {selected[groupIndex] === -2 ? <>
-            <textarea className="message-choices__custom" value={customAnswers[groupIndex]} maxLength={1000} disabled={!enabled || inserted || sending || images.busy || submitted !== null} aria-label={uiFormat("{0}的其他答案", group.question)} aria-keyshortcuts="Enter" enterKeyHint="send" title={ui("Enter 发送；Shift+Enter 换行")} onPaste={(event) => images.paste(String(groupIndex), event)} onChange={(event) => setCustomAnswers((current) => current.map((value, index) => index === groupIndex ? event.target.value : value))} onCompositionStart={() => { composingRef.current = true }} onCompositionEnd={() => { composingRef.current = false; lastCompositionEndAt.current = Date.now() }} onBlur={() => { composingRef.current = false }} onKeyDown={handleCustomAnswerKeyDown} />
+            <textarea className="message-choices__custom" value={customAnswers[groupIndex]} maxLength={1000} disabled={!enabled || inserted || sending || images.busy || submitted !== null} aria-label={uiFormat("{0}的其他答案", group.question)} aria-keyshortcuts="Enter" enterKeyHint="send" data-tooltip={ui("Enter 发送；Shift+Enter 换行")} onPaste={(event) => images.paste(String(groupIndex), event)} onChange={(event) => setCustomAnswers((current) => current.map((value, index) => index === groupIndex ? event.target.value : value))} onCompositionStart={() => { composingRef.current = true }} onCompositionEnd={() => { composingRef.current = false; lastCompositionEndAt.current = Date.now() }} onBlur={() => { composingRef.current = false }} onKeyDown={handleCustomAnswerKeyDown} />
             <QuestionAnswerImages images={images.get(String(groupIndex))} disabled={!enabled || inserted || sending || images.busy || submitted !== null} onRemove={(index) => images.remove(String(groupIndex), index)} />
             {enabled && !inserted && submitted === null ? <small className="message-choices__custom-hint">{ui("Enter 发送 · Shift+Enter 换行")} · {ui('支持粘贴图片')}</small> : null}
           </> : null}

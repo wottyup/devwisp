@@ -1,6 +1,6 @@
 import { ui, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useState } from 'react'
-import { Check, LoaderCircle, Link2, Trash2 } from 'lucide-react'
+import { Check, LoaderCircle, Link2, Trash2 } from './common/Icons'
 import {
   normalizeCPAUsageBaseUrl,
   normalizeCodexProxyBaseUrl,

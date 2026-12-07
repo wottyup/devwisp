@@ -1,4 +1,4 @@
-import { BookOpen, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, ListFilter, LoaderCircle, MoreHorizontal, Pin, Search, Settings2, Trash2, X } from 'lucide-react'
+import { BookOpen, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, ListFilter, LoaderCircle, MoreHorizontal, Pin, Search, Settings2, Trash2, X } from './common/Icons'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { Fragment, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import type { DevWispController } from '../hooks/useDevWisp'
@@ -13,8 +13,11 @@ import { EngineBrandIcon, engineLabel, scheduleReplyBreatheSync, syncReplyBreath
 import { type ChatEngine } from './chatTypes'
 import { NewChatMenu } from './NewChatMenu'
 import { ChatCompletionIndicator } from './ChatCompletionIndicator'
+import { ConversationNavigation } from '../features/navigation/ConversationNavigation'
+import type { NavigationHost } from '../features/navigation/CommandPalette'
 
 export interface ConversationSidebarProps {
+  navigation?: NavigationHost
 
   activeRemote: Pick<DevWispController, 'handedOff' | 'connection' | 'loadingHistory'>
   androidEndpointBridgeAvailable: boolean
@@ -101,6 +104,7 @@ export interface ConversationSidebarProps {
 }
 
 export function ConversationSidebar({
+  navigation,
   activeRemote,
   androidEndpointBridgeAvailable,
   attentionEngineStatus,
@@ -177,11 +181,12 @@ export function ConversationSidebar({
   usageStatsOpen,
   visibleSidebarThreads,
 }: ConversationSidebarProps) {
+  const tooltipEnabled = sidebarCollapsed && !mobileSinglePane && themePreferences.theme !== 'retro' && !threadContextMenu
   return (
     <aside ref={sidebarPanel} className={'remote-sidebar' + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onKeyDown={handleSidebarSelectionKeyDown} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
       <div className="remote-sidebar__heading">
         <div className="remote-brand"><img className="remote-brand__logo" src="/devwisp-mark.png" alt="" /><span className="remote-brand__copy"><strong>Dev Wisp</strong><small>{ui("远程开发工作台")}</small></span></div>
-        <button className="icon-button remote-sidebar__collapse" type="button" aria-label={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} onClick={() => { if (!sidebarCollapsed) { setSidebarSearch(''); setSidebarSelectionMode(false); setSelectedSidebarThreadIds(new Set()) } setSidebarCollapsed((collapsed) => !collapsed) }}>
+        <button className="icon-button remote-sidebar__collapse" type="button" aria-label={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} aria-expanded={!sidebarCollapsed} data-tooltip={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} onClick={() => { if (!sidebarCollapsed) { setSidebarSearch(''); setSidebarSelectionMode(false); setSelectedSidebarThreadIds(new Set()) } setSidebarCollapsed((collapsed) => !collapsed) }}>
           {sidebarCollapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
         </button>
         <button className="icon-button remote-sidebar__close" type="button" aria-label={ui("关闭对话列表")} onClick={() => setSidebarOpen(false)}><X size={18} /></button>
@@ -191,13 +196,13 @@ export function ConversationSidebar({
         <div className="sidebar-search">
           <Search size={15} aria-hidden="true" />
           <input ref={sidebarSearchInput} type="text" value={sidebarSearch} onChange={(event) => setSidebarSearch(event.currentTarget.value)} placeholder={ui("搜索聊天记录")} aria-label={ui("搜索聊天记录")} autoComplete="off" enterKeyHint="search" />
-          {sidebarSearch ? <button type="button" aria-label={ui("清空搜索")} title={ui("清空搜索")} onClick={() => setSidebarSearch('')}><X size={14} /></button> : null}
+          {sidebarSearch ? <button type="button" aria-label={ui("清空搜索")} data-tooltip={ui("清空搜索")} onClick={() => setSidebarSearch('')}><X size={14} /></button> : null}
         </div>
         <button
           className="icon-button sidebar-collapsed-search"
           type="button"
           aria-label={ui('展开并搜索')}
-          title={ui('展开并搜索')}
+          data-tooltip={ui('展开并搜索')}
           onClick={() => {
             setSidebarCollapsed(false)
             window.requestAnimationFrame(() => sidebarSearchInput.current?.focus())
@@ -211,7 +216,7 @@ export function ConversationSidebar({
             type="button"
             aria-label={ui('筛选对话')}
             aria-expanded={sidebarFiltersExpanded}
-            title={sidebarHasFilter ? uiFormat('{0} · 已筛选', ui('筛选对话')) : ui('筛选对话')}
+            data-tooltip={sidebarHasFilter ? uiFormat('{0} · 已筛选', ui('筛选对话')) : ui('筛选对话')}
             onClick={() => setSidebarFiltersExpanded((value) => !value)}
           >
             <ListFilter size={15} aria-hidden="true" />
@@ -229,7 +234,7 @@ export function ConversationSidebar({
             {(['codex', 'claude-code', 'deepseek-harness', 'antigravity'] as const).map((engine) => {
               const engineLabel = engine === 'antigravity' ? 'Antigravity' : engine === 'deepseek-harness' ? 'DeepSeek' : engine === 'claude-code' ? 'Claude' : 'Codex'
               const active = sidebarEngineFilter === engine
-              return <button className={`sidebar-engine-filter sidebar-engine-filter--${engine}`} type="button" key={engine} onClick={() => toggleSidebarEngineFilter(engine)} aria-label={uiFormat('按引擎筛选：{0}', engineLabel)} aria-pressed={active} title={active ? uiFormat('按引擎筛选：{0}（再次点击取消）', engineLabel) : uiFormat('按引擎筛选：{0}', engineLabel)}><EngineBrandIcon engine={engine} size={16} /></button>
+              return <button className={`sidebar-engine-filter sidebar-engine-filter--${engine}`} type="button" key={engine} onClick={() => toggleSidebarEngineFilter(engine)} aria-label={uiFormat('按引擎筛选：{0}', engineLabel)} aria-pressed={active} data-tooltip={active ? uiFormat('按引擎筛选：{0}（再次点击取消）', engineLabel) : uiFormat('按引擎筛选：{0}', engineLabel)}><EngineBrandIcon engine={engine} size={16} /></button>
             })}
           </div>
         </div>
@@ -238,7 +243,7 @@ export function ConversationSidebar({
         <div className="sidebar-selection-bar__summary"><span>{ui("已选")} {selectedSidebarThreads.length} {ui("个聊天")}</span><button type="button" onClick={() => setSelectedSidebarThreadIds((current) => new Set([...current, ...selectableSidebarThreads.map((thread) => thread.id)]))} disabled={sidebarSelectionBusy || selectableSidebarThreads.length === 0}>{ui("全选")}</button><button type="button" onClick={() => setSelectedSidebarThreadIds(new Set())} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}>{ui("清空")}</button><button type="button" className="sidebar-selection-bar__cancel" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy}>{ui("取消")}</button></div>
         <div className="sidebar-selection-bar__actions"><button type="button" onClick={() => void pinSelectedSidebarThreads()} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}>{sidebarSelectionBusy ? <LoaderCircle className="spin" size={14} /> : <Pin size={14} />}{ui("置顶")}</button><button className="sidebar-selection-bar__delete" type="button" onClick={startBulkThreadDelete} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}><Trash2 size={14} />{ui("删除")}</button></div>
       </div> : (
-        <div className="thread-list-heading" title={uiFormat("上一条：{0}；下一条：{1}", formatSidebarChatShortcut(sidebarChatShortcuts.previous), formatSidebarChatShortcut(sidebarChatShortcuts.next))}>
+        <div className="thread-list-heading" data-tooltip={uiFormat("上一条：{0}；下一条：{1}", formatSidebarChatShortcut(sidebarChatShortcuts.previous), formatSidebarChatShortcut(sidebarChatShortcuts.next))}>
           <span>{normalizedSidebarSearch ? ui('搜索结果') : (ui('聊天记录'))}<small className="thread-list-heading__count">{visibleSidebarThreads.length}</small></span>
           <div className="thread-list-heading__actions">
             {sidebarHasFilter ? (
@@ -253,7 +258,7 @@ export function ConversationSidebar({
                 {ui('清除筛选')}
               </button>
             ) : null}
-            <button className="thread-list-heading__select" type="button" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy || selectableSidebarThreads.length === 0} aria-pressed={sidebarSelectionMode} title={ui('Ctrl/⌘＋单击多选聊天；Delete 删除，Esc 取消')}>{ui('选择')}</button>
+            <button className="thread-list-heading__select" type="button" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy || selectableSidebarThreads.length === 0} aria-pressed={sidebarSelectionMode} data-tooltip={ui('Ctrl/⌘＋单击多选聊天；Delete 删除，Esc 取消')}>{ui('选择')}</button>
           </div>
         </div>
       )}
@@ -281,7 +286,11 @@ export function ConversationSidebar({
             const threadEngineLabel = engineLabel(threadEngine)
             return (
               <div className={'thread-row-item' + (isActive ? ' thread-row-item--active' : '') + (isSelected ? ' thread-row-item--selected' : '') + (isReplying ? ' thread-row-item--replying' : '')} key={thread.id}>
-                <button className={'thread-row' + (isActive ? ' thread-row--active' : '') + (isSelected ? ' thread-row--selected' : '') + (paneIndex !== undefined ? ' thread-row--open' : '') + (isReplying ? ' thread-row--replying' : '')} type="button" ref={isReplying ? syncReplyBreatheOnMount : undefined} title={sidebarCollapsed ? titleOf(thread) : themePreferences.theme !== 'retro' && timeOf(thread) ? `${titleOf(thread)} · ${timeOf(thread)}` : undefined} onAnimationStart={(event) => { if (event.animationName === 'composer-fill-breathe' || event.animationName === 'thread-row-reply-breathe') scheduleReplyBreatheSync() }} onClick={(event) => {
+                <button className={'thread-row' + (isActive ? ' thread-row--active' : '') + (isSelected ? ' thread-row--selected' : '') + (paneIndex !== undefined ? ' thread-row--open' : '') + (isReplying ? ' thread-row--replying' : '')} type="button" ref={isReplying ? syncReplyBreatheOnMount : undefined} data-tooltip={tooltipEnabled ? thread.name || thread.preview || titleOf(thread) : sidebarCollapsed ? titleOf(thread) : undefined}
+                  data-tooltip-description={tooltipEnabled ? threadEngineLabel : undefined}
+                  data-tooltip-placement={tooltipEnabled ? 'right' : undefined}
+                  aria-label={sidebarCollapsed ? thread.name || thread.preview || titleOf(thread) : undefined}
+                  onAnimationStart={(event) => { if (event.animationName === 'composer-fill-breathe' || event.animationName === 'thread-row-reply-breathe') scheduleReplyBreatheSync() }} onClick={(event) => {
                   const pending = threadLongPress.current
                   if (pending?.threadId === thread.id && pending.triggered) {
                     event.preventDefault()
@@ -299,16 +308,16 @@ export function ConversationSidebar({
                 }} onContextMenu={(event) => { event.preventDefault(); if (!sidebarSelectionMode) openThreadContextMenu(thread, event.clientX, event.clientY) }} onTouchStart={(event) => { if (!sidebarSelectionMode) handleThreadTouchStart(event, thread) }} onTouchMove={(event) => { if (!sidebarSelectionMode) handleThreadTouchMove(event) }} onTouchEnd={() => { if (!threadLongPress.current?.triggered) clearThreadLongPress() }} onTouchCancel={clearThreadLongPress} disabled={(activeRemote.handedOff) || sidebarSelectionBusy || Boolean(false)} aria-current={isActive ? 'page' : undefined} aria-pressed={sidebarSelectionMode ? isSelected : undefined} aria-description={isReplying ? ui('正在回复') : undefined}>
                   <span className="thread-row__breath" data-reply-breath-layer aria-hidden="true" />
 
-                  {(<span className="thread-row__icon" title={sidebarSelectionMode ? undefined : threadEngineLabel} role={sidebarSelectionMode ? undefined : 'img'} aria-label={sidebarSelectionMode ? undefined : threadEngineLabel}>{sidebarSelectionMode ? <span className={'thread-row__checkbox' + (isSelected ? ' thread-row__checkbox--checked' : '')} aria-hidden="true">{isSelected ? <Check size={13} /> : null}</span> : <EngineBrandIcon engine={threadEngine} size={15} />}</span>)}
+                  {(<span className="thread-row__icon" data-tooltip={sidebarSelectionMode || tooltipEnabled ? undefined : threadEngineLabel} role={sidebarSelectionMode ? undefined : 'img'} aria-label={sidebarSelectionMode ? undefined : threadEngineLabel}>{sidebarSelectionMode ? <span className={'thread-row__checkbox' + (isSelected ? ' thread-row__checkbox--checked' : '')} aria-hidden="true">{isSelected ? <Check size={13} /> : null}</span> : <EngineBrandIcon engine={threadEngine} size={15} />}</span>)}
                   <span className="thread-row__copy"><span className="thread-row__title-line"><strong>{titleOf(thread)}</strong></span><span className="thread-row__meta">{hasScheduledMessage ? <CalendarClock className="thread-row__scheduled" size={12} aria-label={ui("有定时发送")} /> : null}<ChatCompletionIndicator unread={completedThreadIds.has(thread.id)} /><small>{timeOf(thread)}</small></span></span>
-                  {!mobileSinglePane && paneIndex !== undefined ? <span className="thread-row__pane-dot" title={ui("已打开")} /> : null}
+                  {!mobileSinglePane && paneIndex !== undefined ? <span className="thread-row__pane-dot" data-tooltip={tooltipEnabled ? undefined : ui("已打开")} /> : null}
                 </button>
                 {!sidebarSelectionMode && !sidebarCollapsed && themePreferences.theme !== 'retro' ? (
                   <button
                     className="thread-row__more"
                     type="button"
                     aria-label={ui('更多操作')}
-                    title={ui('更多操作')}
+                    data-tooltip={ui('更多操作')}
                     onClick={(event) => {
                       event.stopPropagation()
                       const rect = event.currentTarget.getBoundingClientRect()
@@ -328,15 +337,19 @@ export function ConversationSidebar({
         {remote0.loadingHistory && visibleSidebarThreads.length === 0 ? <p className="thread-list__empty"><LoaderCircle className="spin" size={14} />{ui("读取对话中")}</p> : null}
       </nav>
       <div className="remote-sidebar__actions">
-        {androidEndpointBridgeAvailable ? <button className="sidebar-settings sidebar-endpoint" type="button" aria-label={ui("切换电脑地址")} title={ui("切换电脑地址")} onClick={() => window.DevWispAndroid?.changeEndpoint?.()}><Link2 size={16} /><span>{ui("切换电脑地址")}</span></button> : null}
+        <ConversationNavigation host={navigation} threads={visibleSidebarThreads} root={sidebarPanel}
+          blocked={sidebarSelectionBusy || sidebarSelectionMode || Boolean(threadContextMenu) || !navigation && (settingsOpen || usageStatsOpen || projectAddressesOpen)} connected={activeRemote.connection === 'connected'} handedOff={activeRemote.handedOff} loading={activeRemote.loadingHistory}
+          claudeAvailable={claudeCodeAvailable} selectThread={selectThread} createThread={createThread}
+          openSettings={openSettingsPanel} openUsage={openUsageStatsPanel} openAddresses={openProjectAddressesPanel} />
+        {androidEndpointBridgeAvailable ? <button className="sidebar-settings sidebar-endpoint" type="button" aria-label={ui("切换电脑地址")} data-tooltip={ui("切换电脑地址")} onClick={() => window.DevWispAndroid?.changeEndpoint?.()}><Link2 size={16} /><span>{ui("切换电脑地址")}</span></button> : null}
         <div className="remote-sidebar__action-links">
-        <a aria-haspopup="dialog" aria-expanded={projectAddressesOpen} className={'sidebar-settings sidebar-project-addresses' + (projectAddressesOpen ? ' sidebar-settings--active' : '')} href={panelRouteHref('project-addresses')} aria-label={ui('项目地址')} title={ui('项目地址')}
+        <a aria-haspopup="dialog" aria-expanded={projectAddressesOpen} className={'sidebar-settings sidebar-project-addresses' + (projectAddressesOpen ? ' sidebar-settings--active' : '')} href={panelRouteHref('project-addresses')} aria-label={ui('项目地址')} data-tooltip={ui('项目地址')}
           onClick={event => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
             event.preventDefault(); openProjectAddressesPanel()
           }}><BookOpen size={16} /><span>{ui('项目地址')}</span></a>
-        <button className={'sidebar-settings' + (usageStatsOpen ? ' sidebar-settings--active' : '')} type="button" aria-label={ui("Token 用量统计")} title={ui("Token 用量统计")} onClick={openUsageStatsPanel}><ChartNoAxesColumnIncreasing size={16} /><span>{ui("Token 用量")}</span></button>
-        <a className={'sidebar-settings' + (settingsOpen ? ' sidebar-settings--active' : '')} href={panelRouteHref('settings')} aria-label={ui("设置")} title={ui("设置")} onClick={(event) => {
+        <button className={'sidebar-settings' + (usageStatsOpen ? ' sidebar-settings--active' : '')} type="button" aria-label={ui("Token 用量统计")} data-tooltip={ui("Token 用量统计")} onClick={openUsageStatsPanel}><ChartNoAxesColumnIncreasing size={16} /><span>{ui("Token 用量")}</span></button>
+        <a className={'sidebar-settings' + (settingsOpen ? ' sidebar-settings--active' : '')} href={panelRouteHref('settings')} aria-label={ui("设置")} data-tooltip={ui("设置")} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
           openSettingsPanel()
@@ -347,7 +360,7 @@ export function ConversationSidebar({
         {sidebarStatusesExpanded && !sidebarCollapsed ? (
           <div className="remote-sidebar__engine-statuses" role="group" aria-label={ui("引擎状态")}>
             {sidebarEngineStatuses.map((status) => (
-              <span key={status.label} className="remote-sidebar__engine-status" role="img" aria-label={status.label} title={status.label}>
+              <span key={status.label} className="remote-sidebar__engine-status" role="img" aria-label={status.label} data-tooltip={status.label}>
                 <i className={'status-dot status-dot--' + status.state} aria-hidden="true" />
                 <span className="remote-sidebar__engine-status-label">{status.label}</span>
               </span>
@@ -359,7 +372,7 @@ export function ConversationSidebar({
           className={'sidebar-status-summary' + (attentionEngineStatus ? ' sidebar-status-summary--attention' : '') + (!sidebarCollapsed && sidebarStatusesExpanded ? ' sidebar-status-summary--expanded' : '')}
           aria-expanded={!sidebarCollapsed && sidebarStatusesExpanded}
           aria-label={!sidebarCollapsed && sidebarStatusesExpanded ? ui('收起引擎状态') : ui('展开引擎状态')}
-          title={sidebarEngineStatuses.map((status) => status.label).join(' · ')}
+          data-tooltip={sidebarEngineStatuses.map((status) => status.label).join(' · ')}
           onClick={() => {
             if (sidebarCollapsed) {
               setSidebarCollapsed(false)

@@ -1,6 +1,7 @@
 const databaseName = 'devwisp-thread-history'
 const legacyDatabaseName = 'codex-remote-thread-history'
-const databaseVersion = 2
+const databaseVersion = 3
+const cacheMetadataIndex = 'cacheMetadata'
 type CacheStore = 'threads' | 'transport'
 
 export const threadHistoryCacheMaxEntries = 5
@@ -16,19 +17,22 @@ export function serializedCacheSizeBytes(value: unknown) {
   }
 }
 
-export interface ThreadHistoryCacheRecord<T> {
+interface ThreadHistoryCacheMetadata {
   threadId: string
   lastAccessedAt: number
   sizeBytes: number
+}
+
+export interface ThreadHistoryCacheRecord<T> extends ThreadHistoryCacheMetadata {
   snapshot: T
 }
 
 let databasePromise: Promise<IDBDatabase | null> | null = null
 const pendingWrites = new Map<string, Promise<boolean>>()
 
-export function retainThreadHistoryCacheRecords<T>(records: ThreadHistoryCacheRecord<T>[]) {
-  const retained: ThreadHistoryCacheRecord<T>[] = []
-  const evicted: ThreadHistoryCacheRecord<T>[] = []
+export function retainThreadHistoryCacheRecords<T extends ThreadHistoryCacheMetadata>(records: T[]) {
+  const retained: T[] = []
+  const evicted: T[] = []
   let totalBytes = 0
 
   for (const record of [...records].sort((left, right) => right.lastAccessedAt - left.lastAccessedAt)) {
@@ -51,34 +55,44 @@ function openDatabase() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
 
   databasePromise = new Promise<IDBDatabase | null>((resolve) => {
-    let request: IDBOpenDBRequest
-    try {
-      request = indexedDB.open(databaseName, databaseVersion)
-    } catch {
-      resolve(null)
-      return
-    }
-
     let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (database: IDBDatabase | null) => {
       if (settled) {
         database?.close()
         return
       }
       settled = true
+      clearTimeout(timer)
       resolve(database)
+    }
+    // Browser storage can stop delivering events after a refresh or while
+    // another tab holds an upgrade. This optional cache must not gate HTTP.
+    timer = setTimeout(() => finish(null), 1500)
+    let request: IDBOpenDBRequest
+    try {
+      request = indexedDB.open(databaseName, databaseVersion)
+    } catch {
+      finish(null)
+      return
     }
 
     request.onupgradeneeded = () => {
+      if (settled) { request.transaction?.abort(); return }
       const database = request.result
       for (const name of ['threads', 'transport']) {
-        if (!database.objectStoreNames.contains(name)) {
-          database.createObjectStore(name, { keyPath: 'threadId' })
+        const store = database.objectStoreNames.contains(name)
+          ? request.transaction!.objectStore(name)
+          : database.createObjectStore(name, { keyPath: 'threadId' })
+        if (!store.indexNames.contains(cacheMetadataIndex)) {
+          // Backfill the index in IndexedDB; eviction needs keys, never payloads.
+          store.createIndex(cacheMetadataIndex, ['lastAccessedAt', 'sizeBytes'])
         }
       }
     }
     request.onsuccess = () => {
       const database = request.result
+      if (settled) { database.close(); return }
       database.onversionchange = () => {
         database.close()
         databasePromise = null
@@ -201,11 +215,20 @@ async function writeRecord<T>(threadId: string, snapshot: T, sizeBytes: number, 
       return
     }
     const store = transaction.objectStore(objectStoreName)
-    const readAll = store.getAll()
-    readAll.onsuccess = () => {
-      const existing = Array.isArray(readAll.result)
-        ? readAll.result.filter((record): record is ThreadHistoryCacheRecord<T> => validRecord<T>(record))
-        : []
+    const existing: ThreadHistoryCacheMetadata[] = []
+    const readMetadata = store.index(cacheMetadataIndex).openKeyCursor()
+    readMetadata.onsuccess = () => {
+      const cursor = readMetadata.result
+      if (cursor) {
+        const [lastAccessedAt, existingSize] = cursor.key as number[]
+        if (typeof cursor.primaryKey === 'string' && typeof lastAccessedAt === 'number'
+          && Number.isFinite(lastAccessedAt) && typeof existingSize === 'number'
+          && Number.isFinite(existingSize) && existingSize > 0) {
+          existing.push({ threadId: cursor.primaryKey, lastAccessedAt, sizeBytes: existingSize })
+        }
+        cursor.continue()
+        return
+      }
       const incoming: ThreadHistoryCacheRecord<T> = {
         threadId,
         lastAccessedAt: Date.now(),
@@ -213,8 +236,8 @@ async function writeRecord<T>(threadId: string, snapshot: T, sizeBytes: number, 
         snapshot,
       }
       const next = [
+        { threadId, lastAccessedAt: incoming.lastAccessedAt, sizeBytes },
         ...existing.filter((record) => record.threadId !== threadId),
-        incoming,
       ]
       const { retained, evicted } = retainThreadHistoryCacheRecords(next)
       stored = retained.some((record) => record.threadId === threadId)
@@ -227,7 +250,7 @@ async function writeRecord<T>(threadId: string, snapshot: T, sizeBytes: number, 
         transaction.abort()
       }
     }
-    readAll.onerror = () => transaction.abort()
+    readMetadata.onerror = () => transaction.abort()
     transaction.oncomplete = () => resolve(stored)
     transaction.onerror = () => resolve(false)
     transaction.onabort = () => resolve(false)

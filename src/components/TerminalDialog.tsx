@@ -1,8 +1,8 @@
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, CornerDownLeft, Delete, Eraser, LoaderCircle, RotateCw, Terminal as TerminalIcon, TextSelect } from 'lucide-react'
-import { memo, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, CornerDownLeft, Delete, Eraser, LoaderCircle, RotateCw, Terminal as TerminalIcon, TextSelect } from './common/Icons'
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { copyTextToClipboard, readTextFromClipboard } from '../lib/clipboard'
 import { devwispClient } from '../lib/devwispClient'
 import { installTerminalMouseSelection } from '../lib/terminalMouseSelection'
@@ -139,6 +139,11 @@ function terminalScreenText(terminal: Terminal): string {
 export const TerminalDialog = memo(function TerminalDialog({ token, engine, visible, threadId, cwd, directoryRequest, onDirectoryRequestConsumed, runRequest, onRunRequestConsumed, commandRequest, onCommandRequestConsumed, showCloseButton = false, onClose, onInsertText }: TerminalDialogProps) {
   useUiLanguage()
   const screen = useRef<HTMLDivElement>(null)
+  const [screenContainer, setScreenContainer] = useState<HTMLDivElement | null>(null)
+  const attachScreen = useCallback((container: HTMLDivElement | null) => {
+    screen.current = container
+    setScreenContainer(container)
+  }, [])
   const visibleRef = useRef(visible)
   visibleRef.current = visible
   const updateVisibility = useRef<(open: boolean) => void>(() => {})
@@ -308,7 +313,9 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
   }
 
   useEffect(() => {
-    const container = screen.current
+    // The drawer portal can attach its content after this component mounts.
+    // Initialize when its actual screen arrives, and dispose if it is replaced.
+    const container = screenContainer
     if (!container) return
 
     setStatus('connecting')
@@ -827,7 +834,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
     }
     // cwd is the starting directory for this terminal instance. A later
     // workspace metadata refresh must not destroy its live screen or shell.
-  }, [connectionRound, threadId, token])
+  }, [connectionRound, screenContainer, threadId, token])
 
   useEffect(() => {
     updateVisibility.current(visible)
@@ -931,7 +938,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
               type="button"
               disabled={status !== 'connected'}
               aria-label={ui("粘贴到终端")}
-              title={ui("粘贴到终端")}
+              data-tooltip={ui("粘贴到终端")}
               onPointerDown={(event) => {
                 event.preventDefault()
                 void pasteIntoTerminal()
@@ -945,7 +952,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
               type="button"
               disabled={status !== 'connected'}
               aria-label={ui("终端回车")}
-              title={ui("终端回车")}
+              data-tooltip={ui("终端回车")}
               onPointerDown={(event) => {
                 event.preventDefault()
                 sendQuickInput('\r')
@@ -963,7 +970,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
                 key={label}
                 disabled={status !== 'connected'}
                 aria-label={uiFormat("终端{0}", label)}
-                title={code === 'Backspace' ? ui('终端退格，长按连续删除') : uiFormat("终端{0}，长按连续输入", label)}
+                data-tooltip={code === 'Backspace' ? ui('终端退格，长按连续删除') : uiFormat("终端{0}，长按连续输入", label)}
                 onPointerDown={(event) => beginControlRepeat(event, code)}
                 onPointerUp={endControlRepeat}
                 onPointerCancel={endControlRepeat}
@@ -997,7 +1004,7 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
               className={`terminal-dialog__handoff${handoffEnabled ? ' terminal-dialog__handoff--active' : ''}`}
               type="button"
               aria-pressed={handoffEnabled}
-              title={!handoffSupported ? handoffUnavailableReason : handoffEnabled ? ui('收回终端控制权，AI 将无法继续操作此终端') : ui('将当前终端交给 AI；可操作本机 Windows 或已登录的 SSH，随后在聊天中发送任务')}
+              data-tooltip={!handoffSupported ? handoffUnavailableReason : handoffEnabled ? ui('收回终端控制权，AI 将无法继续操作此终端') : ui('将当前终端交给 AI；可操作本机 Windows 或已登录的 SSH，随后在聊天中发送任务')}
               disabled={handoffBusy || !handoffSupported || !handoffEnabled && (status !== 'connected' || !handoffAvailable)}
               onClick={() => void toggleHandoff()}
             >
@@ -1005,11 +1012,11 @@ export const TerminalDialog = memo(function TerminalDialog({ token, engine, visi
               {!handoffSupported ? ui('AI 接管不可用') : handoffEnabled ? ui('收回控制') : ui('交给 AI')}
             </button>
           ) : null}
-          {workingDirectory ? <code title={workingDirectory}>{workingDirectory}</code> : null}
+          {workingDirectory ? <code data-tooltip={workingDirectory}>{workingDirectory}</code> : null}
         </div>
       )}
     >
-      <div className="terminal-dialog__screen" ref={screen} aria-label={ui("终端内容")} />
+      <div className="terminal-dialog__screen" ref={attachScreen} aria-label={ui("终端内容")} />
       {handoffError ? <div className="terminal-dialog__paste-hint" role="alert">{uiMessage(handoffError)}</div> : null}
       {handoffEnabled && !handoffError ? <div className="terminal-dialog__paste-hint" role="status">{ui("AI 控制中。遇到密码或确认提示，可直接在终端输入；手动输入时 AI 暂缓，按回车后继续。")}</div> : null}
       {runError ? <div className="terminal-dialog__paste-hint" role="alert">{uiMessage(runError)}</div> : null}

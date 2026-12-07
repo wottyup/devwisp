@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ from watchfiles import awatch
 
 from .browser_history_sync import BrowserHistorySync
 from .history_download import HistoryDownloads
+from .pairing_links import install_pairing_links
 from .browser_payload import browser_event, browser_thread, browser_thread_summary
 from .thread_activity import thread_activity
 from .deepseek_harness import DeepSeekHarnessServer, HarnessWebToolsUnsupported, is_deepseek_thread_id
@@ -249,12 +251,12 @@ MAX_STORED_IMAGE_BYTES = 2 * 1024 * 1024 * 1024
 MESSAGE_IMAGE_RETENTION_SECONDS = 90 * 24 * 60 * 60
 MESSAGE_IMAGE_CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 MAX_PDF_BYTES = 20 * 1024 * 1024
-MAX_WORKSPACE_UPLOAD_BYTES = 512 * 1024 * 1024
 WORKSPACE_DOWNLOAD_TICKET_TTL_SECONDS = 60
 MAX_WORKSPACE_DOWNLOAD_TICKETS = 128
 MAX_STAGED_PDF_BYTES = 512 * 1024 * 1024
 PDF_ATTACHMENT_TTL_SECONDS = 7 * 24 * 60 * 60
 MAX_PDF_ATTACHMENTS_PER_TURN = 8
+MAX_PDF_UPLOAD_RECEIPTS = 10_000
 PDF_ATTACHMENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
 ORIGINAL_DOCUMENT_EXTENSIONS = {".pdf", ".xls", ".xlsx", ".xlsm"}
 ORIGINAL_DOCUMENT_MEDIA_TYPES = {
@@ -275,6 +277,10 @@ class StoredPdfAttachment:
     last_accessed_at: float
 
 
+class PdfUploadConflict(ValueError):
+    """The same upload request ID was used with different contents."""
+
+
 class PdfAttachmentStore:
     """Keeps original PDF and Excel files in a private, bounded directory."""
 
@@ -282,6 +288,9 @@ class PdfAttachmentStore:
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.attachments: dict[str, StoredPdfAttachment] = {}
+        self.upload_receipts: dict[str, tuple[str, str, bytes, float]] = {}
+        self.instance_id = secrets.token_urlsafe(24)
+        self._lock = threading.RLock()
 
     @staticmethod
     def safe_name(name: str) -> str:
@@ -302,7 +311,34 @@ class PdfAttachmentStore:
             with suppress(FileNotFoundError):
                 attachment.path.unlink()
 
-    def save(self, name: str, content: bytes) -> StoredPdfAttachment:
+    def save(self, name: str, content: bytes, request_id: str | None = None) -> StoredPdfAttachment:
+        with self._lock:
+            if request_id is None:
+                return self._save(name, content)
+            if not PDF_ATTACHMENT_ID_PATTERN.fullmatch(request_id):
+                raise ValueError("上传请求编号无效。")
+            now = time.time()
+            self.upload_receipts = {
+                key: value for key, value in self.upload_receipts.items()
+                if now - value[3] < PDF_ATTACHMENT_TTL_SECONDS * 2
+            }
+            safe_name = self.safe_name(name)
+            digest = hashlib.sha256(content).digest()
+            previous = self.upload_receipts.get(request_id)
+            if previous:
+                if previous[1] != safe_name or not hmac.compare_digest(previous[2], digest):
+                    raise PdfUploadConflict("同一上传请求的文件内容已变化。")
+                attachment = self.get(previous[0])
+                if attachment is None:
+                    raise PdfUploadConflict("原上传附件已过期，请重新选择文件。")
+                return attachment
+            if len(self.upload_receipts) >= MAX_PDF_UPLOAD_RECEIPTS:
+                raise OverflowError("附件上传记录已满，请稍后重试。")
+            attachment = self._save(safe_name, content)
+            self.upload_receipts[request_id] = (attachment.attachment_id, safe_name, digest, now)
+            return attachment
+
+    def _save(self, name: str, content: bytes) -> StoredPdfAttachment:
         now = time.time()
         self._prune_expired(now)
         safe_name = self.safe_name(name)
@@ -324,13 +360,22 @@ class PdfAttachmentStore:
         attachment_id = secrets.token_urlsafe(24)
         path = self.directory / f"{attachment_id}{extension}"
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(content)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(content)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                path.unlink()
+            raise
         attachment = StoredPdfAttachment(attachment_id, safe_name, path, len(content), now)
         self.attachments[attachment_id] = attachment
         return attachment
 
     def get(self, attachment_id: str) -> StoredPdfAttachment | None:
+        with self._lock:
+            return self._get(attachment_id)
+
+    def _get(self, attachment_id: str) -> StoredPdfAttachment | None:
         now = time.time()
         self._prune_expired(now)
         if not PDF_ATTACHMENT_ID_PATTERN.fullmatch(attachment_id):
@@ -348,6 +393,19 @@ class PdfAttachmentStore:
             return None
         attachment.last_accessed_at = now
         return attachment
+
+    def upload_receipt(self, request_id: str) -> dict[str, Any]:
+        if not PDF_ATTACHMENT_ID_PATTERN.fullmatch(request_id):
+            raise ValueError("上传请求编号无效。")
+        with self._lock:
+            previous = self.upload_receipts.get(request_id)
+            if previous is None:
+                return {"state": "missing", "request_id": request_id, "server_instance": self.instance_id}
+            attachment = self.get(previous[0])
+            if attachment is None:
+                return {"state": "expired", "request_id": request_id, "server_instance": self.instance_id}
+            return {"state": "ready", "request_id": request_id, "server_instance": self.instance_id, "attachment_id": attachment.attachment_id,
+                    "name": attachment.name, "size": attachment.size}
 
 
 class ThreadStartRequest(BaseModel):
@@ -536,6 +594,7 @@ class QueuedDocument(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str
     sourceFileId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{24,64}$")
+    localId: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class QueuedTranslationConfig(BaseModel):
@@ -1076,18 +1135,14 @@ async def workspace_upload_file(base: Path, destination_path: str, name: str, re
             size = int(declared_length)
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件大小无效") from error
-        if size < 0 or size > MAX_WORKSPACE_UPLOAD_BYTES:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单个文件不能超过 512 MB")
+        if size < 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件大小无效")
 
     created = False
-    received = 0
     try:
         with target.open("xb") as output:
             created = True
             async for chunk in request.stream():
-                received += len(chunk)
-                if received > MAX_WORKSPACE_UPLOAD_BYTES:
-                    raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单个文件不能超过 512 MB")
                 await asyncio.to_thread(output.write, chunk)
     except BaseException as error:
         if created:
@@ -1096,6 +1151,8 @@ async def workspace_upload_file(base: Path, destination_path: str, name: str, re
         if isinstance(error, FileExistsError):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"目标中已存在 {filename}") from error
         if isinstance(error, OSError):
+            if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+                raise HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail="服务器磁盘空间不足，文件上传失败") from error
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="上传失败，请检查工作区写入权限和剩余空间") from error
         raise
     return workspace_entry_payload(base, target)
@@ -1832,6 +1889,9 @@ class PairingAuth:
                 self.blocked_until = time.monotonic() + PAIRING_LOCKOUT_SECONDS
             return None
         self.failed_attempts = 0
+        return self.issue_token()
+
+    def issue_token(self) -> str:
         token = secrets.token_urlsafe(32)
         token_hash = self._token_hash(token)
         self.token_hashes.add(token_hash)
@@ -2112,6 +2172,7 @@ def create_app(
         image_reaper = asyncio.create_task(reap_expired_message_images())
         terminal_reaper = asyncio.create_task(reap_tmux_terminal_sessions())
         shared_queue.start()
+        await workbench.start(app_server)
         try:
             yield
         finally:
@@ -2121,6 +2182,7 @@ def create_app(
             terminal_reaper.cancel()
             with suppress(asyncio.CancelledError):
                 await terminal_reaper
+            await workbench.close()
             await shared_queue.close()
             await antigravity.close()
             await deepseek.close()
@@ -2146,6 +2208,11 @@ def create_app(
     except (OSError, ValueError, KeyError):
         application_version = '0.161.0-dev.1'
     app = FastAPI(title="DevWisp", version=application_version, lifespan=lifespan)
+    install_pairing_links(app, auth)
+
+    @app.exception_handler(PairingStateError)
+    async def pairing_state_error(_request: Request, error: PairingStateError):
+        return JSONResponse({"detail": str(error)}, status_code=500)
     app.state.codex = app_server
     app.state.claude_code = claude_code
     app.state.deepseek = deepseek
@@ -2184,6 +2251,8 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
+        if request.url.path.startswith('/api/v1/pair'):
+            return JSONResponse({"detail": "配对凭证无效，请重新扫码或输入配对码。"}, status_code=422)
         if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/", "/api/v1/web-tools/")):
             # Pydantic's default error body can echo the submitted API key.
             return JSONResponse({"detail": "配置字段无效或缺失，请检查填写内容后重试。"}, status_code=422)
@@ -2192,7 +2261,8 @@ def create_app(
     @app.middleware("http")
     async def require_pairing(request: Request, call_next):
         ticket_download = request.method == "GET" and request.url.path.startswith("/api/v1/codex/workspace/download/")
-        if request.url.path.startswith("/api/v1/") and request.url.path != "/api/v1/pair" and not ticket_download:
+        preview_resource = request.url.path.startswith("/api/v1/preview/content/") and request.method in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+        if request.url.path.startswith("/api/v1/") and request.url.path not in {"/api/v1/pair", "/api/v1/pair/qr"} and not ticket_download and not preview_resource:
             authorization = request.headers.get("authorization", "")
             token = authorization.removeprefix("Bearer ").strip()
             if not auth.accepts(token):
@@ -2203,7 +2273,7 @@ def create_app(
         if retired:
             return JSONResponse({'detail': '群功能已移除，旧群消息不会发送。'}, status_code=410)
         response = await call_next(request)
-        if request.url.path.startswith(("/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/", "/api/v1/web-tools/")):
+        if request.url.path.startswith(("/api/v1/pair", "/api/v1/native-config/", "/api/v1/codex/usage/", "/api/v1/deepseek/", "/api/v1/web-tools/")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -2809,8 +2879,7 @@ def create_app(
         base = workspace_base_for_cwd(app_server.workspace, cwd)
         return await workspace_upload_file(base, destination, name, request)
 
-    @app.get("/api/v1/codex/threads")
-    async def list_threads() -> list[dict[str, Any]]:
+    async def collect_threads(*, require_complete=False) -> list[dict[str, Any]]:
         claude_code.schedule_native_refresh()
         claude_threads = [*claude_code.list_threads(), *deepseek.list_threads(), *antigravity.list_threads()]
         try:
@@ -2832,8 +2901,17 @@ def create_app(
                 result.append(summary)
             return [*result, *claude_threads]
         except CodexRuntimeError as error:
+            if require_complete:
+                raise
             logger.warning("Could not list Codex threads while returning Claude Code chats: %s", error)
             return claude_threads
+
+    @app.get("/api/v1/codex/threads")
+    async def list_threads() -> list[dict[str, Any]]:
+        return await collect_threads()
+
+    async def index_threads():
+        return await collect_threads(require_complete=True)
 
     @app.get("/api/v1/codex/models")
     async def list_models() -> list[dict[str, Any]]:
@@ -3223,6 +3301,9 @@ def create_app(
         if media_type not in ORIGINAL_DOCUMENT_MEDIA_TYPES:
             raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="只支持上传 PDF 或 Excel 原件。")
         name = request.query_params.get("name", "")
+        request_id = request.query_params.get("request_id")
+        if request_id is not None and not PDF_ATTACHMENT_ID_PATTERN.fullmatch(request_id):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="上传请求编号无效。")
         try:
             PdfAttachmentStore.safe_name(name)
         except ValueError as error:
@@ -3236,12 +3317,32 @@ def create_app(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PDF 上传长度无效。")
         try:
             content = await read_limited_pdf_body(request)
-            attachment = pdf_attachments.save(name, content)
+            attachment = pdf_attachments.save(name, content, request_id)
         except OverflowError as error:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error)) from error
+        except PdfUploadConflict as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
-        return {"attachment_id": attachment.attachment_id, "name": attachment.name, "size": attachment.size}
+        return {"attachment_id": attachment.attachment_id, "name": attachment.name, "size": attachment.size,
+                **({"request_id": request_id} if request_id is not None else {})}
+
+    @app.get("/api/v1/codex/pdf-attachments/receipts/{request_id}")
+    async def pdf_attachment_receipt(request_id: str) -> dict[str, Any]:
+        try:
+            return pdf_attachments.upload_receipt(request_id)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
+
+    @app.get("/api/v1/codex/pdf-attachments/{attachment_id}/content")
+    async def pdf_attachment_content(attachment_id: str) -> FileResponse:
+        attachment = pdf_attachments.get(attachment_id)
+        if attachment is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原始附件已失效或不存在。")
+        media_type = "application/pdf" if attachment.path.suffix.lower() == ".pdf" else "application/octet-stream"
+        return FileResponse(attachment.path, media_type=media_type, filename=attachment.name,
+                            content_disposition_type="inline" if media_type == "application/pdf" else "attachment",
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
     @app.post("/api/v1/codex/answer-images")
     async def upload_answer_images(body: AnswerImagesRequest) -> dict[str, Any]:
@@ -3798,4 +3899,8 @@ def create_app(
             with suppress(Exception):
                 await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
 
+    from .workbench import WorkbenchService
+    workbench = WorkbenchService(state_path.parent / "workbench", auth, configured_workspace, read_thread, index_threads, shared_state.translated_user_messages)
+    workbench.mount(app)
+    app.state.workbench = workbench
     return app

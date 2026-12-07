@@ -10,6 +10,8 @@ import { readWorkspaceOperation, type WorkspaceOperationProgress } from './works
 import { readHistoryDownload } from './historyDownload'
 
 export interface CodexThread {
+  /** Read-only search context; never a complete history cache. */
+  historyPartial?: boolean
   continuationTurnId?: string | null
   id: string
   engine?: 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'
@@ -190,8 +192,6 @@ export interface NativeEngineConfigSaveResult {
   reloadPending: boolean
 }
 
-export const maxWorkspaceUploadFileSize = 512 * 1024 * 1024
-
 export interface WorkspaceUploadProgress {
   loaded: number
   total: number
@@ -350,6 +350,8 @@ export interface CodexDocumentAttachment {
   name: string
   content: string
   sourceFileId?: string
+  /** Browser-only identity for the original file and its pending task. */
+  localId?: string
 }
 
 export interface CodexMessageDocument extends CodexDocumentAttachment {
@@ -506,6 +508,7 @@ export type CodexApprovalPolicy = 'on-request' | 'untrusted' | 'never'
 
 export interface RemoteEvent {
   type: string
+  source?: 'connection'
   outputSpeedSubscriptions?: boolean
   threadSubscriptions?: boolean
   heartbeats?: boolean
@@ -619,7 +622,7 @@ async function request<T>(
     } catch (reason) {
       if (init?.signal?.aborted) throw reason
       if (timedOut) {
-        const timeoutError = new Error('连接服务器超时，请检查手机网络或远程连接后重试。')
+        const timeoutError = new Error('请求服务器超时，请检查网络连接后重试。')
         timeoutError.name = 'TimeoutError'
         reason = timeoutError
       }
@@ -945,8 +948,23 @@ const threadListRequests = new Map<string, Promise<CodexThread[]>>()
 const threadLists = new Map<string, { threads: CodexThread[]; fetchedAt: number }>()
 export const threadListRefreshIntervalMs = 15_000
 const threadReadRequests = new Map<string, Promise<CodexThreadDetails>>()
+const runtimeRequests = new Map<string, Promise<CodexRuntime>>()
+const deepseekStatusRequests = new Map<string, Promise<DeepSeekStatus>>()
+const claudeStatusRequests = new Map<string, Promise<{ available: boolean; error: string | null }>>()
+const antigravityStatusRequests = new Map<string, Promise<AntigravityStatus>>()
+const modelRequests = new Map<string, Promise<CodexModel[]>>()
 const syncControllers = new Map<string, AbortController>()
 const chunkedHistoryReads = new Set<string>()
+
+function sharedRead<T>(requests: Map<string, Promise<T>>, token: string, load: () => Promise<T>): Promise<T> {
+  const current = requests.get(token)
+  if (current) return current
+  const pending = load().finally(() => {
+    if (requests.get(token) === pending) requests.delete(token)
+  })
+  requests.set(token, pending)
+  return pending
+}
 
 function syncSignal(token: string) {
   let controller = syncControllers.get(token)
@@ -1138,22 +1156,44 @@ export const devwispClient = {
       throw reason
     })
   },
+  pairingAddresses(token: string, signal?: AbortSignal) {
+    return request<{ addresses: Array<{ url: string; kind: 'lan' | 'remote' }> }>(token, '/api/v1/pairing-links/addresses',
+      { signal }, { networkRetries: 0, timeoutMs: 6000 })
+  },
+  createPairingLink(token: string) {
+    return request<{ ticket: string; expiresInSeconds: number }>(token, '/api/v1/pairing-links', { method: 'POST' }, { networkRetries: 0 })
+  },
+  pairingLinkStatus(token: string, ticket: string, signal?: AbortSignal) {
+    return request<{ status: 'active' | 'used' | 'expired' }>(token, '/api/v1/pairing-links/status', {
+      method: 'POST', body: JSON.stringify({ ticket }), signal,
+    }, { networkRetries: 0 })
+  },
+  revokePairingLink(token: string, ticket: string) {
+    return request<{ revoked: boolean }>(token, '/api/v1/pairing-links', {
+      method: 'DELETE', body: JSON.stringify({ ticket }), keepalive: true,
+    }, { networkRetries: 0 })
+  },
+  pairWithLink(ticket: string) {
+    return request<{ token: string }>('pairing', '/api/v1/pair/qr', {
+      method: 'POST', body: JSON.stringify({ ticket }),
+    }, { networkRetries: 0, timeoutMs: 10_000 })
+  },
   unpair(token: string) {
     return request<{ unpaired: boolean }>(token, '/api/v1/unpair', { method: 'POST' })
   },
   status(token: string) {
-    return request<CodexRuntime>(token, '/api/v1/codex/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
+    return sharedRead(runtimeRequests, token, () => request<CodexRuntime>(token, '/api/v1/codex/status', undefined, { timeoutMs: 10_000, networkRetries: 0 }))
   },
   antigravityStatus(token: string, check = false) {
-    return request<AntigravityStatus>(token, check ? '/api/v1/antigravity/check' : '/api/v1/antigravity/status',
-      check ? { method: 'POST' } : undefined, { timeoutMs: 80_000, networkRetries: 0 })
+    if (check) return request<AntigravityStatus>(token, '/api/v1/antigravity/check', { method: 'POST' }, { timeoutMs: 80_000, networkRetries: 0 })
+    return sharedRead(antigravityStatusRequests, token, () => request<AntigravityStatus>(token, '/api/v1/antigravity/status', undefined, { timeoutMs: 80_000, networkRetries: 0 }))
   },
   antigravityQuota(token: string, refresh = false, signal?: AbortSignal) {
     return request<AntigravityQuota>(token, refresh ? '/api/v1/antigravity/quota/refresh' : '/api/v1/antigravity/quota',
       { method: refresh ? 'POST' : 'GET', cache: 'no-store', signal }, { timeoutMs: 45_000, networkRetries: 0 })
   },
   deepseekStatus(token: string) {
-    return request<DeepSeekStatus>(token, '/api/v1/deepseek/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
+    return sharedRead(deepseekStatusRequests, token, () => request<DeepSeekStatus>(token, '/api/v1/deepseek/status', undefined, { timeoutMs: 10_000, networkRetries: 0 }))
   },
   deepseekRuntime(token: string) {
     return request<HarnessSetupStatus>(token, '/api/v1/deepseek/runtime', { cache: 'no-store' }, { networkRetries: 0 })
@@ -1210,7 +1250,7 @@ export const devwispClient = {
     }, { networkRetries: 0, timeoutMs: Math.max(80_000, Math.ceil((input.models?.length ?? 1) / 5) * 20_000 + 40_000) })
   },
   claudeStatus(token: string) {
-    return request<{ available: boolean; error: string | null }>(token, '/api/v1/claude/status', undefined, { timeoutMs: 10_000, networkRetries: 0 })
+    return sharedRead(claudeStatusRequests, token, () => request<{ available: boolean; error: string | null }>(token, '/api/v1/claude/status', undefined, { timeoutMs: 10_000, networkRetries: 0 }))
   },
   nativeEngineConfig(token: string, engine: NativeEngine, signal?: AbortSignal) {
     return request<NativeEngineConfig>(token, `/api/v1/native-config/${engine}`, { cache: 'no-store', signal }, { networkRetries: 0 })
@@ -1371,10 +1411,10 @@ export const devwispClient = {
       body: JSON.stringify({ cwd, path }),
     })
   },
-  workspaceImage(token: string, cwd: string | undefined, path: string) {
+  workspaceImage(token: string, cwd: string | undefined, path: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ path })
     if (cwd) query.set('cwd', cwd)
-    return request<CodexWorkspaceImage>(token, `/api/v1/codex/workspace/image?${query.toString()}`)
+    return request<CodexWorkspaceImage>(token, `/api/v1/codex/workspace/image?${query.toString()}`, { signal })
   },
   codexViewedImage(token: string, threadId: string, path: string) {
     const query = new URLSearchParams({ path })
@@ -1608,7 +1648,7 @@ export const devwispClient = {
     }, { networkRetries: 3 })
   },
   models(token: string) {
-    return request<CodexModel[]>(token, '/api/v1/codex/models')
+    return sharedRead(modelRequests, token, () => request<CodexModel[]>(token, '/api/v1/codex/models', undefined, { timeoutMs: 10_000, networkRetries: 0 }))
   },
   handoffToLocalCodex(token: string) {
     return request<{ handedOff: true }>(token, '/api/v1/codex/handoff', { method: 'POST' })
@@ -1622,12 +1662,41 @@ export const devwispClient = {
       body: JSON.stringify({ engine, model, approval_policy: approvalPolicy, request_id: requestId, cwd }),
     }, { networkRetries: 3 }).then((result) => { threadLists.delete(token); return result })
   },
-  uploadPdfAttachment(token: string, file: File) {
+  async uploadPdfAttachment(token: string, file: File, requestId?: string, previousInstance?: string, recordInstance?: (instance: string) => Promise<boolean>) {
     const query = new URLSearchParams({ name: file.name })
-    return request<{ attachment_id: string; name: string; size: number }>(token, `/api/v1/codex/pdf-attachments?${query.toString()}`, {
+    if (requestId) {
+      let receipt: { state: 'missing' | 'ready' | 'expired'; request_id: string; server_instance?: string; attachment_id?: string; name?: string; size?: number }
+      try {
+        receipt = await request(token, `/api/v1/codex/pdf-attachments/receipts/${encodeURIComponent(requestId)}`)
+      } catch (reason) {
+        if (reason instanceof RemoteApiError && reason.status === 404) throw new Error('电脑端暂不支持安全核对附件上传，请更新电脑端后重试。')
+        throw reason
+      }
+      if (receipt.request_id !== requestId || !receipt.server_instance || !recordInstance || !['missing', 'ready', 'expired'].includes(receipt.state)) {
+        throw new Error('附件上传回执无效，原文件已保留。')
+      }
+      if (previousInstance && previousInstance !== receipt.server_instance) throw new Error('电脑端已重启，无法确认之前的上传结果；请核对后重新选择文件。')
+      if (receipt.state === 'expired') throw new Error('原上传附件已过期，请重新选择文件。')
+      if (receipt.state === 'ready') {
+        if (!receipt.attachment_id || !receipt.name || receipt.size !== file.size) throw new Error('附件上传回执与原文件不一致。')
+        return { attachment_id: receipt.attachment_id, name: receipt.name, size: receipt.size }
+      }
+      // Persist the server's identity before sending any bytes. A restart loses
+      // its in-memory receipts, so a later "missing" must not imply a safe retry.
+      if (!await recordInstance(receipt.server_instance)) throw new Error('附件已移除或无法保存上传状态。')
+      query.set('request_id', requestId)
+    }
+    const result = await request<{ attachment_id: string; name: string; size: number; request_id?: string }>(token, `/api/v1/codex/pdf-attachments?${query.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': file.type || 'application/octet-stream' },
       body: file,
+    })
+    if (requestId && result.request_id !== requestId) throw new Error('电脑端没有返回可核对的上传回执，原文件已保留。')
+    return result
+  },
+  readPdfAttachment(token: string, attachmentId: string) {
+    return request<Blob>(token, `/api/v1/codex/pdf-attachments/${encodeURIComponent(attachmentId)}/content`, undefined, {
+      readResponse: response => response.blob(),
     })
   },
   uploadAnswerImages(token: string, images: CodexImageAttachment[]) {
@@ -1767,7 +1836,7 @@ export const devwispClient = {
       detachOutputSpeed?.()
       clearTimers()
       socket.close()
-      if (message) onEvent({ type: 'error', message })
+      if (message) onEvent({ type: 'error', source: 'connection', message })
       onState(nextState)
     }
     const send = (payload: Record<string, unknown>) => {

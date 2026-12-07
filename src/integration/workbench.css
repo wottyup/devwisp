@@ -1,0 +1,2 @@
+.workbench-connect{display:flex;gap:1rem;align-items:center;justify-content:center;min-height:60vh;padding:2rem}
+.workbench-message-hit,.workbench-file-hit{outline:2px solid var(--accent,#426de3);outline-offset:3px}.workbench-history-context{font-size:12px;padding:12px;background:var(--panel);border-radius:8px}

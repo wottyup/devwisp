@@ -1,4 +1,4 @@
-import { Bell, BellOff, ImagePlus, Info, Keyboard, Languages, Link2, LoaderCircle, LogOut, Monitor, Palette, Search, Server, ShieldCheck, X } from 'lucide-react'
+import { Bell, BellOff, ImagePlus, Info, Keyboard, Languages, Link2, LoaderCircle, LogOut, Monitor, Palette, Search, Server, ShieldCheck, X } from './common/Icons'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react'
 import { type CPAUsageSettings } from '../lib/cpaUsageStats'
 import { devwispClient, type MCPApprovalGrant } from '../lib/devwispClient'
@@ -15,6 +15,7 @@ import { DeepSeekSettings } from './DeepSeekSettings'
 import { NativeEngineConfigCard } from './NativeEngineConfigCard'
 import { SshMcpSettingsCard } from './SshMcpSettingsCard'
 import { WebToolsSettingsCard } from './WebToolsSettingsCard'
+import { MobilePairingCard } from './MobilePairingCard'
 import { TranslationSelect } from './TranslationSelect'
 import { TranslationSettingsCard } from './TranslationSettingsCard'
 import { EngineBrandIcon } from './chatShared'
@@ -218,6 +219,7 @@ export const ThemeSettingsPanel = memo(function ThemeSettingsPanel({ token, pref
       ]
     },
   ] as const
+  const mobilePairingNavigation = { id: 'connections' as const, label: ui('连接管理'), icon: <Link2 size={17} />, keywords: 'connection pairing qr qrcode mobile phone network address 配对 匹配码 扫码 二维码 手机 局域网 内网穿透' }
   const navigationGroups: Array<{ label: string; items: Array<{ id: SettingsSectionId; label: string; icon: ReactNode }> }> = [
     {
       label: ui('外观'), items: [
@@ -233,6 +235,7 @@ export const ThemeSettingsPanel = memo(function ThemeSettingsPanel({ token, pref
     },
     {
       label: ui('连接'), items: [
+        mobilePairingNavigation,
         { id: 'codex-config', label: 'Codex API', icon: <EngineBrandIcon engine="codex" size={17} /> },
         { id: 'claude-config', label: 'Claude Code API', icon: <EngineBrandIcon engine="claude-code" size={17} /> },
         { id: 'deepseek-config', label: 'DeepSeek API', icon: <EngineBrandIcon engine="deepseek-harness" size={17} /> },
@@ -457,12 +460,15 @@ export const ThemeSettingsPanel = memo(function ThemeSettingsPanel({ token, pref
             >{item.icon}<span>{item.label}</span></button>)}
           </div>)}
           <div className="theme-settings-panel__session">
-            <button className="theme-settings-panel__nav-item" type="button" onClick={unpairWithConfigCheck} title={ui("退出当前设备的配对")}>
+            <button className="theme-settings-panel__nav-item" type="button" onClick={unpairWithConfigCheck} data-tooltip={ui("退出当前设备的配对")}>
               <LogOut size={17} /><span>{ui("退出配对")}</span>
             </button>
           </div>
         </nav>
         <div className="theme-settings-panel__content" ref={settingsContentRef}>
+          <div id="settings-section-connections" className="theme-settings-panel__section" hidden={activeSection !== 'connections'}>
+            {activeSection === 'connections' ? <MobilePairingCard token={token} /> : null}
+          </div>
           <div id="settings-section-codex-config" className="theme-settings-panel__section" hidden={activeSection !== 'codex-config'}>
             {activeSection === 'codex-config' ? <NativeEngineConfigCard token={token} engine="codex" onDirtyChange={setNativeConfigDirty} /> : null}
           </div>

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, LoaderCircle, ReplaceAll, Search, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, LoaderCircle, ReplaceAll, Search, X } from './common/Icons'
 import { useEffect, useRef, useState } from 'react'
 import { devwispClient, type WorkspaceSearchFile, type WorkspaceSearchMatch, type WorkspaceSearchResult, type WorkspaceReplaceResult } from '../lib/devwispClient'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
@@ -107,14 +107,14 @@ export function WorkspaceSearch({ token, root, mode, onModeChange, onOpenResult,
   }}>
     <div className="workspace-search__controls">
       <form className="workspace-file-search__row" onSubmit={(event) => { event.preventDefault(); searchImmediately.current = true; setRevision((current) => current + 1) }}>
-        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => onModeChange(mode === 'replace' ? 'find' : 'replace')} aria-expanded={mode === 'replace'} aria-label={mode === 'replace' ? ui('隐藏替换') : ui('显示替换')} title={mode === 'replace' ? ui('隐藏替换') : ui('显示替换')}>{mode === 'replace' ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => onModeChange(mode === 'replace' ? 'find' : 'replace')} aria-expanded={mode === 'replace'} aria-label={mode === 'replace' ? ui('隐藏替换') : ui('显示替换')} data-tooltip={mode === 'replace' ? ui('隐藏替换') : ui('显示替换')}>{mode === 'replace' ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
         <input ref={input} value={query} maxLength={1000} disabled={!root || replacing} placeholder={ui('在目录中查找')} aria-label={ui('目录查找内容')} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" onChange={(event) => { setQuery(event.currentTarget.value); clearFeedback() }} />
-        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => { setMatchCase((current) => !current); clearFeedback() }} aria-pressed={matchCase} aria-label={ui('区分大小写')} title={ui('区分大小写')}>Aa</button>
-        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => onModeChange(null)} aria-label={ui('关闭目录查找')} title={ui('关闭目录查找')}><X size={14} /></button>
+        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => { setMatchCase((current) => !current); clearFeedback() }} aria-pressed={matchCase} aria-label={ui('区分大小写')} data-tooltip={ui('区分大小写')}>Aa</button>
+        <button className="workspace-file-search__icon" type="button" disabled={replacing} onClick={() => onModeChange(null)} aria-label={ui('关闭目录查找')} data-tooltip={ui('关闭目录查找')}><X size={14} /></button>
       </form>
       {mode === 'replace' ? <div className="workspace-file-search__row workspace-search__replace">
         <input value={replacement} disabled={replacing} placeholder={ui('替换为')} aria-label={ui('目录替换内容')} spellCheck={false} autoComplete="off" autoCapitalize="off" autoCorrect="off" onChange={(event) => { setReplacement(event.currentTarget.value); clearFeedback() }} />
-        <button className="workspace-file-preview__copy" type="button" disabled={replacing || loading || !result?.matchCount || result.truncated} onClick={() => void replace()} title={ui('替换全部搜索结果并保存')}><ReplaceAll size={14} />{ui('全部替换')}</button>
+        <button className="workspace-file-preview__copy" type="button" disabled={replacing || loading || !result?.matchCount || result.truncated} onClick={() => void replace()} data-tooltip={ui('替换全部搜索结果并保存')}><ReplaceAll size={14} />{ui('全部替换')}</button>
       </div> : null}
       <div className="workspace-search__status" role="status" aria-live="polite">{replacing ? <><LoaderCircle className="spin" size={13} />{replaceProgress?.phase === 'write' ? uiFormat('正在保存：{0}/{1} 个文件…', replaceProgress.processedFiles ?? 0, replaceProgress.totalFiles ?? 0) : replaceProgress ? uiFormat('正在准备替换：已扫描 {0} 个文件，找到 {1} 处匹配…', replaceProgress.scannedFiles, replaceProgress.matchCount) : ui('正在替换文件…')}</> : loading ? <><LoaderCircle className="spin" size={13} />{searchProgress ? uiFormat('已扫描 {0} 个文件，找到 {1} 处匹配…', searchProgress.scannedFiles, searchProgress.matchCount) : ui('正在查找…')}</> : result ? result.truncated ? uiFormat('扫描已达到安全上限，至少在 {0} 个文件中找到 {1} 处匹配', result.fileCount, result.matchCount) : uiFormat('{0} 个文件中找到 {1} 处匹配', result.fileCount, result.matchCount) : ui('在当前目录的文件内容中查找')}</div>
       <small className="workspace-search__hint">{ui('默认跳过依赖、缓存和构建目录')}</small>
@@ -132,10 +132,10 @@ export function WorkspaceSearch({ token, root, mode, onModeChange, onOpenResult,
       {!query ? <div className="workspace-search__empty"><Search size={22} /><span>{ui('输入文字，查找当前目录及子目录')}</span></div> : null}
       {query && result && !result.files.length && !loading ? <p className="workspace-explorer__empty">{ui('未找到匹配项')}</p> : null}
       {result?.files.map((file) => <details className="workspace-search__file" key={file.path} open>
-        <summary title={file.path}><FileText size={14} /><span className="workspace-search__path">{file.path}</span><small>{file.matchCount}{!file.complete ? '+' : ''}</small>
-          {mode === 'replace' ? <button className="workspace-file-search__icon" type="button" disabled={replacing || loading || !file.complete} aria-label={uiFormat('替换文件 {0} 中的匹配项', file.path)} title={ui('替换此文件中的匹配项并保存')} onClick={(event) => { event.preventDefault(); event.stopPropagation(); void replace([file]) }}><ReplaceAll size={13} /></button> : null}
+        <summary data-tooltip={file.path}><FileText size={14} /><span className="workspace-search__path">{file.path}</span><small>{file.matchCount}{!file.complete ? '+' : ''}</small>
+          {mode === 'replace' ? <button className="workspace-file-search__icon" type="button" disabled={replacing || loading || !file.complete} aria-label={uiFormat('替换文件 {0} 中的匹配项', file.path)} data-tooltip={ui('替换此文件中的匹配项并保存')} onClick={(event) => { event.preventDefault(); event.stopPropagation(); void replace([file]) }}><ReplaceAll size={13} /></button> : null}
         </summary>
-        {file.matches.map((match) => <button className="workspace-search__match" type="button" key={`${match.line}:${match.column}`} disabled={replacing} title={uiFormat('打开 {0} 第 {1} 行', file.path, match.line)} onClick={() => { void Promise.resolve(onOpenResult(file, match)).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '无法读取文件')) }}>
+        {file.matches.map((match) => <button className="workspace-search__match" type="button" key={`${match.line}:${match.column}`} disabled={replacing} data-tooltip={uiFormat('打开 {0} 第 {1} 行', file.path, match.line)} onClick={() => { void Promise.resolve(onOpenResult(file, match)).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '无法读取文件')) }}>
           <span className="workspace-search__location">{match.line}:{match.column}</span><span className="workspace-search__snippet"><span className="workspace-search__before">{Array.from(match.before).slice(-16).join('')}</span><mark>{match.text}</mark><span className="workspace-search__after">{match.after}</span></span>
         </button>)}
       </details>)}

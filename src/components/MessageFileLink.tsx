@@ -1,5 +1,5 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
-import { Download, LoaderCircle } from 'lucide-react'
+import { Download, LoaderCircle } from './common/Icons'
 import { devwispClient } from '../lib/devwispClient'
 import { isMessageFileDownload, messageFileDownloadTarget, splitMessageFileReferences } from '../lib/messageFileReferences'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
@@ -40,7 +40,7 @@ function FileLink({ value, path }: { value: string; path: string }) {
     }
   }
   return <>
-    <button className="message-file-link" type="button" title={uiFormat('下载文件：{0}', path)} aria-label={uiFormat('下载文件：{0}', value)} aria-busy={pending} disabled={pending} onClick={() => void download()}>
+    <button className="message-file-link" type="button" data-tooltip={uiFormat('下载文件：{0}', path)} aria-label={uiFormat('下载文件：{0}', value)} aria-busy={pending} disabled={pending} onClick={() => void download()}>
       {pending ? <LoaderCircle className="spin" size={13} aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}{value}
     </button>
     {error ? <span className="message-file-link__error" role="alert">{ui('文件下载失败')}：{uiMessage(error)}</span> : null}

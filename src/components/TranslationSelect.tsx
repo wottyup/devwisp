@@ -1,6 +1,6 @@
 import { ui, useUiLanguage } from '../lib/uiLanguage'
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown } from './common/Icons'
 
 interface TranslationSelectOption {
   value: string

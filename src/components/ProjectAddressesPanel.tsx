@@ -1,4 +1,4 @@
-import { Check, Columns3, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, Columns3, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from './common/Icons'
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useProjectAddresses } from '../hooks/useProjectAddresses'
 import { createId } from '../lib/createId'
@@ -105,7 +105,7 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
         <span>{book ? uiFormat('{0} 行 · {1} 列', book.rows.length, book.columns.length) : ui('项目地址簿')}</span>
         <div><button type="button" onClick={addRow} disabled={!address.ready}><Plus size={15} />{ui('新增行')}</button>
           <button type="button" onClick={addColumn} disabled={!address.ready}><Columns3 size={15} />{ui('新增列')}</button>
-          <button className="project-addresses-panel__refresh" type="button" title={ui('刷新项目地址')} aria-label={ui('刷新项目地址')}
+          <button className="project-addresses-panel__refresh" type="button" data-tooltip={ui('刷新项目地址')} aria-label={ui('刷新项目地址')}
             disabled={address.loading || address.saving} onClick={address.retry}><RefreshCw size={15} /></button></div>
       </div>
       {book ? <div className="project-addresses-grid-scroll" tabIndex={0} role="region" aria-label={ui('项目地址表格')}>
@@ -119,11 +119,11 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
                   aria-label={ui('编辑列名')} onChange={event => renameColumn(column.id, event.target.value)}
                   onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
                   onKeyDown={finishEdit} onBlur={() => { setEditing(null); setComposing(false) }} />
-                  : <button className="project-addresses-grid__column-name" type="button" title={ui('修改列名')} disabled={!address.ready}
+                  : <button className="project-addresses-grid__column-name" type="button" data-tooltip={ui('修改列名')} disabled={!address.ready}
                     onClick={() => setEditing({ kind: 'column', columnId: column.id, initial: column.name })}>
                     <span>{column.name || ui('未命名列')}</span><Pencil size={12} aria-hidden="true" />
                   </button>}
-                <button className="project-addresses-grid__remove" type="button" title={ui('删除列')} aria-label={uiFormat('删除列 {0}', column.name || ui('未命名列'))}
+                <button className="project-addresses-grid__remove" type="button" data-tooltip={ui('删除列')} aria-label={uiFormat('删除列 {0}', column.name || ui('未命名列'))}
                   disabled={!address.ready || book.columns.length <= 1} onClick={() => {
                     if (!window.confirm(uiFormat('删除“{0}”列及其内容？', column.name || ui('未命名列')))) return
                     setEditing(null)
@@ -155,7 +155,7 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
                       : <span key={partIndex}>{part.text}</span>)}{!value && <span className="project-addresses-grid__placeholder">{ui('点击填写')}</span>}</div>}
                 </td>
               })}
-              <td className="project-addresses-grid__row-actions"><button className="project-addresses-grid__remove" type="button" aria-label={uiFormat('删除第 {0} 行', index + 1)} title={ui('删除行')}
+              <td className="project-addresses-grid__row-actions"><button className="project-addresses-grid__remove" type="button" aria-label={uiFormat('删除第 {0} 行', index + 1)} data-tooltip={ui('删除行')}
                 disabled={!address.ready} onClick={() => {
                   if (!window.confirm(ui('删除这一行及其内容？'))) return
                   setEditing(null); change({ type: 'row.remove', rowId: row.id, expectedCells: row.cells })

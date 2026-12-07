@@ -1,0 +1,21 @@
+.workspace-explorer:has(> .workspace-folder-upload){grid-template-rows:var(--workspace-header-height,58px) auto auto minmax(0,1fr) 36px}
+.workspace-explorer--uploading:has(> .workspace-folder-upload){grid-template-rows:var(--workspace-header-height,58px) auto auto minmax(0,1fr) 72px}
+.workspace-folder-upload{display:flex;flex:none;flex-direction:column;gap:6px;min-height:0;max-height:min(320px,48dvh);margin:8px;padding:10px;border:1px solid var(--line,#454952);border-radius:8px;background:var(--panel-raised,#292d36);font:inherit;font-size:12px;overflow:auto;overscroll-behavior:contain}
+.workspace-folder-upload header,.workspace-folder-upload li,.workspace-folder-upload__actions{display:flex;align-items:center;gap:6px}
+.workspace-folder-upload header strong{flex:1}
+.workspace-folder-upload p{margin:0;color:var(--muted,#adb3c1);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.workspace-folder-upload__target{max-height:3em;overflow:auto}
+.workspace-folder-upload ul{flex:1;min-height:0;min-width:0;list-style:none;margin:0;padding:0;max-height:130px;overflow:auto}
+.workspace-folder-upload li{padding:5px 0;border-bottom:1px solid var(--line,#454952)}
+.workspace-folder-upload li>svg{flex:none;color:var(--muted,#adb3c1)}
+.workspace-folder-upload li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-folder-upload small{display:block;color:var(--muted,#adb3c1);font-size:10px}
+.workspace-folder-upload button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:30px;padding:5px 7px;border:1px solid var(--line,#454952);border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.workspace-folder-upload header button,.workspace-folder-upload li button{flex:none;padding:4px;border-color:transparent}
+.workspace-folder-upload button:hover:not(:disabled){background:color-mix(in srgb,currentColor 8%,transparent)}
+.workspace-folder-upload button:focus-visible{outline:2px solid var(--accent,#aabaff);outline-offset:1px}
+.workspace-folder-upload button:disabled{opacity:.45;cursor:default}
+.workspace-folder-upload__actions{flex-wrap:wrap;justify-content:space-between}
+.workspace-folder-upload .workspace-folder-upload__start{background:color-mix(in srgb,var(--accent,#aabaff) 18%,var(--panel-raised,#292d36));border-color:var(--accent,#aabaff);font-weight:600}
+.workspace-folder-upload .workspace-folder-upload__error{color:var(--danger,#d26b5f)}
+@media(pointer:coarse){.workspace-folder-upload button{min-height:40px}.workspace-folder-upload li button,.workspace-folder-upload header button{min-width:40px}}

@@ -6,6 +6,12 @@ import { CodeBlock } from './CodeBlock'
 import { MessageFileReferences } from './MessageFileLink'
 import { AssistantFormattingContext, AssistantMessageContext } from './MessageFormattingContext'
 import { MessageTable } from './MessageTable'
+import { PlanMessageContext } from '../features/artifacts/PlanMessageContext'
+import { withoutHandledPlanBlocks } from '../features/artifacts/planModel'
+import { MermaidDiagram } from '../features/artifacts/MermaidDiagram'
+import { splitMessageFences } from '../features/artifacts/messageFences'
+import { MathFormula } from '../features/artifacts/MathFormula'
+import { readMathBlock, splitInlineMath } from '../features/artifacts/mathSyntax'
 
 function stripStandaloneSeparators(text: string) {
   // Codex sometimes emits terminal-style divider rows outside code blocks. They
@@ -16,7 +22,9 @@ function stripStandaloneSeparators(text: string) {
 export function renderMessageInlineLinks(value: string, keyPrefix: string, preferWebUrlLabel: boolean): ReactNode {
   return splitMessageInlineLinks(value, preferWebUrlLabel).map((part, index) => part.type === 'link'
     ? <a key={`${keyPrefix}-link-${index}`} href={part.href} target="_blank" rel="noopener noreferrer">{part.value}</a>
-    : <MessageFileReferences key={`${keyPrefix}-file-${index}`} value={part.value} />)
+    : <Fragment key={`${keyPrefix}-text-${index}`}>{splitInlineMath(part.value).map((piece, pieceIndex) => piece.type === 'math'
+      ? <MathFormula key={pieceIndex} source={piece.value} />
+      : <MessageFileReferences key={pieceIndex} value={piece.value} />)}</Fragment>)
 }
 
 export function renderMessageInlineMarkdown(value: string, keyPrefix: string, preferWebUrlLabel: boolean, depth = 0): ReactNode {
@@ -55,6 +63,7 @@ export function renderMessageText(value: string, keyPrefix: string, preferWebUrl
   let plainLines: string[] = []
   let plainIndex = 0
   let tableIndex = 0
+  let formulaIndex = 0
   let lineIndex = 0
 
   const flushPlainText = () => {
@@ -67,6 +76,16 @@ export function renderMessageText(value: string, keyPrefix: string, preferWebUrl
   }
 
   while (lineIndex < lines.length) {
+    const formula = readMathBlock(lines, lineIndex)
+    if (formula) {
+      flushPlainText()
+      const key = `${keyPrefix}-formula-${formulaIndex++}`
+      elements.push(formula.type === 'complete'
+        ? <MathFormula key={key} source={formula.value} display />
+        : <div className="chat-message__text" key={key}>{formula.value}</div>)
+      lineIndex = formula.nextLine
+      continue
+    }
     const table = parseMarkdownTableBlock(lines, lineIndex)
     if (!table) {
       plainLines.push(lines[lineIndex])
@@ -97,22 +116,17 @@ export function renderMessageText(value: string, keyPrefix: string, preferWebUrl
 export const MessageContent = memo(function MessageContent({ text, hideStandaloneSeparators = false, preferWebUrlLabel = false }: { text: string; hideStandaloneSeparators?: boolean; preferWebUrlLabel?: boolean }) {
   const assistantFormatting = useContext(AssistantFormattingContext)
   const tableCopyEnabled = useContext(AssistantMessageContext)
-  const codePattern = /```([^\n]*)\n([\s\S]*?)```/g
-  const blocks: Array<{ type: 'text' | 'code'; value: string; language?: string }> = []
-  let cursor = 0
-  let match: RegExpExecArray | null
-  while ((match = codePattern.exec(text)) !== null) {
-    if (match.index > cursor) blocks.push({ type: 'text', value: text.slice(cursor, match.index) })
-    blocks.push({ type: 'code', value: match[2].replace(/\n$/, ''), language: match[1].trim() || undefined })
-    cursor = match.index + match[0].length
-  }
-  if (cursor < text.length) blocks.push({ type: 'text', value: text.slice(cursor) })
-  if (blocks.length === 0) blocks.push({ type: 'text', value: text })
+  const plans = useContext(PlanMessageContext)
+  const content = plans ? withoutHandledPlanBlocks(text, plans.sets) : text
+  const blocks = splitMessageFences(content)
 
   return (
     <div className="chat-message__content">
       {blocks.map((block, index) => {
-        if (block.type === 'code') return <CodeBlock key={`code-${index}`} value={block.value} language={block.language} />
+        if (block.type === 'code') return block.language?.toLowerCase() === 'mermaid'
+          ? <MermaidDiagram key={`code-${index}`} source={block.value} />
+          : <CodeBlock key={`code-${index}`} value={block.value} language={block.language} />
+        if (block.type === 'raw') return <div className="chat-message__text" key={`raw-${index}`}>{block.value}</div>
         // Claude can leave whitespace-only text around tool calls. Display the
         // same paragraph spacing during streaming and after history refresh;
         // code blocks and user-authored whitespace remain untouched.

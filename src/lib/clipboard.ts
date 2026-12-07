@@ -106,13 +106,19 @@ function embeddedImageFile(source: string, name: string): File | null {
   }
 }
 
-export function richMessageContentFromClipboardHtml(html: string): { text: string | null; images: File[] } {
+export function richMessageContentFromClipboardHtml(html: string, nativeImageCount = 0): { text: string | null; images: File[] } {
   if (!html.includes('data:image/') && !html.includes(messageTextAttribute) && !html.includes(legacyMessageTextAttribute)) return { text: null, images: [] }
+  // A clipboard can contain both native files and HTML copies of those files.
+  // The caller only uses the embedded images when there are more of them; do
+  // not synchronously decode megabytes of base64 just to discard the result.
+  const mayHaveExtraImages = nativeImageCount === 0 || (html.match(/<img\b/gi)?.length ?? 0) > nativeImageCount
+  if (!mayHaveExtraImages && !html.includes(messageTextAttribute) && !html.includes(legacyMessageTextAttribute)) return { text: null, images: [] }
   try {
     const document = new DOMParser().parseFromString(html, 'text/html')
     const messageElement = document.querySelector(`[${messageTextAttribute}]`) ?? document.querySelector(`[${legacyMessageTextAttribute}]`)
     const text = messageElement?.getAttribute(messageTextAttribute) ?? messageElement?.getAttribute(legacyMessageTextAttribute) ?? null
-    const images = Array.from(document.querySelectorAll('img[src^="data:image/"]')).slice(0, maxImagesPerTurn)
+    const elements = mayHaveExtraImages ? Array.from(document.querySelectorAll('img[src^="data:image/"]')).slice(0, maxImagesPerTurn) : []
+    const images = (elements.length > nativeImageCount ? elements : [])
       .flatMap((image, index) => {
         const file = embeddedImageFile(image.getAttribute('src') ?? '', image.getAttribute('alt') || `image-${index + 1}`)
         return file ? [file] : []

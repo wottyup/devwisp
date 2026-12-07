@@ -1,0 +1,33 @@
+.workspace-pane-tabs > .workspace-pane-tab { position: relative; }
+.workspace-pane-tab__select { user-select: none; }
+.workspace-pane-tabs--reordering,
+.workspace-pane-tabs--reordering button { cursor: grabbing; }
+.workspace-pane-tabs > .workspace-pane-tab--dragging { opacity: .4; }
+.workspace-pane-tab--drop-before::before,
+.workspace-pane-tab--drop-after::after {
+  content: '';
+  position: absolute;
+  inset-block: -2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.workspace-pane-tab--drop-before::before { left: -5px; }
+.workspace-pane-tab--drop-after::after { right: -5px; }
+.workspace-pane-toolbar > .workspace-pane-tab-reorder-preview {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: none;
+  gap: 6px;
+  padding-inline: 8px;
+  border-color: var(--accent);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 20%);
+  color: var(--text);
+  pointer-events: none;
+  font-size: 12px;
+}
+.workspace-pane-tab-reorder-preview > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-pane-tab-reorder-preview > .engine-brand-icon { flex-shrink: 0; }

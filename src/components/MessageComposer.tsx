@@ -1,4 +1,7 @@
-import { Check, ChevronDown, ChevronsUpDown, FileText, LoaderCircle, Menu, MessageSquarePlus, ShieldCheck, X } from 'lucide-react'
+import { Drawer } from './common/Drawer'
+import { isNewComposerDraft } from '../lib/composerScope'
+import { Check, ChevronDown, ChevronsUpDown, FileText, LoaderCircle, Menu, ShieldCheck, X } from './common/Icons'
+import { ComposerNewThread } from './ComposerNewThread'
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { type QueuedMessageSendMode, type QueuedTurnMessage } from '../hooks/useDevWisp'
@@ -6,11 +9,20 @@ import { recoverCopiedMessageTextFromImagePaste, richMessageContentFromClipboard
 import { clipboardTableToMarkdown } from '../lib/clipboardTable'
 import { ComposerDraftRecoveries, mergeComposerDocuments, prependComposerDraft, type ComposerDraftRecovery } from '../lib/composerDraftRecovery'
 import { compactLandscapeComposerHeight, defaultComposerHeight, maxComposerHeight, minComposerHeight } from '../lib/composerHeight'
-import { forgetComposerImageDraftTarget, moveComposerImageDraft, pendingComposerImageDraftTarget, readComposerImageDraft, rememberComposerImageDraftTarget, saveComposerImageDraft, subscribeToComposerImageDraft } from '../lib/composerImageDrafts'
+import { compareAndSetComposerImageDraft, forgetComposerImageDraftTarget, moveComposerImageDraft, pendingComposerImageDraftTarget, publishImageDraft, readComposerImageDraft, readComposerImageDraftSnapshot, rememberComposerImageDraftTarget, replaceComposerImageDraftImage, sameComposerImages, saveComposerImageDraft, subscribeToComposerImageDraft } from '../lib/composerImageDrafts'
+import { tabIdentity, useComposerDraftShelf } from '../features/composer/drafts/useComposerDraftShelf'
+import { draftUi } from '../features/composer/drafts/draftCopy'
+import { copyDraft, deleteDraftItem, deleteDraftItemIfUnchanged, readDraftItem, sameDraft, validateDraft, type DraftPayload } from '../features/composer/drafts/draftShelfStore'
+import { attachmentJobId, attachmentJobRunning, beginAttachmentJob, createAttachmentJob, deleteAttachmentJob, endAttachmentJob, moveAttachmentJobs, readAttachmentJob, readAttachmentJobs, updateAttachmentJob, type AttachmentJob } from '../features/composer/attachments/attachmentJobs'
+import { AttachmentJobList } from '../features/composer/attachments/AttachmentJobList'
+import type { TranslationPreferences } from '../lib/translationPreferences'
+import { ImageAnnotationEditor, type ImageAnnotationTarget } from '../features/composer/annotation/ImageAnnotationEditor'
+import type { PreviewImage } from './ImagePreviewButton'
 import { composerKeyAction } from '../lib/composerShortcuts'
 import { devwispClient, type CodexDocumentAttachment, type CodexImageAttachment, type DeepSeekAgentPreset, type QueuedTranslationConfig } from '../lib/devwispClient'
 import { documentExtensionOf, isSupportedDocumentFile, isSvgDocumentFile, maxDocumentFileSize, maxDocumentsPerTurn } from '../lib/documentAttachmentRules'
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
+import { invalidMessageQuote, maxMessageQuoteCharacters, readMessageQuote } from '../lib/messageQuote'
 import { isCompactLandscape, isMobileLayout, mobileLayoutChangedEvent, mobileLayoutMediaQuery } from '../lib/mobileLayout'
 import { containsChinese, readTranslationPreferencesIfAvailable, selectedTranslationProfileId } from '../lib/translationPreferences'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
@@ -50,9 +62,10 @@ function readComposerTableDraft(scope: string): CodexDocumentAttachment[] {
     if (!Array.isArray(parsed)) return []
     return parsed.filter((item): item is CodexDocumentAttachment => item !== null
       && typeof item === 'object'
-      && item.name === 'pasted-table.md'
+      && typeof item.name === 'string'
       && typeof item.content === 'string'
-      && !item.sourceFileId).slice(0, maxDocumentsPerTurn)
+      && !item.sourceFileId
+      && (item.name === 'pasted-table.md' || Boolean(readMessageQuote(item)))).slice(0, maxDocumentsPerTurn)
   } catch {
     return []
   }
@@ -83,10 +96,23 @@ function isImageAttachmentFile(file: Pick<File, 'name' | 'type'>) {
 }
 
 function readImage(file: File): Promise<CodexImageAttachment> {
+  return readLocalImage(file)
+}
+
+function readLocalImage(file: File, signal?: AbortSignal): Promise<CodexImageAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(new Error(`无法读取图片：${file.name}`))
+    const cleanup = () => { window.clearTimeout(timer); signal?.removeEventListener('abort', abort) }
+    const failed = (message: string) => { cleanup(); reject(new Error(message)) }
+    const abort = () => { failed(`无法读取图片：${file.name}`); reader.abort() }
+    const timer = window.setTimeout(() => {
+      failed(uiFormat('图片读取超时：{0}。请重试或移除后重新添加。', file.name))
+      reader.abort()
+    }, 10_000)
+    reader.onerror = () => failed(`无法读取图片：${file.name}`)
+    reader.onabort = () => failed(`无法读取图片：${file.name}`)
     reader.onload = () => {
+      cleanup()
       const result = typeof reader.result === 'string' ? reader.result : ''
       const separator = result.indexOf(',')
       if (separator < 0) {
@@ -100,7 +126,9 @@ function readImage(file: File): Promise<CodexImageAttachment> {
       }
       resolve({ name: file.name || 'image', mediaType, data: result.slice(separator + 1) })
     }
-    reader.readAsDataURL(file)
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) { abort(); return }
+    try { reader.readAsDataURL(file) } catch { failed(`无法读取图片：${file.name}`) }
   })
 }
 
@@ -192,6 +220,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   acceptedWebToolsContext,
   onRefresh,
   onCreateThread,
+  createThreadUnavailable,
   createThreadDisabled,
   createThreadTitle,
   showModelPreferences = true,
@@ -201,7 +230,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   onFocusTarget,
 }, ref) {
   useUiLanguage()
-  const activeTranslation = readTranslationPreferencesIfAvailable() ?? translation
+  const [restoredTranslation, setRestoredTranslation] = useState<TranslationPreferences>()
+  const restoredPreview = useRef<{ key: string; text?: string; error?: string } | null>(null)
+  const activeTranslation = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+  useEffect(() => { setRestoredTranslation(undefined) }, [translationRevision, token, draftScope])
   const translationProfileId = selectedTranslationProfileId(activeTranslation)
   const sharedComposerHeight = useSyncExternalStore(composerHeightStore.subscribe, composerHeightStore.getSnapshot)
   const [draft, setDraft] = useState(() => readComposerDraft(draftScope))
@@ -216,6 +248,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const [attachedDocuments, setAttachedDocuments] = useState<CodexDocumentAttachment[]>(() => readComposerTableDraft(draftScope))
   const [readingDocuments, setReadingDocuments] = useState(false)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
+  const [annotationTarget, setAnnotationTarget] = useState<ImageAnnotationTarget | null>(null)
   const [compactLandscape, setCompactLandscape] = useState(() => typeof window !== 'undefined' && isCompactLandscape())
   const [mobileLayout, setMobileLayout] = useState(() => typeof window !== 'undefined' && (
     isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)
@@ -227,31 +260,11 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const fileChangeSummaryExpanded = Boolean(
     activePane && fileChangeSummary?.files.length && expandedFileChangesKey === (fileChangeSummaryKey ?? fileChangeFilesId),
   )
-  const fileChangePosition = useComposerFloatingPosition(fileChangeSummaryExpanded, fileChangeAnchor, fileChangePanel, mobileLayout ? 0.9 : undefined)
   useLayoutEffect(() => setExpandedFileChangesKey(null), [activePane, draftScope, fileChangeSummaryKey])
   useEffect(() => {
     if (!fileChangeSummary?.files.length) setExpandedFileChangesKey(null)
   }, [fileChangeSummary?.files.length])
-  useEffect(() => {
-    if (!fileChangeSummaryExpanded) return
-    const outside = (event: globalThis.PointerEvent) => {
-      const target = event.target
-      if (target instanceof Node && !fileChangeAnchor.current?.contains(target) && !fileChangePanel.current?.contains(target)) setExpandedFileChangesKey(null)
-    }
-    const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
-      event.preventDefault()
-      event.stopPropagation()
-      setExpandedFileChangesKey(null)
-      fileChangeAnchor.current?.focus({ preventScroll: true })
-    }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape, true)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape, true)
-    }
-  }, [fileChangeSummaryExpanded])
+
   const [automaticComposerHeight, setAutomaticComposerHeight] = useState(() => {
     if (typeof window === 'undefined') return defaultComposerHeight
     return isCompactLandscape() ? compactLandscapeComposerHeight : defaultComposerHeight
@@ -275,13 +288,13 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const [scheduleDateTime, setScheduleDateTime] = useState('')
   const scheduleButton = useRef<HTMLButtonElement>(null)
   const schedulePanel = useRef<HTMLDivElement>(null)
-  const schedulePanelPosition = useComposerFloatingPosition(schedulePanelOpen, scheduleButton, schedulePanel)
   const mobileSettingsOwner = useId()
   const scheduleDateTimeInputId = useId()
   mobileSettingsExpandedRef.current = mobileSettingsExpanded
   const composer = useRef<HTMLTextAreaElement>(null)
   const composerMounted = useRef(false)
   const draftRef = useRef(draft)
+  const recoveredDraft = useRef(false)
   const draftScopeRef = useRef(draftScope)
   draftScopeRef.current = draftScope
   const submissionContext = useRef({ scope: draftScope, target: submissionTarget, token, generation: 0 })
@@ -293,6 +306,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const attachedDocumentsRef = useRef(attachedDocuments)
   attachedDocumentsRef.current = attachedDocuments
   const editingQueuedMessageIdRef = useRef<string | null>(null)
+  const queuedImageEditGeneration = useRef(0)
   const endingQueuedMessageIdRef = useRef<string | null>(null)
   const endQueuedEditRef = useRef(onEndQueuedEdit)
   endQueuedEditRef.current = onEndQueuedEdit
@@ -302,6 +316,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const focusRestoreAttempted = useRef(false)
   const resizeState = useRef<{ startY: number; startHeight: number } | null>(null)
   const inputIsComposing = useRef(false)
+  const deferredKeyboardSend = useRef<{ generation: number; text: string; settings: string; direct: boolean } | null>(null)
   const keyboardFallbackTimer = useRef<number | undefined>(undefined)
   const requestComposerKeyboard = useCallback(() => {
     if (!window.DevWispAndroid?.showKeyboard) return
@@ -415,25 +430,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     setSchedulePanelOpen(true)
   }, [closeMobileSettings, schedulePanelOpen])
 
-  useEffect(() => {
-    if (!schedulePanelOpen) return
-    const closeOnOutside = (event: globalThis.PointerEvent) => {
-      const target = event.target
-      if (!(target instanceof Node) || schedulePanel.current?.contains(target) || scheduleButton.current?.contains(target)) return
-      setSchedulePanelOpen(false)
-    }
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
-      event.preventDefault()
-      setSchedulePanelOpen(false)
-    }
-    document.addEventListener('pointerdown', closeOnOutside)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutside)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [schedulePanelOpen])
 
   useEffect(() => {
     if (!mobileLayout || !mobileSettingsExpanded) return
@@ -463,6 +459,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
 
   const updateDraft = useCallback((next: string | ((current: string) => string)) => {
     const value = typeof next === 'function' ? next(draftRef.current) : next
+    if (value !== draftRef.current) deferredKeyboardSend.current = null
     draftRef.current = value
     setDraft(value)
   }, [])
@@ -470,6 +467,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   useLayoutEffect(() => {
     composerMounted.current = true
     const restore = (detail: ComposerDraftRecovery) => {
+      // A failed send recovered into this scope is newer than its saved working row.
+      recoveredDraft.current = true
       const snapshot = editingDraftSnapshot.current
       if (snapshot) {
         snapshot.draft = prependComposerDraft(detail.draft, snapshot.draft)
@@ -513,12 +512,61 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     }
   }, [draftScope])
 
+  function onAnnotateImage(preview: PreviewImage, index: number, trigger: HTMLButtonElement | null) {
+    if (!imagesReady || sendingRef.current) return
+    const sourceImages = attachedImagesRef.current
+    const images = sourceImages.map((image) => ({ ...image }))
+    const original = images[index]
+    if (!original || preview.src !== `data:${original.mediaType};base64,${original.data}`) return
+    const context = submissionContext.current
+    const queueId = editingQueuedMessageIdRef.current
+    const queueGeneration = queuedImageEditGeneration.current
+    // Begin the read now, after preceding draft writes. A revision prevents a
+    // removed/re-added identical attachment from being mistaken for the original.
+    const snapshot = queueId ? null : readComposerImageDraftSnapshot(context.scope)
+      .then((value) => ({ value, error: null }), (reason: unknown) => ({ value: null, error: reason }))
+    setAnnotationTarget({ ...preview, restoreFocus: () => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      else if (composerMounted.current) composer.current?.focus({ preventScroll: true })
+    }, save: async (file) => {
+      const replacement = await readImage(file)
+      if (queueId) {
+        if (!composerMounted.current || submissionContext.current.generation !== context.generation
+          || editingQueuedMessageIdRef.current !== queueId || sendingRef.current
+          || queuedImageEditGeneration.current !== queueGeneration
+          || attachedImagesRef.current !== sourceImages
+          || !sameComposerImages(attachedImagesRef.current, images)) {
+          throw new Error('排队编辑目标已变更，原消息未修改。请重新打开对应图片。')
+        }
+        updateAttachedImages(images.map((image, position) => position === index ? replacement : image), false)
+        return
+      }
+      const stored = await snapshot!
+      if (stored.error) throw stored.error
+      if (!stored.value || !sameComposerImages(stored.value.images, images)) throw new Error('原图片尚未保存或草稿已变更，请取消后重新选择图片。')
+      const next = await replaceComposerImageDraftImage(context.scope, stored.value, index, replacement)
+      // Editing a queue item temporarily parks the normal draft in memory.
+      // Keep that parked copy consistent with the original draft's durable save.
+      if (composerMounted.current && submissionContext.current.generation === context.generation
+        && editingQueuedMessageIdRef.current && editingDraftSnapshot.current
+        && sameComposerImages(editingDraftSnapshot.current.images, images)) {
+        editingDraftSnapshot.current = { ...editingDraftSnapshot.current, images: next }
+      }
+    } })
+  }
+
   useEffect(() => {
     let active = true
     let imageDraftRevision = 0
     setImagesReady(false)
     const unsubscribe = subscribeToComposerImageDraft(draftScope, (images) => {
-      if (!active || editingQueuedMessageIdRef.current) return
+      if (!active) return
+      if (editingQueuedMessageIdRef.current) {
+        // A history annotation belongs to the parked normal draft, never to
+        // the queue item temporarily occupying this composer.
+        if (editingDraftSnapshot.current) editingDraftSnapshot.current = { ...editingDraftSnapshot.current, images }
+        return
+      }
       imageDraftRevision += 1
       attachedImagesRef.current = images
       setAttachedImages(images)
@@ -543,6 +591,376 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     }
   }, [draftScope])
 
+  const previewKeyForDraft = translationRevision + ':' + activeTranslation.provider + ':' + (translationProfileId ?? 'default') + ':' + activeTranslation.style + ':' + draft.trim()
+  const draftPersistenceBlocked = readingImages || readingDocuments || !imagesReady || Boolean(editingQueuedMessageId) || Boolean(annotationTarget)
+  const shelf = useComposerDraftShelf({
+    scope: draftScope, submissionTarget, generation: submissionContext.current.generation,
+    imagesReady, blocked: sending || draftPersistenceBlocked,
+    // Persist the cleared draft and any next message while delivery is in flight.
+    persistBlocked: draftPersistenceBlocked, preferCurrent: () => recoveredDraft.current,
+    payload: { text: draft, images: attachedImages, documents: attachedDocuments, translation: {
+      preferences: activeTranslation,
+      ...(translationPreview?.key === previewKeyForDraft && !translationPreview.loading ? { preview: { text: translationPreview.text, error: translationPreview.error } } : {}),
+    } },
+    onError: (message) => setAttachmentError(draftUi(message)),
+    commit(next, focus = true) {
+      if (!saveComposerDraft(draftScope, next.text)) return false
+      saveComposerTableDraft(draftScope, next.documents)
+      updateDraft(next.text)
+      updateAttachedImages(next.images, false)
+      attachedDocumentsRef.current = next.documents
+      setAttachedDocuments(next.documents)
+      setRestoredTranslation(next.translation.preferences)
+      const preference = next.translation.preferences
+      const key = translationRevision + ':' + preference.provider + ':' + (selectedTranslationProfileId(preference) ?? 'default') + ':' + preference.style + ':' + next.text.trim()
+      restoredPreview.current = next.translation.preview ? { key, ...next.translation.preview } : null
+      setAttachmentError(null)
+      if (focus) window.requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }))
+      return true
+    },
+  })
+
+  // Pending file bytes and request identities belong to this tab's original
+  // working draft (or the specific queue item being edited).
+  const legacyWorkingKey = `legacy:${draftScope}:${submissionTarget ?? ''}:${tabIdentity()}`
+  const legacyJobKey = JSON.stringify([legacyWorkingKey, editingQueuedMessageId ?? ''])
+  const attachmentJobKey = JSON.stringify([shelf.workingKey || legacyWorkingKey, editingQueuedMessageId ?? ''])
+  const originalJobKey = JSON.stringify([
+    shelf.workingKey || `legacy:${draftScope}:${submissionTarget ?? ''}:${tabIdentity()}`,
+    '',
+  ])
+  const attachmentJobKeyRef = useRef(attachmentJobKey)
+  attachmentJobKeyRef.current = attachmentJobKey
+  const legacyJobKeyRef = useRef(legacyJobKey)
+  legacyJobKeyRef.current = legacyJobKey
+  const [jobState, setJobState] = useState<{ key: string; loaded: boolean; jobs: AttachmentJob[]; error?: string }>({ key: '', loaded: false, jobs: [] })
+  const jobStateRef = useRef(jobState)
+  jobStateRef.current = jobState
+  const ephemeralJobs = useRef(new Map<string, AttachmentJob>())
+  const [attachmentLoadAttempt, setAttachmentLoadAttempt] = useState(0)
+  const [originalJobs, setOriginalJobs] = useState<AttachmentJob[]>([])
+  const [referencedOriginals, setReferencedOriginals] = useState<AttachmentJob[]>([])
+  const [applyingAttachmentId, setApplyingAttachmentId] = useState<string | null>(null)
+  const [stagingKeys, setStagingKeys] = useState<Set<string>>(() => new Set())
+  const stagingKeysRef = useRef(new Set<string>())
+  const stagingCountsRef = useRef(new Map<string, number>())
+  const attachmentOrderRef = useRef(0)
+  const stagingJobIds = useRef(new Map<string, Set<string>>())
+  const stagingAttachments = stagingKeys.has(attachmentJobKey) || stagingKeys.has(legacyJobKey)
+  const applyingAttachmentRef = useRef(false)
+  const checkingRestoredImages = useRef(new Set<string>())
+  const cancelledAttachmentIds = useRef(new Set<string>())
+  const imageReaders = useRef(new Map<string, AbortController>())
+  const shelfRef = useRef(shelf)
+  shelfRef.current = shelf
+  const currentJobs = jobState.key === attachmentJobKey ? jobState.jobs : []
+  const attachmentJobsReady = jobState.key === attachmentJobKey && jobState.loaded
+  const unresolvedAttachments = currentJobs.some(job => job.phase !== 'applied')
+
+  useEffect(() => {
+    let active = true
+    setJobState(current => current.key === attachmentJobKey
+      ? { ...current, loaded: false, error: undefined }
+      : { key: attachmentJobKey, loaded: false, jobs: [...ephemeralJobs.current.values()].filter(job => job.targetKey === attachmentJobKey) })
+    void (async () => {
+      if (attachmentJobKey !== legacyJobKey) {
+        await moveAttachmentJobs(legacyJobKey, attachmentJobKey)
+        moveEphemeralJobs(legacyJobKey, attachmentJobKey)
+      }
+      return readAttachmentJobs(attachmentJobKey)
+    })().then(jobs => {
+      if (!active || attachmentJobKeyRef.current !== attachmentJobKey) return
+      const restored: AttachmentJob[] = jobs.filter(job => !cancelledAttachmentIds.current.has(job.id)).map(job => (
+        ['reading', 'parsing', 'uploading'].includes(job.phase) && !attachmentJobRunning(job.id)
+          ? { ...job, phase: 'paused', error: '上次处理未完成，请重试。' }
+          : job
+      ))
+      setJobState(current => {
+        if (attachmentJobKeyRef.current !== attachmentJobKey) return current
+        const combined = new Map(restored.map(job => [job.id, job]))
+        if (current.key === attachmentJobKey) for (const job of current.jobs) if (!cancelledAttachmentIds.current.has(job.id)) combined.set(job.id, job)
+        for (const job of ephemeralJobs.current.values()) if (job.targetKey === attachmentJobKey && !cancelledAttachmentIds.current.has(job.id)) combined.set(job.id, job)
+        return { key: attachmentJobKey, loaded: true, jobs: [...combined.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) }
+      })
+    }).catch((reason: unknown) => {
+      if (!active || attachmentJobKeyRef.current !== attachmentJobKey) return
+      setJobState(current => attachmentJobKeyRef.current !== attachmentJobKey ? current : ({ key: attachmentJobKey, loaded: false, jobs: current.key === attachmentJobKey ? current.jobs : [...ephemeralJobs.current.values()].filter(job => job.targetKey === attachmentJobKey), error: reason instanceof Error ? reason.message : '附件恢复存储不可用。' }))
+    })
+    return () => { active = false }
+  }, [attachmentJobKey, legacyJobKey, attachmentLoadAttempt])
+
+  useEffect(() => {
+    if (!editingQueuedMessageId) {
+      setOriginalJobs([])
+      return
+    }
+    let active = true
+    void readAttachmentJobs(originalJobKey).then(jobs => { if (active) setOriginalJobs(jobs) })
+      .catch(() => { if (active) setOriginalJobs([]) })
+    return () => { active = false }
+  }, [originalJobKey, editingQueuedMessageId])
+
+  useEffect(() => {
+    let active = true
+    const ids = [...new Set(attachedDocuments.flatMap(document => document.localId ? [document.localId] : []))]
+    void Promise.all(ids.map(id => readAttachmentJob(id))).then(jobs => {
+      if (active) setReferencedOriginals(jobs.filter((job): job is AttachmentJob => Boolean(job)))
+    }).catch(() => { if (active) setReferencedOriginals([]) })
+    return () => { active = false }
+  }, [attachedDocuments])
+
+  useEffect(() => {
+    setReadingImages(currentJobs.some(job => job.kind === 'image' && ['reading', 'parsing', 'uploading'].includes(job.phase) && attachmentJobRunning(job.id)))
+    setReadingDocuments(currentJobs.some(job => job.kind === 'document' && ['reading', 'parsing', 'uploading'].includes(job.phase) && attachmentJobRunning(job.id)))
+  }, [jobState, attachmentJobKey])
+
+  useEffect(() => {
+    if (!editingQueuedMessageId || !attachmentJobsReady) return
+    for (const job of currentJobs) {
+      if (job.phase !== 'applied' || cancelledAttachmentIds.current.has(job.id)) continue
+      const present = job.kind === 'image'
+        ? attachedImagesRef.current.some(image => job.image && image.name === job.image.name && image.mediaType === job.image.mediaType && image.data === job.image.data)
+        : attachedDocumentsRef.current.some(document => document.localId === job.id)
+      if (!present && (job.image || job.document)) void changeAttachmentJob(job, { phase: 'ready' })
+    }
+  }, [jobState, attachmentJobKey, attachmentJobsReady, editingQueuedMessageId, attachedImages, attachedDocuments])
+
+  useEffect(() => {
+    if (!attachmentJobsReady || !imagesReady) return
+    for (const job of currentJobs) {
+      if (job.kind !== 'image' || job.image || !job.recoveryDraftId || !['paused', 'failed'].includes(job.phase)
+        || checkingRestoredImages.current.has(job.id) || !attachedImages.some(image => image.name === job.file.name)) continue
+      checkingRestoredImages.current.add(job.id)
+      void readImage(job.file).then(async image => {
+        if (attachmentJobKeyRef.current !== job.targetKey) return
+        if (!attachedImagesRef.current.some(item => item.name === image.name && item.mediaType === image.mediaType && item.data === image.data)) return
+        await deleteAttachmentJob(job.id)
+        setJobState(current => current.key === job.targetKey ? { ...current, jobs: current.jobs.filter(item => item.id !== job.id) } : current)
+      }).catch(() => undefined).finally(() => checkingRestoredImages.current.delete(job.id))
+    }
+  }, [jobState, attachmentJobKey, attachmentJobsReady, imagesReady, attachedImages])
+
+  function moveEphemeralJobs(from: string, to: string) {
+    for (const [id, job] of ephemeralJobs.current) if (job.targetKey === from) ephemeralJobs.current.set(id, { ...job, targetKey: to })
+  }
+
+  function publishAttachmentJob(job: AttachmentJob | undefined) {
+    if (!job || cancelledAttachmentIds.current.has(job.id)) return
+    if (job.ephemeral) ephemeralJobs.current.set(job.id, job)
+    else ephemeralJobs.current.delete(job.id)
+    setJobState(current => current.key !== job.targetKey
+      ? (attachmentJobKeyRef.current === job.targetKey ? { key: job.targetKey, loaded: false, jobs: [job] } : current) : {
+      ...current,
+      jobs: current.jobs.some(item => item.id === job.id)
+        ? current.jobs.map(item => item.id === job.id ? job : item)
+        : [...current.jobs, job],
+    })
+  }
+
+  async function changeAttachmentJob(job: AttachmentJob, patch: Partial<AttachmentJob>) {
+    const changed = await updateAttachmentJob(job.id, patch)
+    publishAttachmentJob(changed)
+    return changed
+  }
+
+  async function removeAttachmentJob(id: string) {
+    if (originalJobs.some(job => job.id === id) && !currentJobs.some(job => job.id === id)) return
+    cancelledAttachmentIds.current.add(id)
+    imageReaders.current.get(id)?.abort()
+    const memoryJob = ephemeralJobs.current.get(id)
+    try {
+      const job = currentJobs.find(item => item.id === id) ?? memoryJob
+      ephemeralJobs.current.delete(id)
+      let retained = false
+      if (!job?.ephemeral) {
+        // Pin checks and deletion share one IndexedDB transaction, including
+        // in browsers where the Web Locks API is unavailable over LAN HTTP.
+        retained = !await deleteAttachmentJob(id)
+      }
+      if (job?.recoveryDraftId) {
+        const recovery = await readDraftItem(job.recoveryDraftId)
+        if (recovery && recovery.revision === job.recoveryRevision) {
+          // Removing one pending image leaves the other independently stored
+          // jobs usable without retaining a recovery copy containing this file.
+          const siblings = await readAttachmentJobs(job.targetKey)
+          for (const sibling of siblings) {
+            if (sibling.id !== id && sibling.recoveryDraftId === recovery.id) {
+              publishAttachmentJob(await updateAttachmentJob(sibling.id, { recoveryDraftId: undefined, recoveryRevision: undefined }))
+            }
+          }
+          await deleteDraftItem(recovery.id)
+        }
+      }
+      if (!retained) setJobState(current => ({ ...current, jobs: current.jobs.filter(job => job.id !== id) }))
+    } catch (reason) {
+      cancelledAttachmentIds.current.delete(id)
+      if (memoryJob) ephemeralJobs.current.set(id, memoryJob)
+      setAttachmentError(reason instanceof Error ? reason.message : '无法移除附件，请重试。')
+    }
+  }
+
+  async function runAttachmentJob(job: AttachmentJob) {
+    if (!beginAttachmentJob(job.id)) return
+    cancelledAttachmentIds.current.delete(job.id)
+    try {
+      if (job.ephemeral) {
+        try {
+          const durable = { ...job, ephemeral: undefined, phase: 'paused' as const, error: undefined }
+          await createAttachmentJob(durable)
+          job = durable
+          publishAttachmentJob(job)
+        } catch {
+          publishAttachmentJob({ ...job, phase: 'failed', error: '无法保存附件恢复副本，原文件仍在当前页面；刷新前请重试。' })
+          return
+        }
+      }
+      const stored = await readAttachmentJob(job.id)
+      if (!stored || stored.phase === 'applied' || stored.phase === 'ready') return
+      job = stored
+      if (job.image || job.document) {
+        await changeAttachmentJob(job, { phase: 'ready', error: undefined })
+        return
+      }
+      const file = job.file
+      if (job.kind === 'image') {
+        if (!imageMediaTypeFor(file)) throw new Error('只支持 PNG、JPEG、WebP 和 GIF 图片。')
+        if (file.size > maxImageSize) throw new Error('单张图片不能超过 8 MB。')
+        if (!modelSupportsImages) throw new Error('当前模型不支持图片输入，请选择支持图片的模型。')
+        if (!await changeAttachmentJob(job, { phase: 'reading', error: undefined })) return
+        if (cancelledAttachmentIds.current.has(job.id)) return
+        const controller = new AbortController()
+        imageReaders.current.set(job.id, controller)
+        const image = await readLocalImage(file, controller.signal)
+        if (!cancelledAttachmentIds.current.has(job.id)) await changeAttachmentJob(job, { phase: 'ready', image })
+      } else {
+        if (!isSupportedDocumentFile(file)) throw new Error('暂不支持这个文件格式。')
+        if (file.size > maxDocumentFileSize) throw new Error('单个文档不能超过 20 MB。')
+        const original = ['pdf', 'xls', 'xlsx', 'xlsm'].includes(documentExtensionOf(file.name)) || file.type === 'application/pdf'
+        if (!await changeAttachmentJob(job, { phase: original ? 'uploading' : 'parsing', error: undefined })) return
+        let document: CodexDocumentAttachment
+        let warning: string | undefined
+        if (original) {
+          const uploaded = await onUploadPdf(file, job.id, job.uploadServerInstance, async instance => {
+            if (cancelledAttachmentIds.current.has(job.id)) return false
+            const updated = await changeAttachmentJob(job, { uploadServerInstance: instance })
+            return Boolean(updated) && !cancelledAttachmentIds.current.has(job.id)
+          })
+          document = { name: uploaded.name, content: '', sourceFileId: uploaded.attachment_id, localId: job.id }
+        } else {
+          const { readDocumentAttachment } = await import('../lib/documentAttachments')
+          const parsed = await readDocumentAttachment(file)
+          document = { name: parsed.name, content: parsed.content, localId: job.id }
+          if (parsed.truncated) warning = `${file.name} 内容较多，受文件解析范围限制，部分内容未提取。`
+        }
+        if (!cancelledAttachmentIds.current.has(job.id)) await changeAttachmentJob(job, { phase: 'ready', document, error: warning })
+      }
+    } catch (reason) {
+      if (!cancelledAttachmentIds.current.has(job.id)) {
+        const message = reason instanceof Error ? reason.message : '附件处理失败。'
+        await changeAttachmentJob(job, { phase: 'failed', error: message }).catch(() => {
+          publishAttachmentJob({ ...job, phase: 'failed', error: message })
+          if (attachmentJobKeyRef.current === job.targetKey) setAttachmentError(message)
+        })
+      }
+    } finally {
+      endAttachmentJob(job.id)
+      imageReaders.current.delete(job.id)
+      // Refresh derived busy state after the running marker is released.
+      setJobState(current => current.key === job.targetKey ? { ...current } : current)
+    }
+  }
+
+  useEffect(() => {
+    if (!attachmentJobsReady || stagingAttachments || readingImages || readingDocuments || sending || !imagesReady || applyingAttachmentRef.current) return
+    const job = currentJobs.find(item => item.phase === 'ready' && !cancelledAttachmentIds.current.has(item.id))
+    if (!job) return
+    applyingAttachmentRef.current = true
+    setApplyingAttachmentId(job.id)
+    void (async () => {
+      let expected: DraftPayload | undefined
+      try {
+        const target = shelfRef.current.target
+        if (job.kind !== 'image' && target && !await target.validate()) throw new Error('目标已失效，原输入保留。')
+        const recovery = job.recoveryDraftId ? await readDraftItem(job.recoveryDraftId) : undefined
+        if (job.recoveryDraftId && (!recovery || recovery.revision !== job.recoveryRevision)) {
+          await removeAttachmentJob(job.id)
+          if (attachmentJobKeyRef.current === job.targetKey) setAttachmentError('图片恢复稿已删除或目标已失效，原输入保留。')
+          return
+        }
+        // Take the live draft after recovery reads. Pasting an image only
+        // changes its original local image list, never the text or documents.
+        expected = shelfRef.current.adapter.capture()
+        const next = copyDraft(expected)
+        const later = new Set(currentJobs.filter(item => item.createdAt > job.createdAt).map(item => item.id))
+        if (job.image && !next.images.some(image => image.name === job.image!.name && image.mediaType === job.image!.mediaType && image.data === job.image!.data)) {
+          const index = next.images.findIndex(image => currentJobs.some(item => later.has(item.id) && item.image
+            && image.name === item.image.name && image.mediaType === item.image.mediaType && image.data === item.image.data))
+          next.images.splice(index < 0 ? next.images.length : index, 0, job.image)
+        }
+        if (job.document && !next.documents.some(document => document.localId === job.id)) {
+          const index = next.documents.findIndex(document => document.localId && later.has(document.localId))
+          next.documents.splice(index < 0 ? next.documents.length : index, 0, job.document)
+        }
+        validateDraft(next)
+        if (attachmentJobKeyRef.current !== job.targetKey || cancelledAttachmentIds.current.has(job.id)) return
+        if (job.kind === 'image' || editingQueuedMessageIdRef.current || !shelfRef.current.target || !shelfRef.current.hydrated) {
+          updateAttachedImages(next.images, false)
+          attachedDocumentsRef.current = next.documents
+          setAttachedDocuments(next.documents)
+          // Keep the recovery job until the browser owns a durable image copy.
+          // This local write never requests permission from the server.
+          if (!editingQueuedMessageIdRef.current) await saveComposerImageDraft(draftScope, next.images)
+        } else if (!await shelfRef.current.adapter.apply(next, expected, recovery)) {
+          await changeAttachmentJob(job, { phase: 'paused', error: '当前草稿发生变化，请重试保存附件。' })
+          return
+        }
+        if (attachmentJobKeyRef.current !== job.targetKey || cancelledAttachmentIds.current.has(job.id)) return
+        // The working and image drafts already contain the bytes. For normal
+        // images, remove the temporary job directly instead of rewriting its
+        // large encoded payload just to mark it applied. Queue edits retain
+        // their jobs until the edited snapshot is saved.
+        const normalImage = job.kind === 'image' && !editingQueuedMessageIdRef.current
+        if (normalImage && await deleteAttachmentJob(job.id)) {
+          setJobState(current => current.key === job.targetKey ? { ...current, jobs: current.jobs.filter(item => item.id !== job.id) } : current)
+        } else {
+          await changeAttachmentJob(job, { phase: 'applied' })
+        }
+        // Cleanup no longer holds the send button once the draft and job are
+        // durable. A failed cleanup leaves a recoverable copy for later.
+        void (async () => {
+          if (!recovery && !normalImage) return
+          const siblings = await readAttachmentJobs(job.targetKey)
+          if (recovery) {
+            if (!siblings.some(item => item.id !== job.id && item.recoveryDraftId === recovery.id && item.phase !== 'applied')) {
+              await deleteDraftItemIfUnchanged(recovery.id, recovery.revision)
+            }
+          }
+          if (normalImage && !siblings.some(item => item.kind === 'image' && item.phase !== 'applied')) {
+            const applied = siblings.filter(item => item.kind === 'image' && item.phase === 'applied')
+            for (const item of applied) await deleteAttachmentJob(item.id)
+            const ids = new Set(applied.map(item => item.id))
+            if (ids.size) setJobState(current => current.key === job.targetKey ? { ...current, jobs: current.jobs.filter(item => !ids.has(item.id)) } : current)
+          }
+        })().catch(() => { /* Retaining a recovery copy is safer than deleting the draft. */ })
+        if (job.error) setAttachmentError(job.error)
+      } catch (reason) {
+        const message = reason instanceof Error ? reason.message : '附件保存失败，原文件仍保留。'
+        if (job.image && expected && reason instanceof DOMException && reason.name === 'QuotaExceededError'
+          && !editingQueuedMessageIdRef.current && attachmentJobKeyRef.current === job.targetKey
+          && !cancelledAttachmentIds.current.has(job.id)) {
+          if (sameDraft(expected, shelfRef.current.adapter.capture())) updateAttachedImages([...expected.images, job.image], false)
+          if (attachedImagesRef.current.some(image => image.name === job.image!.name && image.mediaType === job.image!.mediaType && image.data === job.image!.data)) {
+            setAttachmentError('图片草稿暂未保存，图片仍保留在输入框；刷新前请重试保存。 ' + message)
+          }
+        }
+        await changeAttachmentJob(job, { phase: 'paused', error: message }).catch(() => setAttachmentError(message))
+      } finally {
+        applyingAttachmentRef.current = false
+        setApplyingAttachmentId(null)
+      }
+    })()
+  }, [jobState, attachmentJobKey, attachmentJobsReady, stagingAttachments, readingImages, readingDocuments, sending, imagesReady, editingQueuedMessageId, updateAttachedImages, applyingAttachmentId])
+
   useEffect(() => {
     const source = draft.trim()
     const key = `${translationRevision}:${activeTranslation.provider}:${translationProfileId ?? 'default'}:${activeTranslation.style}:${source}`
@@ -552,6 +970,11 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     }
     if (source.length > 30_000) {
       setTranslationPreview({ key, error: '内容超过 30000 字符，无法翻译。', loading: false })
+      return
+    }
+    if (restoredPreview.current?.key === key && (restoredPreview.current.text || restoredPreview.current.error)) {
+      setTranslationPreview({ ...restoredPreview.current, loading: false })
+      restoredPreview.current = null
       return
     }
     const controller = new AbortController()
@@ -672,20 +1095,50 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         })
       }
     },
-    addDocumentAttachment(document, focus = true) {
+    addDocumentAttachment(document, focus = true, images = []) {
+      if (readMessageQuote(document) && (editingQueuedMessageIdRef.current || sendingRef.current)) return false
+      const nextImages = [...attachedImagesRef.current]
+      if (images.length) {
+        if (!imagesReady || readingImages || readingDocuments) {
+          setAttachmentError('正在处理附件，请稍后再引用图片。')
+          return false
+        }
+        if (!modelSupportsImages) {
+          setAttachmentError('当前模型不支持图片输入，请选择支持图片的模型。')
+          return false
+        }
+        for (const image of images) {
+          if (!nextImages.some((item) => item.name === image.name && item.mediaType === image.mediaType && item.data === image.data)) nextImages.push(image)
+        }
+        if (nextImages.length > maxImagesPerTurn) {
+          setAttachmentError(`单条消息最多附加 ${maxImagesPerTurn} 张图片。`)
+          return false
+        }
+        const byteLength = (image: CodexImageAttachment) => Math.floor(image.data.length * 3 / 4) - (image.data.endsWith('==') ? 2 : image.data.endsWith('=') ? 1 : 0)
+        if (images.some((image) => byteLength(image) > maxImageSize)) {
+          setAttachmentError('单张图片不能超过 8 MB。')
+          return false
+        }
+        if (nextImages.reduce((sum, image) => sum + byteLength(image), 0) > 24 * 1024 * 1024) {
+          setAttachmentError('单条消息的图片总大小不能超过 24 MB')
+          return false
+        }
+      }
       const added = appendDocument(document)
-      if (focus) window.requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }))
+      if (added && images.length) updateAttachedImages(nextImages)
+      if (added && focus) window.requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }))
       return added
     },
     adoptUnassignedDraft(threadId, includeImages = true) {
       const targetScope = composerDraftScopeForThread(threadId)
-      const unassignedDraft = draftScope === newThreadComposerDraftScope
+      const sourceScope = isNewComposerDraft(draftScope) ? draftScope : newThreadComposerDraftScope
+      const unassignedDraft = draftScope === sourceScope
         ? draftRef.current
         : readComposerDraft(newThreadComposerDraftScope)
       if (includeImages
-        && targetScope !== newThreadComposerDraftScope
+        && targetScope !== sourceScope
         && (attachedImagesRef.current.length > 0 || !imagesReady)) {
-        void moveComposerImageDraft(newThreadComposerDraftScope, targetScope).then((images) => {
+        void moveComposerImageDraft(sourceScope, targetScope).then((images) => {
           if (draftScopeRef.current === targetScope) updateAttachedImages(images, false)
         }).catch((reason: unknown) => {
           if (draftScopeRef.current === targetScope) {
@@ -694,19 +1147,19 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
               : '图片草稿转移失败。')
           }
         })
-      } else if (targetScope !== newThreadComposerDraftScope) {
-        rememberComposerImageDraftTarget(newThreadComposerDraftScope, targetScope)
+      } else if (targetScope !== sourceScope) {
+        rememberComposerImageDraftTarget(sourceScope, targetScope)
       }
       if (!unassignedDraft) return
       saveComposerDraft(targetScope, unassignedDraft)
       // The old keyed composer may unmount immediately after this callback.
       // Keep its cleanup from restoring the transferred text to the new-chat scope.
-      if (draftScope === newThreadComposerDraftScope) {
+      if (draftScope === sourceScope) {
         if (draftSaveTimer.current !== undefined) window.clearTimeout(draftSaveTimer.current)
         draftSaveTimer.current = undefined
         draftRef.current = ''
       }
-      saveComposerDraft(newThreadComposerDraftScope, '')
+      saveComposerDraft(sourceScope, '')
       if (draftScope === targetScope) updateDraft(unassignedDraft)
     },
     closeOpenMenu() {
@@ -721,7 +1174,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       if (!sendingRef.current) void finishQueuedEdit()
       return true
     },
-  }), [closeMobileSettings, draftScope, fileChangeSummaryExpanded, onEndQueuedEdit, schedulePanelOpen, updateAttachedImages, updateDraft])
+  }), [closeMobileSettings, draftScope, fileChangeSummaryExpanded, imagesReady, modelSupportsImages, onEndQueuedEdit, readingDocuments, readingImages, schedulePanelOpen, updateAttachedImages, updateDraft])
 
   useEffect(() => {
     if (draftSaveTimer.current !== undefined) window.clearTimeout(draftSaveTimer.current)
@@ -753,8 +1206,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     if (tableDraftSaveTimer.current !== undefined) window.clearTimeout(tableDraftSaveTimer.current)
     const documents = editingDraftSnapshot.current?.documents ?? attachedDocuments
     const timer = window.setTimeout(() => {
-      if (!saveComposerTableDraft(draftScope, documents) && documents.some((item) => item.name === 'pasted-table.md')) {
-        setAttachmentError((current) => current ?? '表格草稿暂未保存，刷新页面后可能无法恢复。')
+      if (!saveComposerTableDraft(draftScope, documents) && documents.some((item) => item.name === 'pasted-table.md' || readMessageQuote(item))) {
+        setAttachmentError((current) => current ?? '表格或引用草稿暂未保存，刷新页面后可能无法恢复。')
       }
     }, 260)
     tableDraftSaveTimer.current = timer
@@ -820,14 +1273,20 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
 
   const canCompose = !sending && !writerConflict && connection === 'connected'
   const canConfigure = canCompose
-  const canSend = (draft.trim().length > 0 || attachedDocuments.length > 0 || attachedImages.length > 0)
+  const readyToSubmit = attachmentJobsReady && !unresolvedAttachments && !stagingAttachments && !applyingAttachmentId
     && !readingDocuments
     && !readingImages
     && imagesReady
     && (editingQueuedMessageId ? !sending : canCompose)
-  const canAttachFiles = (editingQueuedMessageId ? !sending : canCompose) && !readingDocuments && !readingImages
+  const canSend = (draft.trim().length > 0 || attachedDocuments.length > 0 || attachedImages.length > 0)
+    && !attachedDocuments.some(invalidMessageQuote) && readyToSubmit
+  const keyboardSendSettings = JSON.stringify([selectedModel, selectedEffort, selectedApprovalPolicy,
+    selectedClaudePermissionMode, selectedDeepseekAgentPreset, selectedDeepseekPermissionMode,
+    webTools.search, webTools.fetch, activeTranslation.enabled, activeTranslation.provider,
+    translationProfileId, activeTranslation.style, translationRevision, temporaryPreferences])
+  const canAttachFiles = (editingQueuedMessageId ? !sending : canCompose) && attachmentJobsReady && !stagingAttachments && !readingDocuments && !readingImages
   const stopWithSendButton = isRunning && canInterrupt && !writerConflict && !editingQueuedMessageId
-  const continueWithSendButton = continuationPending && !isRunning && !writerConflict && !editingQueuedMessageId
+  const continueWithSendButton = continuationPending && !isRunning && !writerConflict && !editingQueuedMessageId && !unresolvedAttachments
     && !draft.trim() && attachedDocuments.length === 0 && attachedImages.length === 0
   const temporaryPreferencesToggle = (
     <button className="composer-menu__option composer-menu__temporary" type="button" role="switch"
@@ -897,130 +1356,140 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     <>
       <FileText size={12} aria-hidden="true" />
       <span>{fileChangeSummary.files.length} {ui(fileChangeSummary.pendingLineStats ? '个文件已编辑' : '个文件已更改')}</span>
-      {fileChangeSummary.pendingLineStats ? <span title={uiFormat('{0} 个文件增删行数待统计', fileChangeSummary.pendingLineStats)}>{ui('行数待统计')}</span> : fileChangeSummary.additions > 0 || fileChangeSummary.deletions > 0 ? (
+      {fileChangeSummary.pendingLineStats ? <span data-tooltip={uiFormat('{0} 个文件增删行数待统计', fileChangeSummary.pendingLineStats)}>{ui('行数待统计')}</span> : fileChangeSummary.additions > 0 || fileChangeSummary.deletions > 0 ? (
         <span className="composer-file-change-summary__stats"><i>+{fileChangeSummary.additions}</i><em>-{fileChangeSummary.deletions}</em></span>
       ) : null}
     </>
   ) : null
 
-  async function attachImages(files: File[]): Promise<string | null> {
-    if (files.length === 0) return null
-    if (!imagesReady) {
-      const message = '正在恢复待发送图片，请稍后再添加图片。'
-      setAttachmentError(message)
-      return message
+  async function stageAttachmentFiles(files: File[], kind: 'image' | 'document'): Promise<string | null> {
+    if (!files.length) return null
+    const targetKey = attachmentJobKey
+    const queueId = editingQueuedMessageIdRef.current
+    const queueGeneration = queuedImageEditGeneration.current
+    const queueStillCurrent = () => !queueId || (editingQueuedMessageIdRef.current === queueId && queuedImageEditGeneration.current === queueGeneration)
+    const firstOrder = Math.max(Date.now(), attachmentOrderRef.current + 1)
+    attachmentOrderRef.current = firstOrder + files.length
+    const previousCount = stagingCountsRef.current.get(targetKey) ?? 0
+    stagingCountsRef.current.set(targetKey, previousCount + 1)
+    if (!previousCount) {
+      stagingKeysRef.current.add(targetKey)
+      setStagingKeys(new Set(stagingKeysRef.current))
+      stagingJobIds.current.set(targetKey, new Set())
     }
-    if (readingImages) {
-      const message = '图片仍在处理中，请稍后再添加。'
-      setAttachmentError(message)
-      return message
-    }
-    if (!modelSupportsImages) {
-      const message = '当前模型不支持图片输入，请选择支持图片的模型。'
-      setAttachmentError(message)
-      return message
-    }
-    const unsupported = files.find((file) => !imageMediaTypeFor(file))
-    if (unsupported) {
-      const message = '只支持 PNG、JPEG、WebP 和 GIF 图片。'
-      setAttachmentError(message)
-      return message
-    }
-    const oversized = files.find((file) => file.size > maxImageSize)
-    if (oversized) {
-      const message = '单张图片不能超过 8 MB。'
-      setAttachmentError(message)
-      return message
-    }
-    const remaining = maxImagesPerTurn - attachedImagesRef.current.length
-    if (remaining <= 0) {
-      const message = `单条消息最多附加 ${maxImagesPerTurn} 张图片。`
-      setAttachmentError(message)
-      return message
-    }
-    const chosen = files.slice(0, remaining)
-    setReadingImages(true)
+    const staged: AttachmentJob[] = []
+    const previews: AttachmentJob[] = []
+    const unpromotedPreviewIds = new Set<string>()
+    let warning: string | null = null
     try {
-      const next = await Promise.all(chosen.map(readImage))
-      updateAttachedImages([...attachedImagesRef.current, ...next])
-      const message = files.length > remaining ? `单条消息最多附加 ${maxImagesPerTurn} 张图片，其余图片未添加。` : null
-      setAttachmentError(message)
-      return message
+      if (!queueStillCurrent()) return null
+      if (kind === 'image' && !modelSupportsImages) {
+        const message = '当前模型不支持图片输入，请选择支持图片的模型。'
+        if (attachmentJobKeyRef.current === targetKey) setAttachmentError(message)
+        return message
+      }
+      const sameTarget = attachmentJobKeyRef.current === targetKey
+      const limit = kind === 'image' ? maxImagesPerTurn : maxDocumentsPerTurn
+      const attached = !sameTarget ? 0 : kind === 'image' ? (imagesReady ? attachedImagesRef.current.length : 0)
+        : attachedDocumentsRef.current.length
+      const jobs = jobStateRef.current.key === targetKey ? jobStateRef.current.jobs : []
+      const knownJobs = new Map(jobs.map(job => [job.id, job]))
+      for (const job of ephemeralJobs.current.values()) if (job.targetKey === targetKey) knownJobs.set(job.id, job)
+      const pending = [...knownJobs.values()].filter(job => job.kind === kind && job.phase !== 'applied').length
+      const remaining = Math.max(0, limit - attached - pending)
+      if (!remaining) {
+        const message = '附件数量已达上限，请先处理或移除现有附件。'
+        if (sameTarget) setAttachmentError(message)
+        return message
+      }
+      if (files.length > remaining) warning = '部分附件超出数量上限，未添加。'
+      if (kind === 'image') {
+        // Show local image previews before durable writes.
+        // Sending remains blocked until the existing recovery pipeline completes.
+        for (const [index, file] of files.slice(0, remaining).entries()) {
+          const preview: AttachmentJob = { id: attachmentJobId(), targetKey, kind, file, phase: 'reading', createdAt: firstOrder + index, ephemeral: true }
+          previews.push(preview)
+          unpromotedPreviewIds.add(preview.id)
+          stagingJobIds.current.get(targetKey)?.add(preview.id)
+          publishAttachmentJob(preview)
+        }
+      }
+      for (const [index, file] of files.slice(0, remaining).entries()) {
+        if (!queueStillCurrent()) break
+        const job: AttachmentJob = {
+          id: previews[index]?.id ?? attachmentJobId(), targetKey, kind, file, phase: 'paused', createdAt: firstOrder + index,
+        }
+        stagingJobIds.current.get(targetKey)?.add(job.id)
+        try {
+          if (cancelledAttachmentIds.current.has(job.id)) continue
+          await createAttachmentJob(job)
+          if (!queueStillCurrent() || cancelledAttachmentIds.current.has(job.id)) {
+            cancelledAttachmentIds.current.add(job.id)
+            ephemeralJobs.current.delete(job.id)
+            await deleteAttachmentJob(job.id)
+            continue
+          }
+          staged.push(job)
+          publishAttachmentJob(job)
+          unpromotedPreviewIds.delete(job.id)
+        } catch {
+          if (!queueStillCurrent() || cancelledAttachmentIds.current.has(job.id)) continue
+          const retained: AttachmentJob = { ...job, ephemeral: true, phase: 'failed',
+            error: '无法保存附件恢复副本，原文件仍在当前页面；刷新前请重试。' }
+          publishAttachmentJob(retained)
+          unpromotedPreviewIds.delete(job.id)
+          warning = retained.error ?? null
+        }
+      }
+      for (const job of staged) {
+        if (queueStillCurrent() && !cancelledAttachmentIds.current.has(job.id)) await runAttachmentJob(job)
+        if (!queueStillCurrent()) {
+          cancelledAttachmentIds.current.add(job.id)
+          await deleteAttachmentJob(job.id)
+        }
+      }
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : '图片读取失败。'
-      setAttachmentError(message)
-      return message
+      warning = reason instanceof Error ? reason.message : '无法准备附件。'
     } finally {
-      setReadingImages(false)
+      if (unpromotedPreviewIds.size) {
+        for (const id of unpromotedPreviewIds) ephemeralJobs.current.delete(id)
+        setJobState(current => ({ ...current, jobs: current.jobs.filter(job => !unpromotedPreviewIds.has(job.id)) }))
+      }
+      if (targetKey === legacyJobKey && legacyJobKeyRef.current === targetKey && attachmentJobKeyRef.current !== targetKey) {
+        const destination = attachmentJobKeyRef.current
+        try {
+          await moveAttachmentJobs(targetKey, destination)
+          moveEphemeralJobs(targetKey, destination)
+          if (attachmentJobKeyRef.current === destination && legacyJobKeyRef.current === targetKey) {
+            setJobState(current => current.key === destination ? { ...current, loaded: false } : current)
+            setAttachmentLoadAttempt(value => value + 1)
+          }
+        } catch (reason) {
+          if (attachmentJobKeyRef.current === destination && legacyJobKeyRef.current === targetKey) {
+            moveEphemeralJobs(targetKey, destination)
+            setJobState({ key: destination, loaded: false, jobs: [...ephemeralJobs.current.values()].filter(job => job.targetKey === destination), error: reason instanceof Error ? reason.message : '附件恢复存储不可用。' })
+          }
+        }
+      }
+      const remainingCount = (stagingCountsRef.current.get(targetKey) ?? 1) - 1
+      if (remainingCount > 0) stagingCountsRef.current.set(targetKey, remainingCount)
+      else {
+        stagingCountsRef.current.delete(targetKey)
+        stagingJobIds.current.delete(targetKey)
+        stagingKeysRef.current.delete(targetKey)
+        setStagingKeys(new Set(stagingKeysRef.current))
+      }
     }
+    if (warning && attachmentJobKeyRef.current === targetKey) setAttachmentError(warning)
+    return warning
+  }
+
+  async function attachImages(files: File[]): Promise<string | null> {
+    return stageAttachmentFiles(files, 'image')
   }
 
   async function attachDocuments(files: File[]): Promise<string | null> {
-    if (files.length === 0) return null
-    if (readingDocuments) {
-      const message = '文档仍在处理中，请稍后再添加。'
-      setAttachmentError(message)
-      return message
-    }
-    const availableSlots = maxDocumentsPerTurn - attachedDocumentsRef.current.length
-    if (availableSlots <= 0) {
-      const message = `单条消息最多附加 ${maxDocumentsPerTurn} 个文档。`
-      setAttachmentError(message)
-      return message
-    }
-    setReadingDocuments(true)
-    const parsed: CodexDocumentAttachment[] = []
-    const notices: string[] = files.length > availableSlots
-      ? [`单条消息最多附加 ${maxDocumentsPerTurn} 个文档，其余文件未添加。`]
-      : []
-    try {
-      const { readDocumentAttachment } = await import('../lib/documentAttachments')
-      for (const file of files.slice(0, availableSlots)) {
-        try {
-          if (!isSupportedDocumentFile(file)) throw new Error('暂不支持这个文件格式。')
-          if (file.size > maxDocumentFileSize) throw new Error('单个文档不能超过 20 MB。')
-          if (['pdf', 'xls', 'xlsx', 'xlsm'].includes(documentExtensionOf(file.name)) || file.type === 'application/pdf') {
-            const uploaded = await onUploadPdf(file)
-            parsed.push({ name: uploaded.name, content: '', sourceFileId: uploaded.attachment_id })
-            continue
-          }
-          const result = await readDocumentAttachment(file)
-          parsed.push({ name: result.name, content: result.content })
-          if (result.truncated) notices.push(`${file.name} 内容较多，受文件解析范围限制，部分内容未提取。`)
-        } catch (reason) {
-          notices.push(`${file.name || '文件'}：${reason instanceof Error ? reason.message : '读取失败。'}`)
-        }
-      }
-
-      let nextDocuments = [...attachedDocumentsRef.current]
-      for (const item of parsed) {
-        if (nextDocuments.some((current) => item.sourceFileId
-          ? current.sourceFileId === item.sourceFileId
-          : !current.sourceFileId && current.name === item.name && current.content === item.content)) continue
-        if (nextDocuments.length >= maxDocumentsPerTurn) {
-          notices.push(`单条消息最多附加 ${maxDocumentsPerTurn} 个文档，其余文件未添加。`)
-          break
-        }
-        if (item.sourceFileId) {
-          nextDocuments.push(item)
-          continue
-        }
-        nextDocuments.push(item)
-      }
-      if (nextDocuments !== attachedDocumentsRef.current) {
-        attachedDocumentsRef.current = nextDocuments
-        setAttachedDocuments(nextDocuments)
-      }
-      const message = notices.length > 0 ? notices.slice(0, 4).join(' ') : null
-      setAttachmentError(message)
-      return message
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : '无法加载文档解析器，请刷新页面后重试。'
-      setAttachmentError(message)
-      return message
-    } finally {
-      setReadingDocuments(false)
-    }
+    return stageAttachmentFiles(files, 'document')
   }
 
   async function attachSelectedFiles(files: File[]) {
@@ -1029,6 +1498,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       return
     }
 
+    const selectionKey = attachmentJobKey
     const imageFiles = files.filter(isImageAttachmentFile)
     const documentFiles = files.filter((file) => !isImageAttachmentFile(file))
     const notices: string[] = []
@@ -1040,13 +1510,21 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       const notice = await attachDocuments(documentFiles)
       if (notice) notices.push(notice)
     }
-    setAttachmentError(notices.length > 0 ? notices.join(' ') : null)
+    if (attachmentJobKeyRef.current === selectionKey) setAttachmentError(notices.length > 0 ? notices.join(' ') : null)
   }
 
   async function send(event?: FormEvent<HTMLFormElement>, scheduledAt?: string, sendDirectly = false) {
     event?.preventDefault()
     if (sendingRef.current) return
+    if (!attachmentJobsReady || unresolvedAttachments || stagingAttachments || applyingAttachmentId) {
+      setAttachmentError('请先完成或移除待处理附件。')
+      return
+    }
     if (readingDocuments || readingImages || !imagesReady) return
+    if (attachedDocumentsRef.current.some(invalidMessageQuote)) {
+      setAttachmentError(uiFormat('每条引用需包含 1–{0} 个字符，请调整后再发送。', maxMessageQuoteCharacters.toLocaleString()))
+      return
+    }
     if (scheduledAt && (!Number.isFinite(Date.parse(scheduledAt)) || Date.parse(scheduledAt) <= Date.now())) {
       setAttachmentError('请选择一个未来的发送时间。')
       return
@@ -1084,7 +1562,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     }
     let outgoingPrompt = prompt
     let backgroundTranslation: QueuedTranslationConfig | undefined
-    const translationForSend = readTranslationPreferencesIfAvailable() ?? translation
+    const translationForSend = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
     const activeProfileId = selectedTranslationProfileId(translationForSend)
     const previewKey = `${translationRevision}:${translationForSend.provider}:${activeProfileId ?? 'default'}:${translationForSend.style}:${prompt}`
     const readyPreview = translationPreview?.key === previewKey && translationPreview.text
@@ -1139,7 +1617,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     const previousImages = attachedImagesRef.current
     const previousDocuments = attachedDocumentsRef.current
     const previousAttachmentError = attachmentError
-    const pendingImageDraftClear = draftScope === newThreadComposerDraftScope
+    const pendingImageDraftClear = previousImages.length === 0 || isNewComposerDraft(draftScope)
       ? null
       : saveComposerImageDraft(draftScope, []).then(
         () => ({ ok: true as const }),
@@ -1179,7 +1657,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       setAttachmentError(reason instanceof Error ? reason.message : '发送失败，草稿已恢复。')
     }
     if (!sent) {
-      const transferredImageTarget = pendingComposerImageDraftTarget(draftScope)
+      const transferredImageTarget = previousImages.length ? pendingComposerImageDraftTarget(draftScope) : null
+      if (!previousImages.length) forgetComposerImageDraftTarget(draftScope)
       let imagesMovedToNewThread = false
       if (transferredImageTarget) {
         try {
@@ -1210,8 +1689,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       }
       const restoredImages = [...previousImages, ...(sameSubmissionContext ? attachedImagesRef.current : []), ...persistedImages]
         .filter((image, index, images) => images.findIndex((candidate) => candidate.name === image.name && candidate.data === image.data) === index)
-      if (sameSubmissionContext) updateAttachedImages(restoredImages, !imagesMovedToNewThread)
-      else if (!imagesMovedToNewThread) {
+      if (sameSubmissionContext) updateAttachedImages(restoredImages, previousImages.length > 0 && !imagesMovedToNewThread)
+      else if (previousImages.length > 0 && !imagesMovedToNewThread) {
         try { await saveComposerImageDraft(draftScope, restoredImages) } catch { /* Preserve the original in-memory draft when storage is unavailable. */ }
       }
       if (!restoreScope) {
@@ -1226,19 +1705,20 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         setSchedulePanelOpen(false)
         setScheduleDateTime('')
       }
-      try {
-        if (pendingImageDraftClear) {
-          const result = await pendingImageDraftClear
-          if (!result.ok) throw result.reason
-        } else {
-          await saveComposerImageDraft(draftScope, [])
-        }
-      } catch (reason) {
-        if (draftScopeRef.current === draftScope) {
-          setAttachmentError(reason instanceof Error
+      // Image cleanup is ordered before later image writes, but is not part of
+      // message delivery. Text-only sends never touch the image database.
+      if (previousImages.length) {
+        const cleanup = pendingImageDraftClear ?? saveComposerImageDraft(draftScope, []).then(
+          () => ({ ok: true as const }),
+          (reason: unknown) => ({ ok: false as const, reason }),
+        )
+        void cleanup.then(result => {
+          if (result.ok || !composerMounted.current || submissionContext.current.generation !== submittedContext.generation) return
+          const reason = result.reason
+          setAttachmentError(current => current ?? (reason instanceof Error
             ? `消息已发送，但清除图片草稿失败：${reason.message}`
-            : '消息已发送，但清除图片草稿失败。')
-        }
+            : '消息已发送，但清除图片草稿失败。'))
+        })
       }
     }
     sendingRef.current = false
@@ -1289,6 +1769,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         ? { model: message.model ?? selectedModel, effort: message.effort ?? selectedEffort }
         : { claudeModel: message.claudeModel ?? 'default', claudeEffort: message.claudeEffort ?? 'default' })
       editingQueuedMessageIdRef.current = message.id
+      queuedImageEditGeneration.current += 1
       setEditingQueuedMessageId(message.id)
       updateDraft(message.originalText ?? message.text)
       updateAttachedImages(message.images, false)
@@ -1325,7 +1806,12 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   function finishQueuedEdit(saved = false) {
     const messageId = editingQueuedMessageIdRef.current
     if (!messageId) return
+    const ids = saved
+      ? new Set(currentJobs.filter(job => job.kind === 'image').map(job => job.id))
+      : new Set([...currentJobs.map(job => job.id), ...(stagingJobIds.current.get(attachmentJobKey) ?? [])])
+    for (const id of ids) void removeAttachmentJob(id)
     editingQueuedMessageIdRef.current = null
+    queuedImageEditGeneration.current += 1
     setEditingQueuedMessageId(null)
     setEditingQueuedPreferences(null)
     restoreDraftAfterQueuedEdit()
@@ -1337,6 +1823,14 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   async function confirmQueuedEdit() {
     const messageId = editingQueuedMessageIdRef.current
     if (!messageId || sendingRef.current) return
+    if (!attachmentJobsReady || unresolvedAttachments || stagingAttachments || applyingAttachmentId) {
+      setAttachmentError('请先完成或移除待处理附件。')
+      return
+    }
+    if (attachedDocumentsRef.current.some(invalidMessageQuote)) {
+      setAttachmentError(uiFormat('每条引用需包含 1–{0} 个字符，请调整后再发送。', maxMessageQuoteCharacters.toLocaleString()))
+      return
+    }
     const prompt = draftRef.current.trim()
     if (!prompt && attachedImages.length === 0 && attachedDocuments.length === 0) {
       setAttachmentError('消息内容和附件不能同时为空。')
@@ -1346,7 +1840,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     setSending(true)
     try {
       let outgoingPrompt = prompt
-      const translationForSend = readTranslationPreferencesIfAvailable() ?? translation
+      const translationForSend = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
       if (translationForSend.enabled && containsChinese(prompt)) {
         const result = await devwispClient.translateText(token, {
           provider: translationForSend.provider, profileId: selectedTranslationProfileId(translationForSend), source: 'zh', target: 'en', style: translationForSend.style, text: prompt,
@@ -1417,16 +1911,35 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   function handleInputKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     const action = composerKeyAction(event.nativeEvent, inputIsComposing.current)
     if (!action) return
-    if (action !== 'send') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (action === 'direct' && canSend) void send(undefined, undefined, true)
+    event.preventDefault()
+    if (action !== 'send') event.stopPropagation()
+    if (action === 'repeat-direct') return
+    if (!draftRef.current.trim() && !attachedImagesRef.current.length && !attachedDocumentsRef.current.length) return
+    if (readyToSubmit) {
+      // Use the synchronous input ref; the last input event may precede React's
+      // render, especially when an IME finishes immediately before Enter.
+      void send(undefined, undefined, action === 'direct')
+    } else if (canCompose && !editingQueuedMessageIdRef.current && !unresolvedAttachments
+      && !stagingAttachments && !applyingAttachmentId && !readingImages && !readingDocuments
+      && (!attachmentJobsReady || !imagesReady)) {
+      deferredKeyboardSend.current ??= { generation: submissionContext.current.generation,
+        text: draftRef.current, settings: keyboardSendSettings, direct: action === 'direct' }
+    }
+  }
+
+  useEffect(() => {
+    const pending = deferredKeyboardSend.current
+    if (!pending) return
+    if (pending.generation !== submissionContext.current.generation || pending.text !== draftRef.current
+      || pending.settings !== keyboardSendSettings || inputIsComposing.current || !canCompose
+      || (attachmentJobsReady && unresolvedAttachments)) {
+      deferredKeyboardSend.current = null
       return
     }
-    if (!canSend) return
-    event.preventDefault()
-    event.currentTarget.form?.requestSubmit()
-  }
+    if (!readyToSubmit) return
+    deferredKeyboardSend.current = null
+    void send(undefined, undefined, pending.direct)
+  }, [readyToSubmit, draft, keyboardSendSettings, canCompose, attachmentJobKey, attachmentJobsReady, unresolvedAttachments, draftScope, submissionTarget])
 
   function handleQueueKeyboardShortcut(event: KeyboardEvent<HTMLFormElement>) {
     if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
@@ -1444,7 +1957,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (readingDocuments) return
     const pastedText = event.clipboardData.getData('text/plain')
     const html = event.clipboardData.getData('text/html')
     const pastedTable = clipboardTableToMarkdown(html, pastedText)
@@ -1480,12 +1992,14 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     const clipboardFiles = directFiles.length > 0 ? directFiles : itemFiles
     const fileImages = clipboardFiles.filter(isImageAttachmentFile)
     const fileDocuments = clipboardFiles.filter(isSvgDocumentFile)
-    const { text: copiedMessageText, images: embeddedImages } = richMessageContentFromClipboardHtml(html)
+    const { text: copiedMessageText, images: embeddedImages } = richMessageContentFromClipboardHtml(html, fileImages.length)
     const images = embeddedImages.length > fileImages.length ? embeddedImages : fileImages
     if (images.length > 0 || fileDocuments.length > 0) {
       event.preventDefault()
-      if (images.length > 0) void attachImages(images)
-      if (fileDocuments.length > 0) void attachDocuments(fileDocuments)
+      void (async () => {
+        if (images.length > 0) await attachImages(images)
+        if (fileDocuments.length > 0) await attachDocuments(fileDocuments)
+      })()
       const labels = images.map((image) => `[图片：${image.name}]`).join('\n\n')
       const plainText = labels && pastedText === labels
         ? ''
@@ -1524,6 +2038,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   }
 
   function appendDocument(document: CodexDocumentAttachment) {
+    if (invalidMessageQuote(document)) {
+      setAttachmentError(uiFormat('每条引用需包含 1–{0} 个字符，请调整后再发送。', maxMessageQuoteCharacters.toLocaleString()))
+      return false
+    }
     const current = attachedDocumentsRef.current
     const isSelection = isWorkspaceSelectionDocument(document)
     if (current.some((item) => document.sourceFileId
@@ -1610,7 +2128,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       {(targetLabel || hasFileChanges) ? (
         <div className={`composer-target-bar${targetLabel ? ' composer-target-bar--multi' : ''}`}>
           {targetLabel ? (
-            <button type="button" className="composer-target-pill" onClick={onFocusTarget} title={uiFormat('当前发送目标：{0}', targetLabel)}>
+            <button type="button" className="composer-target-pill" onClick={onFocusTarget} data-tooltip={uiFormat('当前发送目标：{0}', targetLabel)}>
               {targetEngine ? <EngineBrandIcon engine={targetEngine} size={12} /> : null}
               <span>{ui('发送到')}</span>
               <strong>{targetLabel}</strong>
@@ -1627,7 +2145,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                 aria-haspopup="dialog"
                 aria-controls={fileChangeFilesId}
                 aria-label={uiFormat("{0} 个文件已更改，{1}文件明细", fileChangeSummary!.files.length, fileChangeSummaryExpanded ? ui('收起') : ui('展开'))}
-                title={fileChangeSummaryExpanded ? ui('收起文件明细') : ui('查看文件明细')}
+                data-tooltip={fileChangeSummaryExpanded ? ui('收起文件明细') : ui('查看文件明细')}
                 onClick={(event) => {
                   changeOpenMenu(null)
                   setSchedulePanelOpen(false)
@@ -1639,24 +2157,23 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                 {fileChangeSummaryTotals}
                 <ChevronDown size={14} aria-hidden="true" />
               </button>
-              {fileChangeSummaryExpanded ? createPortal(
+              {createPortal(
                 <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents', font: fileChangeAnchor.current ? getComputedStyle(fileChangeAnchor.current).font : undefined, '--chat-font-size': fileChangeAnchor.current ? getComputedStyle(fileChangeAnchor.current).fontSize : undefined } as CSSProperties}>
-                  <div id={fileChangeFilesId} ref={fileChangePanel} className="composer-menu__popover composer-menu__popover--floating composer-file-change-popover" role="dialog" aria-modal="false" aria-labelledby={`${fileChangeFilesId}-title`} tabIndex={-1} style={fileChangePosition ?? { visibility: 'hidden' }}>
-                    <header className="composer-file-change-popover__heading">
-                      <strong id={`${fileChangeFilesId}-title`}>{uiFormat('本次已编辑 {0} 个文件', fileChangeSummary!.files.length)}</strong>
-                      <button type="button" aria-label={ui('收起文件明细')} onClick={() => { setExpandedFileChangesKey(null); fileChangeAnchor.current?.focus({ preventScroll: true }) }}><X size={15} aria-hidden="true" /></button>
-                    </header>
+                  <Drawer open={fileChangeSummaryExpanded} placement="anchor" anchorRef={fileChangeAnchor} anchorComposerWidthRatio={mobileLayout ? .9 : undefined} id={fileChangeFilesId} title={uiFormat('本次已编辑 {0} 个文件', fileChangeSummary!.files.length)} closeLabel={ui('收起文件明细')}
+                    returnFocusRef={fileChangeAnchor} onClose={() => setExpandedFileChangesKey(null)} className="app-drawer--panel" defaultWidth={440}>
+                  <div ref={fileChangePanel} className="composer-file-change-popover" tabIndex={-1}>
                     <div className="composer-file-change-summary__files" aria-label={ui('各文件增删行数')}>
                       <ComposerFileList key={fileChangeSummaryKey ?? fileChangeFilesId} files={fileChangeSummary!.files} onOpenFile={onOpenChangedFile ? (file) => { setExpandedFileChangesKey(null); onOpenChangedFile(file.path, file.diff, file.cwd) } : undefined} />
                     </div>
                   </div>
+                  </Drawer>
                 </div>, document.body,
-              ) : null}
+              )}
             </div>
           ) : null}
         </div>
       ) : null}
-      <form
+      <form inert={shelf.appending}
         className={`message-composer${isReplying ? ' message-composer--running' : ''}`}
         ref={isReplying ? syncReplyBreatheOnMount : undefined}
         onKeyDownCapture={handleQueueKeyboardShortcut}
@@ -1667,14 +2184,26 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         {editingQueuedMessageId ? (
           <div className="composer-edit-bar">
             <span>{ui("正在修改排队消息")}</span>
-            <button className="composer-edit-cancel" type="button" onClick={cancelQueuedEdit} disabled={sending} aria-label={ui("取消修改排队消息")} title={ui("取消修改排队消息")}><X size={15} /></button>
+            <button className="composer-edit-cancel" type="button" onClick={cancelQueuedEdit} disabled={sending} aria-label={ui("取消修改排队消息")} data-tooltip={ui("取消修改排队消息")}><X size={15} /></button>
           </div>
         ) : null}
+        {jobState.key === attachmentJobKey && jobState.error ? <div className="attachment-jobs" role="alert">
+          <span>{ui('附件恢复存储读取失败，待处理附件无法确认。')} {jobState.error}</span>
+          <button type="button" onClick={() => setAttachmentLoadAttempt(value => value + 1)}>{ui('重试')}</button>
+        </div> : null}
+        <AttachmentJobList jobs={currentJobs.filter(job => job.kind !== 'image')} applyingId={applyingAttachmentId}
+          onRetry={job => void runAttachmentJob(job)} onRemove={id => void removeAttachmentJob(id)} />
         <ComposerAttachments {...{
           attachedDocuments,
           attachedDocumentsRef,
           attachedImages,
           attachedImagesRef,
+          pendingImages: {
+            jobs: currentJobs,
+            applyingId: applyingAttachmentId,
+            onRetry: (job: AttachmentJob) => { void runAttachmentJob(job) },
+            onRemove: (id: string) => { void removeAttachmentJob(id) },
+          },
           attachmentError,
           editingQueuedMessageId,
           readingDocuments,
@@ -1682,6 +2211,13 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
           sending,
           setAttachedDocuments,
           updateAttachedImages,
+          onAnnotateImage,
+          originalFiles: new Map([...originalJobs, ...currentJobs, ...referencedOriginals].map(job => [job.id, job.file])),
+          onForgetOriginal: (id: string) => { void removeAttachmentJob(id) },
+          onForgetImage: (image: CodexImageAttachment) => {
+            for (const job of currentJobs) if (job.image && job.image.name === image.name && job.image.mediaType === image.mediaType && job.image.data === image.data) void removeAttachmentJob(job.id)
+          },
+          token,
         }} /><div className={`composer-input-stack${stableQueueHeight ? ' composer-input-stack--stable' : ''}`}>
           {stableQueueHeight ? (
             <div className="composer-input-stack__sizer" aria-hidden="true">
@@ -1730,13 +2266,13 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                   : <p>{ui("正在翻译最新内容…")}</p>}
             </div> : null}
             <div className="composer-editor" style={{ height: `${composerHeight}px` }}>
-              <button className="composer-resize" type="button" onPointerDown={startComposerResize} aria-label={ui("调整输入框高度")} title={ui("上下拖动调整输入框高度")}><ChevronsUpDown size={14} /></button>
+              <button className="composer-resize" type="button" onPointerDown={startComposerResize} aria-label={ui("调整输入框高度")} data-tooltip={ui("上下拖动调整输入框高度")}><ChevronsUpDown size={14} /></button>
               <textarea
                 ref={composer}
                 data-chat-composer
                 value={draft}
                 onChange={(event) => { updateDraft(event.target.value) }}
-                onCompositionStart={() => { inputIsComposing.current = true }}
+                onCompositionStart={() => { deferredKeyboardSend.current = null; inputIsComposing.current = true }}
                 onCompositionEnd={() => { inputIsComposing.current = false }}
                 onBlur={() => { inputIsComposing.current = false }}
                 onKeyDownCapture={(event) => {
@@ -1756,7 +2292,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                   stableQueueHeight ? 'Control+ArrowLeft Control+ArrowRight' : '',
                   editingQueuedMessageId ? '' : 'Control+Enter',
                 ].filter(Boolean).join(' ') || undefined}
-                title={`${editingQueuedMessageId ? ui('Enter 确认编辑；请先结束编辑再使用 Ctrl+Enter') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('Ctrl+Enter 立即发送；回复时插队') : ui('Ctrl+Enter 提交到当前 Claude 会话；当前回复结束后处理')}${stableQueueHeight ? ui('；Ctrl+←/→ 切换并发窗口') : ''}`}
+                aria-description={`${editingQueuedMessageId ? ui('Enter 确认编辑；请先结束编辑再使用 Ctrl+Enter') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('Ctrl+Enter 立即发送；回复时插队') : ui('Ctrl+Enter 提交到当前 Claude 会话；当前回复结束后处理')}${stableQueueHeight ? ui('；Ctrl+←/→ 切换并发窗口') : ''}`}
                 inputMode="text"
                 enterKeyHint="send"
               />
@@ -1765,7 +2301,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         </div>
         <div className="message-composer__footer">
           <div className="composer-footer-start">
-            <button className="composer-new-thread-button" type="button" onClick={onCreateThread} disabled={createThreadDisabled} aria-label={createThreadTitle} title={createThreadTitle}><MessageSquarePlus size={17} aria-hidden="true" /></button>
+            <ComposerNewThread engine={composerEngine} disabled={createThreadDisabled || sending || Boolean(editingQueuedMessageId)} title={createThreadTitle} unavailable={createThreadUnavailable} onCreate={onCreateThread} theme={portalTheme} themeStyle={portalThemeStyle} contextKey={`${draftScope}:${submissionTarget ?? ''}:${activePane}`} />
             <div className={`composer-preferences${mobileLayout ? ' composer-preferences--mobile' : ''}`} ref={mobileSettingsRoot}>
               {!showModelPreferences ? null : mobileLayout ? <>
                 <button ref={mobileSettingsToggle} className="composer-new-thread-button composer-settings-toggle" type="button" onClick={toggleMobileSettings} aria-label={mobileSettingsExpanded ? ui('关闭对话设置') : ui('打开对话设置')} aria-expanded={mobileSettingsExpanded}>
@@ -1811,9 +2347,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
             writerConflict,
           }} />
         </div>
-        {schedulePanelOpen ? createPortal(
+        {createPortal(
           <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents' }}>
-            <div ref={schedulePanel} className="composer-menu__popover composer-menu__popover--floating composer-schedule-panel" role="dialog" aria-label={ui("定时发送")} style={schedulePanelPosition ?? { visibility: 'hidden' }}>
+            <Drawer open={schedulePanelOpen} placement="anchor" anchorRef={scheduleButton} title={ui('定时发送')} returnFocusRef={scheduleButton} onClose={() => setSchedulePanelOpen(false)} className="app-drawer--panel" defaultWidth={284}>
+            <div ref={schedulePanel} className="composer-schedule-panel">
               <label className="composer-schedule-panel__label" htmlFor={scheduleDateTimeInputId}>{ui("发送时间")}</label>
               <input id={scheduleDateTimeInputId} className="composer-schedule-panel__input" type="datetime-local" min={localDateTimeInputValue(new Date())} value={scheduleDateTime} onChange={(event) => setScheduleDateTime(event.currentTarget.value)} />
               <small>{ui("本地时间；无会话时先创建，到点自动发送。")}</small>
@@ -1822,11 +2359,13 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                 <button className="composer-schedule-panel__button composer-schedule-panel__button--primary" type="button" disabled={!scheduleDateTime || !canCompose || !canSend || Boolean(editingQueuedMessageId) || readingImages || readingDocuments || !imagesReady} onClick={submitScheduledMessage}>{ui("加入排队")}</button>
               </div>
             </div>
+            </Drawer>
           </div>,
           document.body,
-        ) : null}
+        )}
       </form>
       <ComposerTokenUsage token={token} threadId={threadId} engine={composerEngine} isRunning={isReplying} conversations={usageConversations} />
+      {annotationTarget ? <ImageAnnotationEditor target={annotationTarget} theme={portalTheme} themeStyle={portalThemeStyle} onClose={() => setAnnotationTarget(null)} /> : null}
     </div>
   )
 }))

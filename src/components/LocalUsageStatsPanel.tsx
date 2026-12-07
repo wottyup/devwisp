@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, ChartLine, ChevronLeft, ChevronRight, RefreshCw, X } from 'lucide-react'
+import { Activity, ChartLine, ChevronLeft, ChevronRight, RefreshCw, X } from './common/Icons'
 import { devwispClient } from '../lib/devwispClient'
 import { UsageTrendChart } from './UsageTrendChart'
 import { TranslationSelect } from './TranslationSelect'
@@ -21,7 +21,7 @@ function Breakdown({ title, rows }: { title: string; rows: Array<UsageCounters &
     <div className="theme-settings-card__heading"><div><h2>{ui(title)}</h2></div></div>
     <div className="cpa-usage-table-wrap"><table className="cpa-usage-table">
       <thead><tr><th>{ui('名称')}</th><th>{ui('总 Token')}</th><th>{ui('输入')}</th><th>{ui('输出')}</th><th>{ui('轮次')}</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.label}><td title={row.label}>{row.label === 'unknown' ? ui('未提供模型') : row.label}</td>
+      <tbody>{rows.map((row) => <tr key={row.label}><td data-tooltip={row.label}>{row.label === 'unknown' ? ui('未提供模型') : row.label}</td>
         <td>{count(row.totalTokens)}</td><td>{count(row.inputTokens)}</td><td>{count(row.outputTokens)}</td><td>{count(row.turns)}</td></tr>)}</tbody>
     </table></div>
   </section>
@@ -95,7 +95,7 @@ export function LocalUsageStatsPanel({ token, onClose, navigation }: { token: st
       <span className="theme-settings-panel__eyebrow">TOKEN USAGE</span><h1>{ui('Token 用量统计')}</h1>
       <p>{ui('统计通过 Dev Wisp 聊天产生的用量。')}</p>
     </div><div className="cpa-usage-panel__header-actions">
-      <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui('刷新统计')} title={ui('刷新统计')} disabled={loading} onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={16} className={loading ? 'spin' : undefined} /></button>
+      <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui('刷新统计')} data-tooltip={ui('刷新统计')} disabled={loading} onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={16} className={loading ? 'spin' : undefined} /></button>
       <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui('返回对话')} onClick={onClose}><X size={18} /></button>
     </div></header>
     <div className="theme-settings-panel__content cpa-usage-panel__content">
@@ -136,8 +136,8 @@ export function LocalUsageStatsPanel({ token, onClose, navigation }: { token: st
             <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr>
               {['对话 / 模型', '开始时间', '状态', '用量记录', '总 Token', '输入', '输出', '缓存读取', '缓存写入', '思考 Token'].map((label) => <th key={label}>{ui(label)}</th>)}
             </tr></thead><tbody>{selectedRows.map((row) => <tr key={`${row.engine}:${row.threadId}:${row.turnId}`}>
-              <td><button className="local-usage-thread-link" type="button" title={row.threadId} onClick={() => window.DevWispOpenThread?.(row.threadId)}>{usageEngineLabels[row.engine]} · {row.threadId.replace(/^(claude|deepseek):/, '').slice(0, 8)}</button>
-                <small title={row.models ?? row.model}>{!row.models || row.models === 'unknown' ? row.model === 'unknown' || row.model === 'default' ? ui('未提供模型') : row.model : row.models}</small></td>
+              <td><button className="local-usage-thread-link" type="button" data-tooltip={row.threadId} onClick={() => window.DevWispOpenThread?.(row.threadId)}>{usageEngineLabels[row.engine]} · {row.threadId.replace(/^(claude|deepseek):/, '').slice(0, 8)}</button>
+                <small data-tooltip={row.models ?? row.model}>{!row.models || row.models === 'unknown' ? row.model === 'unknown' || row.model === 'default' ? ui('未提供模型') : row.model : row.models}</small></td>
               <td>{date(row.startedAt)}</td><td>{statusLabel(row)}</td><td>{coverageLabel(row)}</td><td>{count(row.totalTokens)}</td><td>{count(row.inputTokens)}</td><td>{count(row.outputTokens)}</td><td>{count(row.cacheReadTokens)}</td><td>{count(row.cacheWriteTokens)}</td><td>{count(row.reasoningTokens)}</td>
             </tr>)}</tbody></table></div>
             <div className="local-usage-pagination"><span>{uiFormat('第 {0}–{1} 轮，共 {2} 轮', Math.min(offset + 1, totals.turns), Math.min(offset + selectedRows.length, totals.turns), count(totals.turns))}</span>

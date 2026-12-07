@@ -10,8 +10,10 @@
 | 入口 | 职责 |
 | --- | --- |
 | `NativeChatUi` | 连接现有主题、字号、翻译、图标及基础控件工厂；不提供网络和会话控制接口 |
+| `AnimateUiIconDrawable` | 常用操作图标的原生触摸反馈，使用 Animate UI 图形，遵循系统动画设置 |
 | `MessageBubble` | 消息容器、助手名称、时间/耗时、原文切换及用户消息操作条 |
 | `MessageContent`、`MessageMarkdown` | 消息与翻译共用的 Markdown、表格、代码和原有围栏解析 |
+| `MermaidDiagram` | 聊天中 Mermaid 图表、源码切换、复制和触摸缩放，使用随 App 提供的本地图表引擎 |
 | `AssistantTranslation` | 译文、原文展开、等待与失败重试的展示 |
 | `QuestionControls` | 普通快速选择、Codex 原生问题及 Harness 问题共用的卡片/选项/提交控件 |
 | `RequestCard` | 原生命令和文件权限申请的公共外壳 |
@@ -26,6 +28,7 @@
 | `ConversationSidebar` | 会话行的品牌、选择状态和定时消息标记 |
 | `WorkspaceExplorer` | 文件树行、目录展开状态、文件图标和大小 |
 | `ThemeSettingsPanel` | 设置折叠分组、操作行和颜色行 |
+| `ChatFileActions` | 聊天文件打开/下载浮窗与不可预览状态 |
 
 `TokenUsagePanel`、`TerminalOutputView` 等既有独立原生组件继续复用。
 `MainActivity` 负责屏幕编排、输入法/手势、滚动恢复、配对和连接、网络、
@@ -66,3 +69,6 @@ fileChangesCard.create(turnId, entries)?.let { card ->
 
 该命令编译原生组件并运行 JVM 回归，不生成安装包。实际触摸、系统输入法和
 主题外观仍需安装后进行设备验证。
+
+Mermaid 渲染器的浏览器回归使用本地资源，可通过 `DEVWISP_PLAYWRIGHT_MODULE`
+指定现有 Playwright，运行 `node android/tests/mermaid-renderer.browser.mjs`。

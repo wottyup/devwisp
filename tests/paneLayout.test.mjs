@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/lib/paneLayout.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { maxConcurrentPaneCount, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+const { maxConcurrentPaneCount, moveWorkspacePane, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const legacy = { openPaneIndexes: [0, 2], selectedPaneIndex: 2, threadIdsByPane: { 0: 'single-a', 2: 'single-b' }, enginesByPane: { 2: 'claude-code' } }
 function stores(value) {
   const memory = () => { const values = new Map(value ? [['devwisp.pane-layout', JSON.stringify(value)]] : []); return { getItem: key => values.get(key) ?? null, setItem: (key, next) => values.set(key, next) } }
@@ -65,4 +65,33 @@ test('single-pane view preserves the complete desktop layout', () => {
 test('a broken session record still falls back to the shared saved layout', () => {
   stores(legacy); window.sessionStorage.getItem = () => 'broken'
   assert.deepEqual(readPersistedPaneLayout().threadIdsByPane, legacy.threadIdsByPane)
+})
+
+test('moving sparse slots preserves identities, active session and persisted order', () => {
+  const panes = [0, 5, 9].map(index => Object.freeze({ kind: 'chat', index }))
+  const reordered = moveWorkspacePane(panes, 9, 0, 'before')
+  assert.deepEqual(reordered.map(pane => pane.index), [9, 0, 5])
+  assert.equal(reordered[0], panes[2])
+  assert.deepEqual(panes.map(pane => pane.index), [0, 5, 9])
+  assert.deepEqual(moveWorkspacePane(reordered, 9, 5, 'after').map(pane => pane.index), [0, 5, 9])
+  const threadIdsByPane = { 0: 'alpha', 5: 'beta', 9: 'gamma' }
+  stores()
+  savePersistedPaneLayout({ panes: reordered, openPaneIndexes: [9, 0, 5], selectedPaneIndex: 5,
+    selectedWorkspacePane: 'chat:5', threadIdsByPane, enginesByPane: { 5: 'claude-code' } })
+  window.sessionStorage.getItem = () => null
+  const restored = readPersistedPaneLayout()
+  assert.deepEqual(restoreWorkspacePanes(restored), reordered)
+  assert.equal(restored.selectedPaneIndex, 5)
+  assert.equal(restored.selectedWorkspacePane, 'chat:5')
+  assert.deepEqual(restored.threadIdsByPane, threadIdsByPane)
+  assert.equal(restored.enginesByPane[5], 'claude-code')
+})
+
+test('a no-op or a disappeared drag target leaves the live layout untouched', () => {
+  const panes = [0, 5, 9].map(index => ({ kind: 'chat', index }))
+  assert.equal(moveWorkspacePane(panes, 5, 9, 'before'), panes)
+  assert.equal(moveWorkspacePane(panes, 5, 0, 'after'), panes)
+  assert.equal(moveWorkspacePane(panes, 5, 5, 'after'), panes)
+  assert.equal(moveWorkspacePane(panes, 7, 9, 'before'), panes)
+  assert.equal(moveWorkspacePane(panes, 5, 7, 'after'), panes)
 })

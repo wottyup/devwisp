@@ -1,0 +1,16 @@
+/* UI Moments Level Bars, MIT © 2026 guanmo-ai. See public/third-party/ui-moments-level-bars-LICENSE.txt. */
+.app-level-bars { display: inline-block; flex: 0 0 auto; vertical-align: middle; animation: none !important; }
+.app-level-bars__bar { transform-box: fill-box; transform-origin: center; animation: app-level-bars-level var(--level-bars-period, 1.4s) ease-in-out infinite; }
+.app-level-bars__bar--0 { animation-delay: calc(var(--level-bars-period, 1.4s) * -.5); }
+.app-level-bars__bar--1 { animation-delay: calc(var(--level-bars-period, 1.4s) * -.2); }
+.app-level-bars__bar--2 { animation-delay: calc(var(--level-bars-period, 1.4s) * -.7); }
+.app-level-bars__bar--3 { animation-delay: calc(var(--level-bars-period, 1.4s) * -.35); }
+.app-level-bars__bar--4 { animation-delay: calc(var(--level-bars-period, 1.4s) * -.9); }
+@keyframes app-level-bars-level {
+  0%, 100% { transform: scaleY(.25); }
+  30% { transform: scaleY(1); }
+  60% { transform: scaleY(.5); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-level-bars__bar { animation-play-state: paused !important; }
+}

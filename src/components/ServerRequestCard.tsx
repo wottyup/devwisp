@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react'
+import { Check, X } from './common/Icons'
 import { useRef, useState } from 'react'
 import { codexApprovalType } from '../lib/approvalTypeMemory'
 import type { MCPApprovalScope } from '../lib/devwispClient'
@@ -199,7 +199,7 @@ export function ServerRequestCard({ token, request, source, sourceIsCurrent, onO
   const rememberType = codexApprovalType(request)
   const title = isMcp ? ui('MCP 工具需要你的批准') : isToolQuestion ? ui('Codex 需要你的回答') : ui('Codex 需要你的批准')
   return <ApprovalCard title={title}>
-    {source ? <button className="approval-card__source" type="button" onClick={onOpenSource} disabled={sourceIsCurrent} title={sourceIsCurrent ? ui('来自当前对话') : ui('打开请求审批的对话')}>{ui("来自：")}{source}</button> : null}
+    {source ? <button className="approval-card__source" type="button" onClick={onOpenSource} disabled={sourceIsCurrent} data-tooltip={sourceIsCurrent ? ui('来自当前对话') : ui('打开请求审批的对话')}>{ui("来自：")}{source}</button> : null}
     {isMcp ? <McpElicitationFields params={request.params} approvalScope={request.approvalScope} onRespond={onRespond} />
       : isToolQuestion ? <ToolQuestionFields token={token} questions={toolQuestions(request.params.questions)} onRespond={onRespond} />
         : <>
@@ -209,7 +209,7 @@ export function ServerRequestCard({ token, request, source, sourceIsCurrent, onO
           <div className="approval-card__actions">
             <button type="button" onClick={() => onRespond('decline')}><X size={14} />{ui("拒绝")}</button>
             <button className="approval-card__accept" type="button" onClick={() => onRespond('accept')}><Check size={14} />{ui("允许一次")}</button>
-            {rememberType ? <button className="approval-card__accept" type="button" onClick={() => onRespond('accept', 'type')} title={ui(rememberType.label)}><Check size={14} />{ui('该类型总是允许')}</button> : null}
+            {rememberType ? <button className="approval-card__accept" type="button" onClick={() => onRespond('accept', 'type')} data-tooltip={ui(rememberType.label)}><Check size={14} />{ui('该类型总是允许')}</button> : null}
           </div>
           {rememberType ? <small>{ui(rememberType.label)} · {ui('在本浏览器所有聊天中生效，可在设置 → 自动批准中撤销。')}</small> : null}
         </>}

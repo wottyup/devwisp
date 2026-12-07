@@ -1,4 +1,4 @@
-import { Check, Lock } from 'lucide-react'
+import { Check, Lock } from './common/Icons'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { composerMenuPosition } from '../lib/composerMenuPosition'
@@ -141,14 +141,14 @@ export function ComposerMenu({
   }, [onOpenChange, open])
 
   return (
-    <div className={`composer-menu${open ? ' composer-menu--open' : ''}`} ref={root} title={hint}>
+    <div className={`composer-menu${open ? ' composer-menu--open' : ''}`} ref={root} data-tooltip={hint}>
       <button
         className="composer-menu__trigger"
         type="button"
         disabled={disabled}
         aria-label={uiFormat("{0}，当前值：{1}{2}", label, selected?.label ?? emptyLabel, temporary ? ui('，仅本次') : '')}
         aria-description={hint}
-        title={hint ?? `${selected?.label ?? emptyLabel}${temporary ? ui(' · 本次') : ''}`}
+        data-tooltip={hint}
         aria-haspopup="listbox"
         aria-expanded={open}
         onPointerDown={(event) => {

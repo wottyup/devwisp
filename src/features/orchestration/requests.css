@@ -1,0 +1,8 @@
+.s2-request-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 4px 0 8px; font-size: 12px; overflow-wrap: anywhere; }
+.s2-request-meta span { min-width: 0; }
+.s2-request-meta time, .s2-request-meta__project { opacity: .8; }
+.s2-request-status { font-size: 12px; line-height: 1.5; }
+.s2-request-status button { margin-inline-start: 8px; padding: 5px 8px; border: 1px solid currentColor; border-radius: 4px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.s2-request-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.s2-request-filter select { max-width: 100%; padding: 5px 8px; border: 1px solid currentColor; border-radius: 4px; color: inherit; background: #27221b; font: inherit; }
+.s2-request-hidden { display: none; }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from './common/Icons'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { ui, useUiLanguage } from '../lib/uiLanguage'
 
@@ -43,7 +43,7 @@ export function MessageTable({ children, copyEnabled, source }: { children: Reac
   return <div className="chat-message__table-wrap">
     <div className="chat-message__table-scroll" ref={scroll}>{children}</div>
     {copyEnabled ? <div className="chat-message__actions chat-message__table-actions">
-      <button type="button" onClick={() => void copyTable()} aria-label={ui('复制表格')} title={ui('复制表格')}>
+      <button type="button" onClick={() => void copyTable()} aria-label={ui('复制表格')} data-tooltip={ui('复制表格')}>
         {feedback === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
         <span role="status">{feedback === 'copied' ? ui('已复制') : feedback === 'failed' ? ui('复制失败') : ui('复制')}</span>
       </button>

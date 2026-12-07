@@ -1,0 +1,32 @@
+.message-quote-menu { display: inline-flex; flex: 0 0 auto; }
+.chat-message__actions .message-quote-menu .message-quote-menu__trigger { display: inline-flex; justify-content: center; width: 28px; min-height: 28px; padding: 0; touch-action: manipulation; }
+.message-quote-menu__trigger:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.message-quote-menu__popover { position: fixed; z-index: 160; box-sizing: border-box; width: max-content; max-width: calc(100vw - 16px); padding: 5px; overflow: auto; border: 1px solid #454b58; border-radius: 9px; background: #24272e; color: #e6e9ef; box-shadow: 0 5px 20px rgba(0, 0, 0, .18); font-family: inherit; font-size: calc(12px + var(--mobile-font-offset)); }
+.message-quote-menu__action { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; touch-action: manipulation; }
+.message-quote-menu__action > svg { flex: 0 0 auto; }
+.message-quote-menu__action:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.message-quote-menu__action:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.message-quote-menu__error { max-width: 230px; margin: 5px 7px 4px; color: inherit; font-size: .95em; line-height: 1.5; }
+.message-quote-menu__popover--editor { width: min(420px, calc(100vw - 16px)); }
+.message-quote-menu__editor { display: grid; gap: 8px; padding: 6px; }
+.message-quote-menu__editor label { font-weight: 600; }
+.message-quote-menu__editor textarea { box-sizing: border-box; width: 100%; min-height: 150px; padding: 8px; resize: vertical; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 5px; background: transparent; color: inherit; font: inherit; line-height: 1.5; }
+.message-quote-menu__editor textarea:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.message-quote-menu__editor p { margin: 0; font-size: .95em; line-height: 1.5; }
+.message-quote-menu__action:disabled { opacity: .45; cursor: not-allowed; }
+.message-quote-menu__popover[data-theme="light"] { border-color: #d0d3da; background: #fff; color: #323a48; }
+.message-quote-menu__popover[data-theme="warm"] { border-color: #d8c4ac; background: #fbf6ef; color: #604830; }
+.message-quote-menu__popover[data-theme="custom"] { border-color: var(--custom-theme-border); background: var(--custom-theme-surface); color: var(--custom-theme-text-color); }
+.message-quote-menu__popover[data-theme="retro"] { border-color: #a8b5c0; border-radius: 0; background: #f3f5f7; color: #2f465a; }
+.message-quote-menu__popover[data-theme="pixel"] { border: 2px solid #d0d6e3; border-radius: 0; background: #252a37; color: #e8eaf0; box-shadow: 3px 3px 0 #10131c; }
+.message-quote-menu__popover[data-theme="chinese-retro"] { border-color: #b7c7be; background: #f1f9fb; color: #293c39; }
+
+@media (pointer: coarse) {
+  .chat-message__actions .message-quote-menu .message-quote-menu__trigger { width: 44px; min-height: 44px; }
+  .message-quote-menu__action { min-height: 44px; }
+}
+/* The compact retro layout hides the old footer, but message actions stay reachable. */
+.remote-shell--theme-retro .chat-message--user .chat-message__footer:has(.message-quote-menu) { display: flex; }
+.remote-shell--theme-retro .chat-message--user .chat-message__footer:has(.message-quote-menu) > time,
+.remote-shell--theme-retro .chat-message--user .chat-message__footer:has(.message-quote-menu) .chat-message__actions > button { display: none; }
+.remote-shell--theme-retro .chat-message__actions .message-quote-menu__trigger svg { display: block; }

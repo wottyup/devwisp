@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Plus } from './common/Icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { themeRootStyle, type ThemePreferences } from '../lib/themePreferences'
@@ -89,7 +89,7 @@ export function NewChatMenu({ onCreate, disabled, claudeCodeAvailable, themePref
 
   return <>
     <button ref={trigger} className="icon-button sidebar-new-button new-chat-menu__trigger" type="button"
-      aria-label={ui('新建对话')} title={ui('新建对话')} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-label={ui('新建对话')} data-tooltip={ui('新建对话')} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
       disabled={creating || (disabled)}
       onClick={() => { focusOnOpen.current = open ? null : 'first'; setOpen(!open) }}
       onKeyDown={(event) => {
@@ -108,7 +108,7 @@ export function NewChatMenu({ onCreate, disabled, claudeCodeAvailable, themePref
             const unavailable = engine === 'claude-code' && claudeCodeAvailable === false
             const label = uiFormat('新建{0}对话', ` ${engineLabel(engine)}`)
             return <button key={engine} type="button" role="menuitem" className="new-chat-menu__engine"
-              disabled={disabled || unavailable} aria-label={label} title={unavailable ? ui('Claude Code 不可用') : label}
+              disabled={disabled || unavailable} aria-label={label} data-tooltip={unavailable ? ui('Claude Code 不可用') : label}
               onClick={() => { void create(() => onCreate(engine)) }}>
               <EngineBrandIcon engine={engine} size={24} />
             </button>

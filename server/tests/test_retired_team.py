@@ -58,6 +58,29 @@ class RetiredTeamTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(code, 410)
         self.assertEqual((await request(self.app, 'POST', '/api/v1/collaboration/groups', {}, authorized=False))[0], 401)
 
+    async def test_removed_development_team_preserves_records_and_native_chats(self):
+        with sqlite3.connect(self.database) as database:
+            database.executescript('''
+                CREATE TABLE gd_records (id TEXT PRIMARY KEY, mission_id TEXT, kind TEXT, data TEXT, created_at TEXT);
+                CREATE TABLE gd_bindings (thread_id TEXT PRIMARY KEY, data TEXT);
+            ''')
+            database.execute('INSERT INTO gd_records VALUES (?, ?, ?, ?, ?)', ('mission-old', 'mission-old', 'mission', self.saved, '2026-12-04'))
+            database.execute('INSERT INTO gd_bindings VALUES (?, ?)', (self.thread, 'saved binding'))
+        self.assertFalse(hasattr(self.app.state, 'group_development'))
+        for method, path in [('GET', '/api/v1/group-development/missions'),
+                             ('POST', '/api/v1/group-development/missions'),
+                             ('POST', '/api/v1/group-development/missions/mission-old/control')]:
+            with self.subTest(method=method, path=path):
+                self.assertEqual((await request(self.app, method, path, {}))[0], 404)
+        native = self.app.state.claude_code
+        native.start_turn = AsyncMock(return_value='native-turn')
+        code, body = await request(self.app, 'POST', f'/api/v1/codex/threads/{self.thread}/turns', {'prompt': 'Continue this conversation'})
+        self.assertEqual((code, body), (200, {'turn_id': 'native-turn'}))
+        native.start_turn.assert_awaited_once()
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute('SELECT data FROM gd_records').fetchone()[0], self.saved)
+            self.assertEqual(database.execute('SELECT data FROM gd_bindings').fetchone()[0], 'saved binding')
+
     async def test_former_members_appear_and_accept_normal_native_messages_without_history_loss(self):
         native = self.app.state.claude_code
         native.schedule_native_refresh = Mock()

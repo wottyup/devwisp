@@ -1,4 +1,6 @@
-import { type CSSProperties, type RefObject } from 'react'
+import type { HistoryImageAnnotationDraft } from '../features/composer/annotation/HistoryImageAnnotation'
+import type { PlanDraftBinding } from '../features/artifacts/PlanMessageContext'
+import { type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { type DevWispController, type QueuedMessageSendMode, type QueuedTurnMessage } from '../hooks/useDevWisp'
 import { type ComposerHeightStore } from '../lib/composerHeight'
 import { type ClaudeCodePermissionMode, type CodexApprovalPolicy, type CodexDocumentAttachment, type CodexImageAttachment, type CodexMessage, type DeepSeekAgentPreset, type DeepSeekPermissionMode, type QueuedTranslationConfig } from '../lib/devwispClient'
@@ -78,7 +80,7 @@ export interface ComposerHandle {
   appendReplyDraft(value: string, images?: CodexImageAttachment[]): boolean
   appendDraft(value: string, focus?: boolean): void
   insertDraftAtCursor(value: string, focus?: boolean): void
-  addDocumentAttachment(document: CodexDocumentAttachment, focus?: boolean): boolean
+  addDocumentAttachment(document: CodexDocumentAttachment, focus?: boolean, images?: CodexImageAttachment[]): boolean
   adoptUnassignedDraft(threadId: string, includeImages?: boolean): void
   closeOpenMenu(): boolean
   cancelQueuedEdit(): boolean
@@ -138,7 +140,7 @@ export interface MessageComposerProps {
   onApprovalPolicyChange: (approvalPolicy: CodexApprovalPolicy) => void
   onClaudePermissionModeChange: (mode: ClaudeCodePermissionMode) => void
   approvalPolicyUpdating?: boolean
-  onUploadPdf: (file: File) => Promise<{ attachment_id: string; name: string; size: number }>
+  onUploadPdf: (file: File, requestId?: string, previousInstance?: string, recordInstance?: (instance: string) => Promise<boolean>) => Promise<{ attachment_id: string; name: string; size: number }>
   onSend: (input: ComposerSendInput) => Promise<boolean>
   queuedMessages: QueuedTurnMessage[]
   onSendQueuedNow: (messageId: string, mode: QueuedMessageSendMode) => Promise<boolean>
@@ -161,7 +163,8 @@ export interface MessageComposerProps {
   acceptedWebTools?: WebToolsPolicy | 'unknown'
   acceptedWebToolsContext?: 'current' | 'interrupted' | 'last'
   onRefresh: () => void
-  onCreateThread: () => void
+  onCreateThread: (engine?: ChatEngine) => void | Promise<unknown>
+  createThreadUnavailable?: Partial<Record<ChatEngine, string>>
   createThreadDisabled: boolean
   createThreadTitle: string
 }
@@ -180,6 +183,7 @@ export interface WorkspaceExplorerProps {
   onBindDirectory: (cwd: string) => Promise<boolean>
   previewRequest: WorkspacePreviewRequest | null
   previewContainerRef: RefObject<HTMLDivElement | null>
+  triggerRef?: RefObject<HTMLButtonElement | null>
   onPreviewStateChange: (open: boolean, closePreview?: () => void) => void
   draft: string
   onInsertPath: (path: string, focus?: boolean) => void
@@ -198,6 +202,9 @@ export interface WorkspaceExplorerProps {
 }
 
 export interface WorkspacePreviewRequest {
+  line?: number
+  column?: number
+  revision?: string
   id: number
   cwd?: string
   contextCwd?: string
@@ -215,6 +222,8 @@ export interface WorkspaceTerminalRequest {
 }
 
 export interface RemoteChatPaneProps {
+  annotationDraft?: HistoryImageAnnotationDraft
+  planDraft?: PlanDraftBinding
   paneIndex: number
   token: string
   translation: TranslationPreferences
@@ -224,6 +233,7 @@ export interface RemoteChatPaneProps {
   active: boolean
   showActiveFrame: boolean
   showPaneClose: boolean
+  workspacePanelToggle?: ReactNode
   onActivate: () => void
   onClose: () => void
   onCreateThread: () => void

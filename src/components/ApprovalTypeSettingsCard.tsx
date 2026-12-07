@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from './common/Icons'
 import { useApprovalTypeGrants } from '../hooks/useApprovalTypeGrants'
 import { revokeApprovalType } from '../lib/approvalTypeMemory'
 import { ui, useUiLanguage } from '../lib/uiLanguage'

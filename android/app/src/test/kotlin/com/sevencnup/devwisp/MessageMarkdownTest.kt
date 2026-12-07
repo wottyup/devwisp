@@ -30,6 +30,16 @@ class MessageMarkdownTest {
         val part = MessageMarkdown.splitAssistantMarkdown("```py\nprint(1)\n").single()
         assertEquals("print(1)\n", part.code)
         assertEquals("py", part.language)
+        assertFalse(part.fenceClosed)
+    }
+
+    @Test fun mermaidFenceRendersOnlyAfterTheClosingFenceArrives() {
+        val unfinished = MessageMarkdown.splitAssistantMarkdown("```Mermaid\ngraph LR\n A-->B\n").single()
+        val finished = MessageMarkdown.splitAssistantMarkdown("```Mermaid\ngraph LR\n A-->B\n```").single()
+        assertFalse(unfinished.fenceClosed)
+        assertTrue(finished.fenceClosed)
+        assertEquals("Mermaid", finished.language)
+        assertEquals("graph LR\n A-->B", finished.code)
     }
 
     @Test fun emptyCodeBlockIsStillAVisibleCodePart() {

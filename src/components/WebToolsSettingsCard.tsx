@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Check, LoaderCircle, Save, Search, X } from 'lucide-react'
+import { Check, LoaderCircle, Save, Search, X } from './common/Icons'
 import { devwispClient, type WebToolsCapabilities, type WebToolsProvider, type WebToolsSettings, type WebToolsSettingsUpdate } from '../lib/devwispClient'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { TranslationSelect } from './TranslationSelect'

@@ -4,6 +4,19 @@ export const maxConcurrentPaneCount = 10
 
 export type WorkspacePane = { kind: 'chat'; index: number }
 export const workspacePaneKey = (pane: WorkspacePane) => `chat:${pane.index}`
+export type WorkspacePaneDropPosition = 'before' | 'after'
+
+/** Move the slot itself; its controller, thread and draft retain their identity. */
+export function moveWorkspacePane(panes: WorkspacePane[], sourceIndex: number, targetIndex: number, position: WorkspacePaneDropPosition): WorkspacePane[] {
+  const from = panes.findIndex((pane) => pane.index === sourceIndex)
+  if (from < 0 || sourceIndex === targetIndex) return panes
+  const remaining = panes.filter((pane) => pane.index !== sourceIndex)
+  const target = remaining.findIndex((pane) => pane.index === targetIndex)
+  if (target < 0) return panes
+  const insertion = target + (position === 'after' ? 1 : 0)
+  if (insertion === from) return panes
+  return [...remaining.slice(0, insertion), panes[from], ...remaining.slice(insertion)]
+}
 
 export interface PersistedPaneLayout {
   openPaneIndexes: number[]

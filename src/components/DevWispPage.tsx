@@ -1,4 +1,7 @@
-import { AlertTriangle, ChevronLeft, ChevronRight, Download, FolderOpen, LoaderCircle, MessagesSquare, Pencil, Pin, PinOff, Quote, Trash2, X } from 'lucide-react'
+import { WorkbenchProviders } from '../integration/WorkbenchProviders'
+import { useWorkbenchHost } from '../integration/useWorkbenchHost'
+import { useWorkbenchNavigation } from '../integration/useWorkbenchNavigation'
+import { AlertTriangle, ChevronLeft, ChevronRight, Download, FolderOpen, LoaderCircle, MessagesSquare, Pencil, Pin, PinOff, Quote, Trash2, X } from './common/Icons'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useDevWisp, type CodexThreadCompletion, type SelectThreadOptions } from '../hooks/useDevWisp'
@@ -8,12 +11,13 @@ import { createComposerHeightStore } from '../lib/composerHeight'
 import { forgetComposerImageDraftTarget, saveComposerImageDraft } from '../lib/composerImageDrafts'
 import { readCPAUsageSettings, saveCPAUsageSettings, type CPAUsageSettings } from '../lib/cpaUsageStats'
 import { deepSeekModels } from '../lib/deepseekModels'
+import { watchRemoteRead } from '../lib/watchRemoteRead'
 import { deepSeekAgentPresets, deepSeekPermissionModes, devwispClient, messagesFromThread, RemoteApiError, type ClaudeCodePermissionMode, type CodexApprovalPolicy, type CodexDocumentAttachment, type CodexMessage, type CodexModel, type CodexThread, type DeepSeekAgentPreset, type DeepSeekPermissionMode } from '../lib/devwispClient'
 import { recoverInterruptedContinuation, type InterruptedContinuation } from '../lib/interruptedContinuation'
 
 import { isMobileLayout, mobileLayoutChangedEvent, mobileLayoutMediaQuery } from '../lib/mobileLayout'
 import { beginMobileGlobalBackGesture, beginMobilePanelGesture, mobileSidebarBackdropOpacity, mobileSidebarDragOffset, mobileWorkspaceDragOffset, resolveMobilePanelGesture, shouldOpenMobileSidebarAfterDrag, shouldOpenMobileWorkspaceAfterDrag, type MobilePanelGestureStart } from '../lib/mobilePanelGestures'
-import { maxConcurrentPaneCount, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout, workspacePaneKey, type WorkspacePane } from '../lib/paneLayout'
+import { maxConcurrentPaneCount, moveWorkspacePane, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout, workspacePaneKey, type WorkspacePane } from '../lib/paneLayout'
 import { saveActiveSettingsSection, type SettingsSectionId } from '../lib/settingsSectionState'
 import { matchesSidebarChatShortcut, readSidebarChatShortcuts, saveSidebarChatShortcuts } from '../lib/sidebarChatShortcuts'
 import { filterSidebarThreads } from '../lib/sidebarThreadFilter.mjs'
@@ -25,7 +29,7 @@ import { createThreadTranscript, threadTranscriptFilename } from '../lib/threadT
 import { readTranslationPreferences, readTranslationPreferencesIfAvailable, saveTranslationPreferences, translationPreferencesStorageKey, type TranslationPreferences } from '../lib/translationPreferences'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { isWebToolsPolicy, readDraftWebToolsPolicies, sameWebToolsPolicy, saveDraftWebToolsPolicies, WEB_TOOLS_DEFAULT, type WebToolsPolicy } from '../lib/webToolsPolicy'
-import { composerDraftScopeForThread, dateFormatters, deletedTableDraftScopes, desktopWorkspacePreviewAvailable, EngineBrandIcon, engineLabel, modelIdOf, modelLabelOf, newThreadComposerDraftScope, readComposerDraft, readWorkspacePreference, saveComposerDraft, saveComposerTableDraft, saveWorkspacePreference, ShortcutContextMenuButton, titleOf, useContextMenuShortcuts } from './chatShared'
+import { composerDraftScopeForThread, dateFormatters, deletedTableDraftScopes, desktopWorkspacePreviewAvailable, EngineBrandIcon, engineLabel, modelIdOf, modelLabelOf, readComposerDraft, readWorkspacePreference, saveComposerDraft, saveComposerTableDraft, saveWorkspacePreference, ShortcutContextMenuButton, titleOf, useContextMenuShortcuts } from './chatShared'
 import { type ChatEngine, type ComposerHandle, type ComposerMenuOption, type ComposerPreferences, type ComposerSendInput, type MessageComposerProps, type ModelReasoningOptions, type TemporaryModelPreferences, type ThreadComposerPreferences, type WorkspacePreviewRequest, type WorkspaceTerminalRequest } from './chatTypes'
 
 import { summarizeFileChanges } from './ChatStatusBar'
@@ -536,6 +540,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const remotesRef = useRef(remotes)
   remotesRef.current = remotes
   const activeRemote = remotes[selectedPaneIndex] ?? remote0
+  const workbench = useWorkbenchHost(token, remotes, selectedPaneIndex, openPaneIndexes)
   const completedThreadIds = useMemo(() => new Set(remotes.flatMap((remote) => remote.completedThreadIds)), [remote0.completedThreadIds, remote1.completedThreadIds, remote2.completedThreadIds, remote3.completedThreadIds, remote4.completedThreadIds, remote5.completedThreadIds, remote6.completedThreadIds, remote7.completedThreadIds, remote8.completedThreadIds, remote9.completedThreadIds])
   const acknowledgeThreadCompletion = useCallback((threadId: string) => {
     for (const remote of remotesRef.current) remote.clearThreadCompletion(threadId)
@@ -543,14 +548,19 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const isClaudeCodeThread = activeRemote.activeEngine === 'claude-code'
   const isAntigravityThread = activeRemote.activeEngine === 'antigravity'
   const [antigravityStatus, setAntigravityStatus] = useState<Awaited<ReturnType<typeof devwispClient.antigravityStatus>> | null>(null)
+  const [antigravityStatusError, setAntigravityStatusError] = useState(false)
   useEffect(() => {
-    let current = true
-    const refresh = () => { void devwispClient.antigravityStatus(token).then((value) => { if (current) setAntigravityStatus(value) }).catch(() => {}) }
-    const receive = (event: Event) => setAntigravityStatus((event as CustomEvent<Awaited<ReturnType<typeof devwispClient.antigravityStatus>>>).detail)
-    refresh()
+    const stop = watchRemoteRead(() => devwispClient.antigravityStatus(token), {
+      onValue: value => { setAntigravityStatus(value); setAntigravityStatusError(false) },
+      onError: () => setAntigravityStatusError(true),
+    })
+    const receive = (event: Event) => {
+      setAntigravityStatus((event as CustomEvent<Awaited<ReturnType<typeof devwispClient.antigravityStatus>>>).detail)
+      setAntigravityStatusError(false)
+    }
     window.addEventListener('devwisp:antigravity-status', receive)
-    return () => { current = false; window.removeEventListener('devwisp:antigravity-status', receive) }
-  }, [token])
+    return () => { stop(); window.removeEventListener('devwisp:antigravity-status', receive) }
+  }, [token, activeRemote.connection])
   const isDeepSeekThread = activeRemote.activeEngine === 'deepseek-harness'
   const [deepseekDefaultModel, setDeepseekDefaultModel] = useState('deepseek-v4-flash')
   const [deepseekModelCatalog, setDeepseekModelCatalog] = useState<CodexModel[]>([])
@@ -558,34 +568,16 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const [deepseekAgentPresetsAvailable, setDeepseekAgentPresetsAvailable] = useState(false)
   const [deepseekAvailability, setDeepseekAvailability] = useState<'checking' | 'available' | 'unconfigured' | 'unavailable' | 'error'>('checking')
   useEffect(() => {
-    let current = true
-    let revision = 0
-    const refresh = () => {
-      if (document.visibilityState === 'hidden') return
-      const requestRevision = ++revision
-      void devwispClient.deepseekStatus(token).then((status) => {
-        if (current && requestRevision === revision) {
-          setDeepseekAvailability(!status.available ? 'unavailable' : status.hasApiKey ? 'available' : 'unconfigured')
-          setDeepseekDefaultModel(status.model); setDeepseekConfigLoaded(true)
-          setDeepseekModelCatalog(deepSeekModels(status))
-          setDeepseekAgentPresetsAvailable(deepSeekAgentPresets.every((preset) => status.agentPresets?.includes(preset)))
-        }
-      }).catch(() => { if (current && requestRevision === revision) setDeepseekAvailability('error') })
-    }
-    refresh()
-    const interval = window.setInterval(refresh, 30_000)
-    window.addEventListener('focus', refresh)
-    window.addEventListener('devwisp:resume', refresh)
-    document.addEventListener('visibilitychange', refresh)
-    window.addEventListener('devwisp:deepseek-config-changed', refresh)
-    return () => {
-      current = false
-      window.clearInterval(interval)
-      window.removeEventListener('focus', refresh)
-      window.removeEventListener('devwisp:resume', refresh)
-      document.removeEventListener('visibilitychange', refresh)
-      window.removeEventListener('devwisp:deepseek-config-changed', refresh)
-    }
+    return watchRemoteRead(() => devwispClient.deepseekStatus(token), {
+      onValue: status => {
+        setDeepseekAvailability(!status.available ? 'unavailable' : status.hasApiKey ? 'available' : 'unconfigured')
+        setDeepseekDefaultModel(status.model); setDeepseekConfigLoaded(true)
+        setDeepseekModelCatalog(deepSeekModels(status))
+        setDeepseekAgentPresetsAvailable(deepSeekAgentPresets.every((preset) => status.agentPresets?.includes(preset)))
+      },
+      onError: () => setDeepseekAvailability('error'),
+      events: ['devwisp:deepseek-config-changed'],
+    })
   }, [token, activeRemote.connection])
   const [continuation, setContinuation] = useState<InterruptedContinuation | null>(null)
   const [dismissedContinuationTurns, setDismissedContinuationTurns] = useState<Record<string, string>>({})
@@ -669,6 +661,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }, [activeRemote.fileChangesByTurn, activeRemote.isRunning, activeRemote.runningTurnId])
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [claudeCodeAvailable, setClaudeCodeAvailable] = useState<boolean | null>(null)
+  const [claudeStatusError, setClaudeStatusError] = useState(false)
   const [claudeModelOptions, setClaudeModelOptions] = useState<ComposerMenuOption[]>(defaultClaudeModelOptions)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarSearch, setSidebarSearch] = useState('')
@@ -686,7 +679,6 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     try { window.localStorage.setItem(sidebarPinnedCollapsedStorageKey, String(sidebarPinnedCollapsed)) }
     catch { /* Keep the fold usable when browser storage is unavailable. */ }
   }, [sidebarPinnedCollapsed])
-  const newThreadEngine = sidebarEngineFilter ?? activeRemote.activeEngine
   const [sidebarChatShortcuts, setSidebarChatShortcuts] = useState(readSidebarChatShortcuts)
   useEffect(() => saveSidebarChatShortcuts(sidebarChatShortcuts), [sidebarChatShortcuts])
   const [sidebarSelectionMode, setSidebarSelectionMode] = useState(false)
@@ -839,43 +831,19 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }, [isClaudeCodeThread])
 
   useEffect(() => {
-    let current = true
-    let checking = false
-    setClaudeCodeAvailable(null)
-    const refreshClaudeStatus = async () => {
-      if (!current || checking || document.visibilityState === 'hidden') return
-      checking = true
-      try {
-        const [status, models] = await Promise.allSettled([
-          devwispClient.claudeStatus(token), devwispClient.claudeModels(token),
-        ])
-        if (current) {
-          setClaudeCodeAvailable(status.status === 'fulfilled' ? status.value.available : false)
-          if (models.status === 'fulfilled') setClaudeModelOptions((previous) =>
-            JSON.stringify(previous) === JSON.stringify(models.value) ? previous : models.value)
-        }
-      } catch {
-        if (current) setClaudeCodeAvailable(false)
-      } finally {
-        checking = false
-      }
-    }
-    const refreshWhenVisible = () => {
-      if (document.visibilityState !== 'hidden') void refreshClaudeStatus()
-    }
-    void refreshClaudeStatus()
-    const interval = window.setInterval(() => void refreshClaudeStatus(), 30_000)
-    window.addEventListener('focus', refreshWhenVisible)
-    window.addEventListener('devwisp:native-config-changed', refreshWhenVisible)
-    document.addEventListener('visibilitychange', refreshWhenVisible)
+    const stopStatus = watchRemoteRead(() => devwispClient.claudeStatus(token), {
+      onValue: status => { setClaudeCodeAvailable(status.available); setClaudeStatusError(false) },
+      onError: () => setClaudeStatusError(true),
+      events: ['devwisp:native-config-changed'],
+    })
+    const stopModels = watchRemoteRead(() => devwispClient.claudeModels(token), {
+      onValue: models => setClaudeModelOptions(previous => JSON.stringify(previous) === JSON.stringify(models) ? previous : models),
+      events: ['devwisp:native-config-changed'],
+    })
     return () => {
-      current = false
-      window.clearInterval(interval)
-      window.removeEventListener('focus', refreshWhenVisible)
-      window.removeEventListener('devwisp:native-config-changed', refreshWhenVisible)
-      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      stopStatus(); stopModels()
     }
-  }, [token])
+  }, [token, activeRemote.connection])
   const openSettingsPanel = useCallback((section?: SettingsSectionId) => {
     if (section) saveActiveSettingsSection(section)
     openPanelHistoryEntry('settings')
@@ -961,6 +929,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const sidebarPanel = useRef<HTMLElement>(null)
   const sidebarSearchInput = useRef<HTMLInputElement>(null)
   const workspacePanel = useRef<HTMLElement>(null)
+  const workspaceToggle = useRef<HTMLButtonElement>(null)
   const workspaceExplorerWidthRef = useRef(workspaceExplorerWidth)
   const sidebarWidthRef = useRef(sidebarWidth)
   const sidebarResizePointer = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
@@ -1367,7 +1336,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   const activeThreadId = activeRemote.activeThread?.id
-  const composerDraftScope = composerDraftScopeForThread(activeThreadId)
+  const composerDraftScope = workbench.scopeFor(selectedPaneIndex)
 
   useLayoutEffect(() => {
     if (!focusComposerAfterPaneShortcut.current) return
@@ -1637,7 +1606,6 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   useLayoutEffect(() => {
     const handleBack = () => {
       if (!visible) return false
-
       const selectMenu = openSettingsSelectMenu()
       if (selectMenu) {
         selectMenu.hidePopover()
@@ -2088,7 +2056,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     const existingPane = paneIndexForThread(thread.id)
     if (existingPane !== undefined) {
       activatePane(existingPane)
-      if (options?.refreshHistory) await remotes[existingPane].selectThread(thread, options)
+      if (options?.refreshHistory || options?.historyWindow) await remotes[existingPane].selectThread(thread, options)
       return
     }
     const targetIndex = (selectedPaneIndex)
@@ -2152,8 +2120,6 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   function closePane(paneIndex: number) {
-    if (workspacePanes.length <= 1) return
-    forgetOpenTerminalThread(paneIndex)
     removeWorkspacePane({ kind: 'chat', index: paneIndex })
   }
 
@@ -2168,9 +2134,12 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     }
   }
   function removeWorkspacePane(pane: WorkspacePane) {
+    if (workspacePanes.length <= 1) return
     const key = workspacePaneKey(pane)
     const position = workspacePanes.findIndex((entry) => workspacePaneKey(entry) === key)
     if (position < 0) return
+    forgetOpenTerminalThread(pane.index)
+    remotes[pane.index]?.releaseThreadHistory()
     const remaining = workspacePanes.filter((entry) => workspacePaneKey(entry) !== key)
     if (!remaining.length) remaining.push({ kind: 'chat', index: selectedPaneIndex })
     setWorkspacePanes(remaining)
@@ -2222,7 +2191,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     if (typeof input.submitScope === 'string') {
       const expectedScope = target.activeThread?.id
         ? composerDraftScopeForThread(target.activeThread.id)
-        : newThreadComposerDraftScope
+        : composerDraftScope
       if (input.submitScope !== expectedScope) return false
     }
     const pendingContinuation = activeContinuationRef.current
@@ -2271,7 +2240,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       if (continuationRef.current?.threadId === pending.threadId) updateContinuation(null)
     }
     return sent
-  }, [newDraftWebToolsKey, preferencesScope, rememberThreadComposerPreferences, savedComposerPreferences, selectedPaneIndex, temporaryPreferences, updateContinuation])
+  }, [composerDraftScope, newDraftWebToolsKey, preferencesScope, rememberThreadComposerPreferences, savedComposerPreferences, selectedPaneIndex, temporaryPreferences, updateContinuation])
 
   // Keep pane event handlers stable while reading the latest committed
   // selection and controller when the user actually performs an action.
@@ -2296,7 +2265,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     },
     onDirectoryRequestHandled: (id: number) => setWorkspaceTerminalRequest((current) => current?.id === id ? null : current),
   })), [])
-  const createComposerThread = useCallback(() => { void currentPaneActions.current.createThread() }, [])
+  const createComposerThread = useCallback((engine?: ChatEngine) => currentPaneActions.current.createThread(engine), [])
   const composerPortalThemeStyle = useMemo(() => themeRootStyle(themePreferences), [themePreferences])
 
   const continueInterruptedReply = useCallback(() => {
@@ -2467,7 +2436,9 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         : activeRemote.connection === 'unavailable'
           ? { label: ui('Codex 不可用'), state: 'unavailable' }
           : { label: ui('Codex 连接已断开'), state: 'disconnected' }
-  const sidebarClaudeStatus = claudeCodeAvailable === null
+  const sidebarClaudeStatus = claudeStatusError
+    ? { label: ui('Claude Code 状态获取失败'), state: 'disconnected' }
+    : claudeCodeAvailable === null
     ? { label: ui('正在检查 Claude Code'), state: 'connecting' }
     : claudeCodeAvailable
       ? { label: ui('Claude Code 可用'), state: 'connected' }
@@ -2479,7 +2450,9 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     unavailable: { label: ui('DeepSeek 不可用'), state: 'unavailable' },
     error: { label: ui('DeepSeek 状态获取失败'), state: 'disconnected' },
   }[deepseekAvailability]
-  const sidebarAntigravityStatus = !antigravityStatus
+  const sidebarAntigravityStatus = antigravityStatusError
+    ? { label: ui('Antigravity 状态获取失败'), state: 'disconnected' }
+    : !antigravityStatus
     ? { label: ui('正在检查 Antigravity'), state: 'connecting' }
     : !antigravityStatus.available
       ? { label: ui('Antigravity 不可用'), state: 'unavailable' }
@@ -2738,17 +2711,23 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     acceptedWebToolsContext,
     onRefresh: activeRemote.refreshActiveThread,
     onCreateThread: createComposerThread,
-    createThreadDisabled: activeRemote.handedOff || activeRemote.connection !== 'connected' || activeRemote.loadingHistory || (newThreadEngine === 'claude-code' && claudeCodeAvailable === false),
-    createThreadTitle: newThreadEngine === 'claude-code' && claudeCodeAvailable === false ? ui('Claude Code 不可用') : uiFormat('新建{0}对话', ` ${engineLabel(newThreadEngine)}`),
+    createThreadDisabled: activeRemote.handedOff || activeRemote.connection !== 'connected' || activeRemote.loadingHistory,
+    createThreadUnavailable: {
+      ...(claudeCodeAvailable === false ? { 'claude-code': ui('Claude Code 不可用') } : {}),
+      ...(deepseekAvailability === 'unavailable' ? { 'deepseek-harness': ui('DeepSeek 不可用') } : deepseekAvailability === 'unconfigured' ? { 'deepseek-harness': ui('DeepSeek 未配置 API') } : {}),
+      ...(antigravityStatus && (!antigravityStatus.available || !antigravityStatus.authenticated) ? { antigravity: ui(antigravityStatus.available ? 'Antigravity 待登录' : 'Antigravity 不可用') } : {}),
+    },
+    createThreadTitle: ui('选择新对话模式'),
   }
 
   const showHeaderWorkspaceToggle = !globalPanelOpen && (workspaceCollapsed || workspacePresentation === 'floating')
-  const headerWorkspaceToggle = showHeaderWorkspaceToggle ? (
+  const fileWorkspaceToggle = showHeaderWorkspaceToggle ? (
     <button
+      ref={workspaceToggle}
       className="icon-button workspace-panel-toggle"
       type="button"
       aria-label={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
-      title={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
+      data-tooltip={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
       aria-expanded={!workspaceCollapsed}
       aria-controls="workspace-explorer-panel"
       onClick={(event) => {
@@ -2760,6 +2739,14 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       {workspacePresentation === 'floating' ? <FolderOpen size={16} /> : workspaceCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
     </button>
   ) : null
+  const navigation = useWorkbenchNavigation({ token, host: workbench, threads: remote0.threads, remotes,
+    selectedPane: selectedPaneIndex, selectThread: (thread, options) => selectThread(thread, options, false),
+    revealPanels: () => { closeSettingsPanel(); setSidebarOpen(false); setWorkspaceOpen(false) },
+    openFile: (target) => {
+      workspacePreviewSequence.current += 1
+      setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, cwd: target.cwd, path: target.path, line: target.line, column: target.column, revision: target.revision })
+    },
+  })
   const singleChatComposer = (
     <div className="shared-chat-composer-content" onPointerDown={() => activatePane(selectedPaneIndex)} onFocusCapture={() => activatePane(selectedPaneIndex)}>
 
@@ -2768,6 +2755,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   )
 
   return (
+    <WorkbenchProviders host={workbench} theme={themePreferences.theme} themeStyle={themeStyle}>
     <div
       ref={remoteShell}
       className={'remote-shell remote-shell--theme-' + themePreferences.theme + ((isClaudeCodeThread) ? ' remote-shell--claude-mode' : '') + (androidEndpointBridgeAvailable ? ' remote-shell--android' : '') + (sidebarCollapsed ? ' remote-shell--sidebar-collapsed' : '') + (workspaceCollapsed ? ' remote-shell--workspace-collapsed' : '') + (workspacePresentation === 'floating' ? ' remote-shell--workspace-floating' : '') + (globalPanelOpen ? ' remote-shell--global-panel' : '') + (workspaceResizing || sidebarResizing ? ' remote-shell--resizing' : '') + (sidebarDragging ? ' remote-shell--sidebar-dragging' : '') + (workspaceDragging ? ' remote-shell--workspace-dragging' : '')}
@@ -2789,7 +2777,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         ) : null}
         {paneNotice ? <div className="pane-limit-notice" role="status">{uiMessage(paneNotice)}</div> : null}
       </div>
-      <ConversationSidebar {...{
+      <ConversationSidebar navigation={navigation} {...{
         activeRemote,
         androidEndpointBridgeAvailable,
         attentionEngineStatus,
@@ -2913,7 +2901,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
               <div className="thread-delete-dialog__title"><AlertTriangle size={18} /><h2 id="thread-delete-title">{sidebarSelectionMode ? ui('批量删除聊天') : ui('删除聊天')}</h2></div>
               <p id="thread-delete-description">{sidebarSelectionMode ? uiFormat("删除选中的 {0} 个聊天？此操作无法撤销。", threadDeleteTargets.length) : ui('这会永久删除聊天记录，删除后无法恢复。')}</p>
             </div>
-            {sidebarSelectionMode ? <ul className="thread-delete-dialog__list">{threadDeleteTargets.slice(0, 5).map((thread) => <li key={thread.id} title={titleOf(thread)}>{titleOf(thread)}</li>)}{threadDeleteTargets.length > 5 ? <li>{ui("另有")} {threadDeleteTargets.length - 5} {ui("个聊天")}</li> : null}</ul> : <div className="thread-delete-dialog__thread" title={titleOf(threadDeleteTargets[0])}>{titleOf(threadDeleteTargets[0])}</div>}
+            {sidebarSelectionMode ? <ul className="thread-delete-dialog__list">{threadDeleteTargets.slice(0, 5).map((thread) => <li key={thread.id} data-tooltip={titleOf(thread)}>{titleOf(thread)}</li>)}{threadDeleteTargets.length > 5 ? <li>{ui("另有")} {threadDeleteTargets.length - 5} {ui("个聊天")}</li> : null}</ul> : <div className="thread-delete-dialog__thread" data-tooltip={titleOf(threadDeleteTargets[0])}>{titleOf(threadDeleteTargets[0])}</div>}
             {threadDeleteError ? <p className="thread-rename-dialog__error" role="alert">{uiMessage(threadDeleteError)}</p> : null}
             <div className="thread-rename-dialog__actions thread-delete-dialog__actions">
               <button type="button" onClick={closeThreadDelete} disabled={threadDeleteSaving}>{ui("取消")}</button>
@@ -2926,7 +2914,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       <section className={'remote-workspace' + "" + (multiPaneActive ? ' remote-workspace--multi-pane' : '')} hidden={globalPanelOpen}>
         {multiPaneActive ? <ConcurrentChatTabs panes={displayedWorkspacePanes} activePaneKey={activeWorkspacePaneKey}
           remotes={remotes}   completedThreadIds={completedThreadIds}
-          workspacePanelToggle={headerWorkspaceToggle}
+          workspacePanelToggle={fileWorkspaceToggle}
+          onReorder={(source, target, position) => setWorkspacePanes((current) => moveWorkspacePane(current, source, target, position))}
           gridRef={paneGrid} onActivate={activateWorkspacePane} onClose={removeWorkspacePane} /> : null}
         <ConcurrentChatWindows panes={displayedWorkspacePanes} gridRef={paneGrid}
           activePaneKey={activeWorkspacePaneKey} onActivate={activateWorkspacePane}
@@ -2942,11 +2931,14 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
                   translation={translationPreferences}
                   translationRevision={translationRevision}
                   remote={remotes[paneIndex]}
+                  annotationDraft={workbench.annotation(paneIndex)}
+                  planDraft={workbench.plans(paneIndex)}
                   registerQuestionHost={inlineQuestionHosts.register}
 
                   active={(paneIndex === selectedPaneIndex)}
                   showActiveFrame={multiPaneActive}
                   showPaneClose={multiPaneActive}
+                  workspacePanelToggle={!multiPaneActive && isLastDisplayedPane ? fileWorkspaceToggle : undefined}
                   claudeCodeAvailable={claudeCodeAvailable}
                   claudeModelOptions={claudeModelOptions}
                   onOpenSidebar={openSidebarPanel}
@@ -3018,6 +3010,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
           />
           <WorkspaceExplorer
             token={token}
+            triggerRef={workspaceToggle}
             presentation={workspacePresentation}
             onPresentationChange={setWorkspacePresentation}
             collapsed={workspaceCollapsed}
@@ -3068,5 +3061,6 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         </>
       )}
     </div>
+    </WorkbenchProviders>
   )
 }

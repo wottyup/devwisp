@@ -1,0 +1,8 @@
+.preview-feedback { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line, #343940); font-size: 12px; min-width: 0; }
+.preview-feedback__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.preview-feedback__controls button { border-color: var(--line, #343940); padding-inline: 7px; }
+.preview-feedback__selection { height: 18px; line-height: 18px; margin: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-feedback textarea { display: block; resize: vertical; width: 100%; min-height: 48px; max-height: 120px; margin-bottom: 6px; padding: 6px; border: 1px solid var(--line, #343940); border-radius: 5px; font: inherit; font-size: 14px; background: transparent; color: inherit; box-sizing: border-box; }
+.preview-feedback__notice { flex: 1; min-width: 100px; height: 36px; overflow: auto; overflow-wrap: anywhere; line-height: 1.5; }
+.preview-feedback__controls img { width: 38px; height: 32px; object-fit: contain; }
+@container (max-width: 420px) { .preview-feedback { padding-inline: 10px; } .preview-feedback textarea { font-size: 16px; } .preview-feedback__notice { flex-basis: 100%; min-height: 36px; } }

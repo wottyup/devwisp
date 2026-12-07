@@ -1,0 +1,38 @@
+.mobile-pairing { container: mobile-pairing / inline-size; max-width: 720px; color: inherit; font-size: var(--settings-font-body, calc(13px + var(--mobile-font-offset, 0px))); }
+.mobile-pairing__heading h2 { margin: 0 0 8px; font-size: 1.25em; font-weight: 650; }
+.mobile-pairing__heading p { margin: 0 0 24px; color: var(--muted, #858b95); line-height: 1.6; }
+.mobile-pairing__alternatives { margin-bottom: 20px; }
+.mobile-pairing__alternatives summary { width: fit-content; padding: 8px 0; cursor: pointer; font-weight: 600; }
+.mobile-pairing__alternatives[open] summary { margin-bottom: 12px; }
+.mobile-pairing__addresses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-bottom: 24px; }
+.mobile-pairing__address-group h3 { margin: 0; font: inherit; font-weight: 600; }
+.mobile-pairing__address-group > .mobile-pairing__hint { margin: 6px 0 10px; }
+.mobile-pairing__address-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 42px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line, #454952); border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mobile-pairing__address-option span { min-width: 0; overflow-wrap: anywhere; }
+.mobile-pairing__address-option svg { flex: none; }
+.mobile-pairing__address-option[aria-pressed="true"] { border-color: var(--accent, #aabaff); background: color-mix(in srgb, var(--accent, #aabaff) 12%, transparent); }
+.mobile-pairing__address-option:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.mobile-pairing__address-retry { border: 0; padding: 4px; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.mobile-pairing form > .mobile-pairing__hint[role="status"] { margin-bottom: 16px; }
+.mobile-pairing form > label { display: block; margin-bottom: 8px; font-weight: 600; }
+.mobile-pairing form > input { width: 100%; min-width: 0; min-height: 42px; padding: 10px 12px; border: 1px solid var(--line, #454952); border-radius: 7px; background: color-mix(in srgb, currentColor 4%, transparent); color: inherit; font: inherit; }
+.mobile-pairing__hint { margin: 8px 0 0; color: var(--muted, #858b95); font-size: .9em; line-height: 1.6; overflow-wrap: anywhere; }
+.mobile-pairing__layout { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 28px; align-items: center; margin-top: 28px; }
+.mobile-pairing__code-area { min-width: 0; }
+.mobile-pairing__qr { display: block; width: 100%; height: auto; aspect-ratio: 1; background: #fff; border-radius: 5px; }
+.mobile-pairing__placeholder { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; width: 100%; aspect-ratio: 1; padding: 24px; border: 1px dashed var(--line, #454952); border-radius: 7px; color: var(--muted, #858b95); text-align: center; line-height: 1.6; }
+.mobile-pairing__countdown { min-height: 1.6em; margin: 10px 0 0; font-size: .8em; color: var(--muted, #858b95); text-align: center; }
+.mobile-pairing__instructions { min-width: 0; }
+.mobile-pairing__instructions ol { display: flex; flex-direction: column; gap: 12px; margin: 0 0 24px; padding-left: 1.5em; line-height: 1.6; }
+.mobile-pairing__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.mobile-pairing__actions button, .mobile-pairing__cancel { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 9px 12px; border: 1px solid var(--line, #454952); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-weight: 500; cursor: pointer; }
+.mobile-pairing__actions .mobile-pairing__primary { background: color-mix(in srgb, var(--accent, #aabaff) 18%, transparent); border-color: color-mix(in srgb, var(--accent, #aabaff) 60%, transparent); }
+.mobile-pairing__actions button:hover:not(:disabled), .mobile-pairing__cancel:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); }
+.mobile-pairing summary:focus-visible, .mobile-pairing input:focus-visible, .mobile-pairing button:focus-visible, .mobile-pairing__cancel:focus-visible { outline: 2px solid var(--accent, #aabaff); outline-offset: 2px; }
+.mobile-pairing button:disabled, .mobile-pairing__cancel:disabled { opacity: .5; cursor: default; }
+.mobile-pairing__error { margin: 14px 0 0; color: var(--danger, #e29a9e); line-height: 1.6; overflow-wrap: anywhere; }
+.mobile-pairing__success { display: flex; align-items: center; gap: 7px; margin: 14px 0 0; color: var(--accent, #aabaff); }
+.mobile-pairing__receiver-address { margin: 0 0 24px; padding: 12px; border: 1px solid currentColor; border-radius: 7px; font-size: .9em; overflow-wrap: anywhere; }
+.pair-card .mobile-pairing__cancel { width: 100%; margin-top: 12px; border-color: transparent; }
+@container mobile-pairing (max-width: 580px) { .mobile-pairing__addresses { grid-template-columns: minmax(0, 1fr); gap: 18px; } .mobile-pairing__layout { grid-template-columns: minmax(0, 1fr); gap: 24px; } .mobile-pairing__code-area { width: min(100%, 240px); justify-self: center; } }
+@media (pointer: coarse) { .mobile-pairing__actions button, .mobile-pairing__cancel { min-height: 44px; } }

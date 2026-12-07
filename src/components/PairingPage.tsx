@@ -1,6 +1,6 @@
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useState, type FormEvent } from 'react'
-import { ArrowRight, KeyRound, LoaderCircle, ShieldCheck } from 'lucide-react'
+import { ArrowRight, KeyRound, LoaderCircle, ShieldCheck } from './common/Icons'
 import { devwispClient, RemoteApiError } from '../lib/devwispClient'
 
 function normalizePairingCode(value: string): string {

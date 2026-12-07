@@ -24,7 +24,7 @@ export function HarnessBridge({ token, threadId, running, onRefresh }: { token: 
     } catch (reason) { setNotice(reason instanceof Error ? reason.message : '操作失败') }
     finally { setBusy(false) }
   }
-  return <details className="harness-bridge"><summary>本机 Harness 会话 · {state?.handedOff ? '已交还' : '网页模式'}</summary>
+  return <details className="harness-bridge"><summary>本机 Harness 会话{state ? ` · ${state.handedOff ? '已交还' : '网页模式'}` : ''}</summary>
     <p>共享原生记录，模型配置分别管理。已有桌面锁时网页不会强制接管。</p>
     {state ? <><p>会话：{state.sessionId}</p><p>工作区：{state.workspace}</p>
       {!state.nativeExists ? <p>尚无原生记录：网页新建的空对话要在首次发送后才会落盘，桌面会隐藏空对话。</p> : <p>原生记录已保存。请交还后在桌面刷新此工作区；未显示时重启桌面客户端。</p>}

@@ -111,4 +111,29 @@ class MessageFileReferencesTest {
             assertThrows(ticket, IllegalArgumentException::class.java) { MessageFileReferences.ticketUrl("http://computer:26546", ticket) }
         }
     }
+
+    @Test fun enablesOpeningSupportedTextCodeAndImages() {
+        for (path in listOf("README", "LICENSE", "docs/使用 说明.md", "src/MAIN.KT", "config.JSON", "index.HTML",
+            "assets/logo.svg", "Dockerfile", ".gitignore", ".env", ".env.example", ".env.production.local",
+            "photo.PNG", "photo.jpg", "photo.JPEG", "photo.webp", "animation.gif", "C:\\Work\\main.py")) {
+            assertTrue(path, MessageFileReferences.canPreview(path))
+        }
+    }
+
+    @Test fun disablesOpeningInstallersArchivesAndUnsupportedBinaryDocuments() {
+        for (path in listOf("setup.exe", "client.APK", "app.aab", "setup.msi", "setup.msix", "disk.dmg",
+            "archive.zip", "archive.ZIP", "archive.aip", "archive.7z", "archive.rar", "archive.tar.gz",
+            "library.jar", "image.iso", "data.bin", "report.pdf", "report.docx", "sheet.xlsx", "movie.mp4",
+            "sound.mp3", "image.avif", "unknown", "output.weird", "")) {
+            assertFalse(path, MessageFileReferences.canPreview(path))
+        }
+    }
+
+    @Test fun decidesPreviewFromTheActualFilenameAndFinalExtension() {
+        for (path in listOf("docs.txt/setup.exe", "README.zip", "report.md.apk", ".env.zip", ".env.production.apk",
+            "image.png.exe", "C:\\Work.md\\setup.APK", "folder.md/")) {
+            assertFalse(path, MessageFileReferences.canPreview(path))
+        }
+        assertTrue(MessageFileReferences.canPreview("setup.exe.md"))
+    }
 }

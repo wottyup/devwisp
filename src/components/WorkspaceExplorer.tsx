@@ -1,9 +1,9 @@
-import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, LayoutGrid, List, LoaderCircle, PanelRight, PanelsTopLeft, Pencil, Play, Plus, RefreshCw, ReplaceAll, RotateCcw, Scissors, Search, Terminal as TerminalIcon, Trash2, Upload, X } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, LayoutGrid, List, LoaderCircle, PanelRight, PanelsTopLeft, Pencil, Play, Plus, RefreshCw, ReplaceAll, RotateCcw, Scissors, Search, Terminal as TerminalIcon, Trash2, Upload, X } from './common/Icons'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { copyTextToClipboard } from '../lib/clipboard'
 import type { WorkspaceSearchMatch } from '../lib/devwispClient'
-import { devwispClient, maxWorkspaceUploadFileSize, type CodexWorkspaceEntry, type CodexWorkspaceFile, type CodexWorkspaceImage, type CodexWorkspaceTree } from '../lib/devwispClient'
+import { devwispClient, RemoteApiError, type CodexWorkspaceEntry, type CodexWorkspaceFile, type CodexWorkspaceImage, type CodexWorkspaceTree } from '../lib/devwispClient'
 import { isMobileLayout, mobileLayoutChangedEvent } from '../lib/mobileLayout'
 import { isRunnableScriptPath } from '../lib/terminalPathCommand'
 import { letterSpacingStyle, themeRootStyle } from '../lib/themePreferences'
@@ -14,7 +14,11 @@ import { ChatOverlayPanel } from './ChatOverlayPanel'
 import { numberDiffLines } from './ChatStatusBar'
 import { WorkspaceFileEditor, type WorkspaceFileEditorSearchHandle } from './WorkspaceFileEditor'
 import { WorkspaceFileTypeIcon } from './WorkspaceFileTypeIcon'
+import { WorkspaceBrowserPanel } from './WorkspaceBrowserPanel'
 import { WorkspaceSearch, type WorkspaceSearchMode } from './WorkspaceSearch'
+import { WorkspaceFolderUpload, type WorkspaceFolderUploadHandle } from './WorkspaceFolderUpload'
+import { WorkspaceUploadResult, type WorkspaceUploadFailure } from './WorkspaceUploadResult'
+import './WorkspaceExplorer.css'
 import { desktopWorkspacePreviewAvailable, draftContainsWorkspacePath, EngineBrandIcon, readWorkspacePreference, saveWorkspacePreference, ShortcutContextMenuButton, useContextMenuShortcuts, workspaceAbsolutePath, workspaceParentPath, workspacePathsMissingFromDraft } from './chatShared'
 import { type WorkspaceExplorerProps } from './chatTypes'
 
@@ -73,6 +77,7 @@ interface WorkspaceEntryContextMenu {
   x: number
   y: number
   root?: boolean
+  uploadOnly?: boolean
 }
 
 interface WorkspaceClipboard {
@@ -171,7 +176,7 @@ function useDesktopWorkspaceWindow() {
   return desktop
 }
 
-export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '当前窗口', theme, themePreferences, engine, cwd, threadId, conversationKey = threadId ?? 'new', canBindThreadWorkspace, bindDirectoryDisabledReason, onBindDirectory, previewRequest, previewContainerRef, onPreviewStateChange, draft, onInsertPath, onAddToTerminal, onRunInTerminal, onAddDocument, mobileOpen, mobileDragging, onOpenMobile, onCloseMobile, panelRef, presentation, onPresentationChange, collapsed, onCloseDesktop }: WorkspaceExplorerProps) {
+export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebrow = '当前窗口', theme, themePreferences, engine, cwd, threadId, conversationKey = threadId ?? 'new', canBindThreadWorkspace, bindDirectoryDisabledReason, onBindDirectory, previewRequest, previewContainerRef, triggerRef, onPreviewStateChange, draft, onInsertPath, onAddToTerminal, onRunInTerminal, onAddDocument, mobileOpen, mobileDragging, onOpenMobile, onCloseMobile, panelRef, presentation, onPresentationChange, collapsed, onCloseDesktop }: WorkspaceExplorerProps) {
   useUiLanguage()
   const desktop = useDesktopWorkspaceWindow()
   const floating = desktop && presentation === 'floating'
@@ -197,7 +202,10 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   const [error, setError] = useState<string | null>(null)
   const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number; name: string; loaded: number; size: number; confirming: boolean } | null>(null)
   const [uploadNotice, setUploadNotice] = useState<string | null>(null)
+  const [uploadFailures, setUploadFailures] = useState<WorkspaceUploadFailure[]>([])
+  const [uploadFailuresOpen, setUploadFailuresOpen] = useState(false)
   const uploadInput = useRef<HTMLInputElement>(null)
+  const folderUpload = useRef<WorkspaceFolderUploadHandle>(null)
   const uploadTarget = useRef<{ root: string; path: string; scopeKey: string } | null>(null)
   const uploadInProgress = useRef(false)
   const [previewPath, setPreviewPath] = useState<string | null>(null)
@@ -518,6 +526,8 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
       setMutationError(null)
       setError(null)
       setUploadNotice(null)
+      setUploadFailures([])
+      setUploadFailuresOpen(false)
       if (browsingRoot) void loadDirectory('')
       if (previewDirty) pendingPreviewScopeReset.current = true
     }
@@ -540,14 +550,14 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   }, [browsingRoot, loadDirectory, onPreviewStateChange, previewDirty, rememberViewState, scopeKey])
 
   useLayoutEffect(() => {
-    if (!mobileOpen) return
+    if (!mobileOpen && (!desktop || collapsed)) return
     const tree = treeElement.current
     const restoredView = viewStateCache.current.get(scopeKey)
     const scrollTop = pendingScrollRestore.current ?? restoredView?.scrollTop
     if (!tree || scrollTop === undefined) return
     tree.scrollTop = scrollTop
     pendingScrollRestore.current = null
-  }, [directories, mobileOpen, scopeKey])
+  }, [directories, mobileOpen, desktop, collapsed, floating, scopeKey])
 
   useEffect(() => {
     if (!manualRoot) setRootInput(cwd ?? '')
@@ -557,7 +567,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     if (!previewRequest || previewRequest.id === handledPreviewRequest.current) return
     if ((previewRequest.contextCwd ?? previewRequest.cwd ?? '') !== (cwd ?? '')) return
     handledPreviewRequest.current = previewRequest.id
-    void loadPreview(previewRequest.path, previewRequest.cwd, previewRequest.diff, previewRequest.kind, previewRequest.viewedByCodexThreadId)
+    void loadPreview(previewRequest.path, previewRequest.cwd, previewRequest.diff, previewRequest.kind, previewRequest.viewedByCodexThreadId, false, previewRequest.line && previewRequest.column && previewRequest.revision ? { line: previewRequest.line, column: previewRequest.column, revision: previewRequest.revision, text: '', before: '', after: '' } : undefined)
   }, [cwd, loadPreview, previewRequest])
 
   useEffect(() => {
@@ -663,19 +673,19 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     setContextMenu({ entry, paths, x, y })
   }
 
-  function openRootContextMenu(clientX: number, clientY: number) {
+  function openRootContextMenu(clientX: number, clientY: number, uploadOnly = false) {
     if (!browsingRoot) return
     const menuWidth = Math.min(theme === 'retro' ? 292 : 244, Math.max(0, window.innerWidth - 16))
     const menuHeight = theme === 'retro'
-      ? Math.min(280, Math.max(0, window.innerHeight - 16))
-      : 220
+      ? Math.min(uploadOnly ? 130 : 320, Math.max(0, window.innerHeight - 16))
+      : uploadOnly ? 112 : 260
     const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8))
     const y = Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8))
     const directory = workspaceAbsolutePath(browsingRoot, currentDirectory)
     const name = directory.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || directory
     setSelectedPaths([])
     setSelectionContextMenu(null)
-    setContextMenu({ entry: { name, path: currentDirectory, kind: 'directory' }, paths: [], x, y, root: true })
+    setContextMenu({ entry: { name, path: currentDirectory, kind: 'directory' }, paths: [], x, y, root: true, uploadOnly })
   }
 
   function handleRootContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
@@ -766,49 +776,86 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     await Promise.all([...new Set(paths)].map((path) => loadDirectory(path)))
   }
 
-  function chooseWorkspaceUpload(path: string) {
+  function chooseWorkspaceUpload(path: string, folder = false) {
     if (!browsingRoot || uploadInProgress.current) return
+    if (folder) {
+      setError(null)
+      setUploadNotice(null)
+      setContextMenu(null)
+      folderUpload.current?.choose({ root: browsingRoot, path, scopeKey })
+      return
+    }
+    const input = uploadInput.current
+    if (!input) return
     uploadTarget.current = { root: browsingRoot, path, scopeKey }
     setContextMenu(null)
-    uploadInput.current?.click()
+    input.click()
   }
 
   async function uploadLocalFiles(files: File[], target: { root: string; path: string; scopeKey: string }) {
     if (files.length === 0 || uploadInProgress.current) return
     uploadInProgress.current = true
     setUploadNotice(null)
+    setUploadFailures([])
+    setUploadFailuresOpen(false)
     setError(null)
     const uploaded: CodexWorkspaceEntry[] = []
-    const failures: string[] = []
+    const failures: WorkspaceUploadFailure[] = []
+    const selected = new Set<string>()
+    const preparedDirectories = new Map<string, Promise<void>>()
+    let createdDirectory = false
+    const prepareDirectory = (path: string) => {
+      let pending = preparedDirectories.get(path)
+      if (!pending) {
+        pending = (async () => {
+          try {
+            await devwispClient.createWorkspaceEntry(token, target.root, path, 'directory')
+            createdDirectory = true
+          } catch (reason) {
+            if (!(reason instanceof RemoteApiError) || reason.status !== 409) throw reason
+            // Only merge into an existing directory. A same-name file or
+            // inaccessible path must fail without overwriting anything.
+            await devwispClient.workspaceTree(token, target.root, path)
+          }
+        })()
+        preparedDirectories.set(path, pending)
+      }
+      return pending
+    }
     try {
       for (const [index, file] of files.entries()) {
-        setUploadProgress({ completed: index, total: files.length, name: file.name, loaded: 0, size: file.size, confirming: false })
-        if (file.size > maxWorkspaceUploadFileSize) {
-          failures.push(`${file.name}：单个文件不能超过 512 MB`)
-          continue
-        }
+        const relativePath = file.webkitRelativePath || file.name
+        setUploadProgress({ completed: index, total: files.length, name: relativePath, loaded: 0, size: file.size, confirming: false })
         try {
-          uploaded.push(await devwispClient.uploadWorkspaceFile(token, target.root, target.path, file, (progress) => {
+          const parts = relativePath.split('/')
+          if (parts.at(-1) !== file.name || parts.some(part => !part || part === '.' || part === '..' || /[\\\x00-\x1f:]/.test(part))) {
+            throw new Error('上传文件的相对路径无效。')
+          }
+          let destination = target.path
+          for (const part of parts.slice(0, -1)) {
+            destination = workspaceRelativeChildPath(destination, part)
+            await prepareDirectory(destination)
+          }
+          uploaded.push(await devwispClient.uploadWorkspaceFile(token, target.root, destination, file, (progress) => {
             setUploadProgress((current) => current?.completed === index
               ? { ...current, loaded: progress.loaded, size: progress.total, confirming: progress.confirming }
               : current)
           }))
+          selected.add(parts.length > 1 ? workspaceRelativeChildPath(target.path, parts[0]) : workspaceRelativeChildPath(target.path, file.name))
         } catch (reason) {
-          failures.push(`${file.name}：${reason instanceof Error ? reason.message : '上传失败'}`)
+          failures.push({ path: relativePath, reason: reason instanceof Error ? reason.message : '上传失败' })
         }
       }
       if (target.scopeKey !== activeScopeKey.current) return
-      if (uploaded.length > 0) {
+      if (uploaded.length > 0 || createdDirectory) {
         if (target.path) setExpanded((current) => ({ ...current, [target.path]: true }))
-        await loadDirectory(target.path)
-        setSelectedPaths(uploaded.map((entry) => entry.path))
+        await refreshWorkspaceDirectories([target.path, ...[...preparedDirectories.keys()].filter(path => directories[directoryKey(path)])])
+        if (selected.size > 0) setSelectedPaths([...selected])
       }
       const summary = `已上传 ${uploaded.length}/${files.length} 个文件到 ${target.path || '当前根目录'}`
-      setUploadNotice(failures.length > 0 ? `${summary} · ${failures.length} 个失败：${failures[0]}` : summary)
-      if (failures.length > 0) {
-        const shown = failures.slice(0, 3).join('；')
-        setError(failures.length > 3 ? `${shown}；另有 ${failures.length - 3} 个文件上传失败` : shown)
-      }
+      setUploadNotice(failures.length > 0 ? `${summary} · ${failures.length} 个失败` : summary)
+      setUploadFailures(failures)
+      setUploadFailuresOpen(failures.length > 0)
     } finally {
       uploadInProgress.current = false
       setUploadProgress(null)
@@ -1061,7 +1108,8 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
         type="button"
         style={grid ? undefined : { paddingLeft: `${10 + depth * 14}px` }}
         aria-label={entry.name}
-        title={!isDirectory && isRunnableScriptPath(entry.path) ? `${entry.path}\n${ui('双击在终端运行')}` : entry.path}
+        data-workspace-directory={isDirectory ? entry.path : undefined}
+        data-tooltip={!isDirectory && isRunnableScriptPath(entry.path) ? `${entry.path}\n${ui('双击在终端运行')}` : entry.path}
         onClick={(event) => handleEntryClick(event, entry)}
         onDoubleClick={(event) => handleEntryDoubleClick(event, entry)}
         onContextMenuCapture={(event) => openEntryContextMenu(event, entry)}
@@ -1071,7 +1119,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
         <span className="workspace-explorer__entry-name">{entry.name}</span>
         {!isDirectory ? <small>{sizeLabel(entry.size)}</small> : null}
       </button>
-      {!alreadyAdded ? <button className="workspace-explorer__add" type="button" onClick={(event) => { event.stopPropagation(); onInsertPath(absolutePath, !mobileOpen) }} aria-label={uiFormat("加入输入框 {0}", entry.name)} title={ui("加入输入框")}><Plus size={14} /></button> : null}
+      {!alreadyAdded ? <button className="workspace-explorer__add" type="button" onClick={(event) => { event.stopPropagation(); onInsertPath(absolutePath, !mobileOpen) }} aria-label={uiFormat("加入输入框 {0}", entry.name)} data-tooltip={ui("加入输入框")}><Plus size={14} /></button> : null}
     </div>
   }
   function renderDirectory(path: string, depth: number): ReactNode[] {
@@ -1150,6 +1198,14 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   }, [previewFile])
   const highlightedPreviewLines = highlightedPreview?.file === previewFile ? highlightedPreview.lines : []
   useLayoutEffect(() => {
+    if (!previewSearchTarget || !previewFile || previewEditContent !== null) return
+    const frame = requestAnimationFrame(() => {
+      const line = document.querySelector<HTMLElement>(`.workspace-file-preview__line[data-file-line="${previewSearchTarget.line}"]`)
+      if (line) { line.scrollIntoView({ block: 'center' }); line.classList.add('workbench-file-hit') }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [previewSearchTarget, previewFile, previewEditContent, highlightedPreview])
+  useLayoutEffect(() => {
     if (!previewSearchTarget || previewEditContent === null || !previewEditorSearch.current) return
     const lines = previewEditContent.replace(/\r\n?/g, '\n').split('\n')
     const lineIndex = Math.min(previewSearchTarget.line - 1, lines.length - 1)
@@ -1187,7 +1243,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   const contextMenuCanCopy = Boolean(contextMenu && !contextMenu.root && contextMenu.paths.length > 0)
   const contextMenuCanCut = Boolean(contextMenu && !contextMenu.root && contextMenu.paths.length > 0)
   const contextMenuCanDownload = Boolean(contextMenu && contextMenu.entry.kind === 'file' && contextMenu.paths.length === 1)
-  const contextMenuCanPaste = Boolean(contextMenu && contextMenu.entry.kind === 'directory' && workspaceClipboard)
+  const contextMenuCanPaste = Boolean(contextMenu && !contextMenu.uploadOnly && contextMenu.entry.kind === 'directory' && workspaceClipboard)
   const contextMenuCanUpload = contextMenu?.entry.kind === 'directory'
   const contextMenuCanDelete = Boolean(contextMenu && !contextMenu.root && contextMenu.paths.length > 0)
   const contextMenuHasQuickActions = contextMenuCanBind || contextMenuCanOpenTerminal || contextMenuCanRunInTerminal || contextMenuMissingDraftPaths.length > 0
@@ -1199,16 +1255,19 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     : 0
   return (
     <>
-      <ChatOverlayPanel layoutKey="workspace-explorer" docked={!floating} hidden={desktop && collapsed}
-        ariaLabel={ui('文件浏览器')} backdropLabel={ui('关闭文件窗口')}
-        className="workspace-browser-panel" header={<strong>{ui('文件浏览器')}</strong>}
+      <WorkspaceBrowserPanel floating={floating} hidden={desktop && collapsed} containerRef={previewContainerRef} triggerRef={triggerRef}
         onClose={onCloseDesktop}
         onEscape={() => {
+          if (previewPath || mutationDialog) return
           if (contextMenu || selectionContextMenu) { setContextMenu(null); setSelectionContextMenu(null); return }
           if (workspaceSearchMode) { setWorkspaceSearchMode(null); return }
           onCloseDesktop()
         }}>
-        <aside id="workspace-explorer-panel" ref={panelRef} className={`workspace-explorer${mobileOpen || mobileDragging ? ' workspace-explorer--mobile-open' : ''}${mobileDragging ? ' workspace-explorer--dragging' : ''}${uploadProgress ? ' workspace-explorer--uploading' : ''}`} aria-label={ui("工作区文件资源管理器")} onKeyDown={(event) => {
+        <aside id="workspace-explorer-panel" ref={panelRef} className={`workspace-explorer${mobileOpen || mobileDragging ? ' workspace-explorer--mobile-open' : ''}${mobileDragging ? ' workspace-explorer--dragging' : ''}${uploadProgress ? ' workspace-explorer--uploading' : ''}`} aria-label={ui("工作区文件资源管理器")} onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy' } }} onDrop={(event) => {
+          if (!browsingRoot || !event.dataTransfer.types.includes('Files')) return
+          const directory = event.target instanceof Element ? event.target.closest('[data-workspace-directory]')?.getAttribute('data-workspace-directory') : null
+          folderUpload.current?.drop(event, { root: browsingRoot, path: directory ?? currentDirectory, scopeKey })
+        }} onKeyDown={(event) => {
           if (desktop && event.key === 'Backspace' && !event.defaultPrevented && !event.repeat
             && !event.nativeEvent.isComposing && event.keyCode !== 229
             && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
@@ -1229,40 +1288,42 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
           <header className="workspace-explorer__header">
             <div className="workspace-explorer__header-title"><span className="workspace-explorer__eyebrow">{ui(eyebrow)}</span><strong>{ui("文件")}</strong>
               <div className="workspace-explorer__views" role="group" aria-label={ui('文件显示方式')}>
-                <button className="icon-button" type="button" onClick={() => setView('list')} aria-label={ui('列表布局')} title={ui('列表布局')} aria-pressed={view === 'list'}><List size={15} /></button>
-                <button className="icon-button" type="button" onClick={() => setView('grid')} aria-label={ui('网格布局')} title={ui('网格布局')} aria-pressed={view === 'grid'}><LayoutGrid size={15} /></button>
-                {desktop && <button className="icon-button" type="button" disabled={workspaceReplacing} onClick={() => onPresentationChange(floating ? 'sidebar' : 'floating')} aria-label={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} title={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} aria-pressed={floating}>{floating ? <PanelRight size={15} /> : <PanelsTopLeft size={15} />}</button>}
+                <button className="icon-button" type="button" onClick={() => setView('list')} aria-label={ui('列表布局')} data-tooltip={ui('列表布局')} aria-pressed={view === 'list'}><List size={15} /></button>
+                <button className="icon-button" type="button" onClick={() => setView('grid')} aria-label={ui('网格布局')} data-tooltip={ui('网格布局')} aria-pressed={view === 'grid'}><LayoutGrid size={15} /></button>
+                {desktop && <button className="icon-button" type="button" disabled={workspaceReplacing} onClick={() => onPresentationChange(floating ? 'sidebar' : 'floating')} aria-label={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} data-tooltip={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} aria-pressed={floating}>{floating ? <PanelRight size={15} /> : <PanelsTopLeft size={15} />}</button>}
               </div>
             </div>
             <div className="workspace-explorer__header-actions">
-              <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'find' ? null : 'find')} aria-label={ui('在目录中查找')} title={ui('在目录中查找（Ctrl/⌘+Shift+F）')} aria-pressed={workspaceSearchMode === 'find'}><Search size={15} /></button>
-              <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'replace' ? null : 'replace')} aria-label={ui('在目录中替换')} title={ui('在目录中替换（Ctrl/⌘+Shift+H）')} aria-pressed={workspaceSearchMode === 'replace'}><ReplaceAll size={15} /></button>
-              <button className="icon-button" type="button" onClick={openRootMenuFromButton} disabled={workspaceReplacing || !browsingRoot} aria-label={ui("新建或管理文件")} title={ui("新建或管理文件")}><FilePlus2 size={15} /></button>
-              <button className="icon-button" type="button" onClick={() => chooseWorkspaceUpload(currentDirectory)} disabled={workspaceReplacing || !browsingRoot || Boolean(uploadProgress)} aria-label={ui("上传本机文件到当前目录")} title={ui("上传本机文件到当前目录")}><Upload size={15} /></button>
-              <button className="icon-button" type="button" onClick={refreshVisibleDirectories} disabled={workspaceReplacing || !browsingRoot || rootLoading} aria-label={ui("刷新文件目录")} title={ui("刷新当前目录和已展开文件夹")}><RefreshCw className={rootLoading ? 'spin' : undefined} size={14} /></button>
-              <button className="icon-button workspace-explorer__close" type="button" onClick={onCloseMobile} aria-label={ui("关闭文件窗口")} title={ui("关闭文件窗口")}><X size={16} /></button>
+              <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'find' ? null : 'find')} aria-label={ui('在目录中查找')} data-tooltip={ui('在目录中查找（Ctrl/⌘+Shift+F）')} aria-pressed={workspaceSearchMode === 'find'}><Search size={15} /></button>
+              <button className="icon-button" type="button" disabled={!browsingRoot || workspaceReplacing} onClick={() => setWorkspaceSearchMode((current) => current === 'replace' ? null : 'replace')} aria-label={ui('在目录中替换')} data-tooltip={ui('在目录中替换（Ctrl/⌘+Shift+H）')} aria-pressed={workspaceSearchMode === 'replace'}><ReplaceAll size={15} /></button>
+              <button className="icon-button" type="button" onClick={openRootMenuFromButton} disabled={workspaceReplacing || !browsingRoot} aria-label={ui("新建或管理文件")} data-tooltip={ui("新建或管理文件")}><FilePlus2 size={15} /></button>
+              <button className="icon-button" type="button" onClick={(event) => { event.stopPropagation(); const bounds = event.currentTarget.getBoundingClientRect(); openRootContextMenu(bounds.right, bounds.bottom + 4, true) }} disabled={workspaceReplacing || !browsingRoot || Boolean(uploadProgress)} aria-label={ui('上传文件或文件夹')} aria-haspopup="menu" aria-expanded={Boolean(contextMenu?.uploadOnly)} data-tooltip={ui('上传文件或文件夹到当前目录')}><Upload size={15} /></button>
+              <button className="icon-button" type="button" onClick={refreshVisibleDirectories} disabled={workspaceReplacing || !browsingRoot || rootLoading} aria-label={ui("刷新文件目录")} data-tooltip={ui("刷新当前目录和已展开文件夹")}><RefreshCw className={rootLoading ? 'spin' : undefined} size={14} /></button>
+              <button className="icon-button workspace-explorer__close" type="button" onClick={onCloseMobile} aria-label={ui("关闭文件窗口")} data-tooltip={ui("关闭文件窗口")}><X size={16} /></button>
             </div>
           </header>
           <div className="workspace-explorer__root">
             <form className="workspace-explorer__root-form" onSubmit={(event) => { event.preventDefault(); bindRoot() }}>
               <input
                 aria-label={ui("服务端目录路径")}
-                title={browsingRoot ?? ui('输入后端主机上的目录路径')}
+                data-tooltip={browsingRoot ?? ui('输入后端主机上的目录路径')}
                 value={rootInput}
                 onChange={(event) => setRootInput(event.currentTarget.value)}
                 placeholder={ui("输入服务端目录路径")}
                 spellCheck={false}
                 disabled={workspaceReplacing}
               />
-              <button className="workspace-explorer__root-open" type="submit" disabled={workspaceReplacing} title={ui("绑定并打开目录")}><FolderOpen size={13} /><span>{ui("打开")}</span></button>
+              <button className="workspace-explorer__root-open" type="submit" disabled={workspaceReplacing} data-tooltip={ui("绑定并打开目录")}><FolderOpen size={13} /><span>{ui("打开")}</span></button>
             </form>
             <div className="workspace-explorer__root-actions">
-              <button type="button" onClick={goToParentDirectory} disabled={workspaceReplacing || !browsingRoot || !currentDirectory && workspaceParentPath(browsingRoot) === browsingRoot} title={desktop ? `${ui("浏览上级目录")} (Backspace)` : ui("浏览上级目录")} aria-keyshortcuts={desktop ? 'Backspace' : undefined}><ArrowUp size={12} />{ui("上级")}</button>
-              {view === 'grid' && <span className="workspace-explorer__grid-location" title={workspaceAbsolutePath(browsingRoot, gridDirectory)}>{gridDirectory || ui('根目录')}</span>}
-              <button type="button" onClick={() => followChatDirectory()} disabled={workspaceReplacing || !manualRoot && !currentDirectory} title={ui("恢复跟随当前聊天的工作目录")}><RotateCcw size={12} />{ui("跟随聊天")}</button>
+              <button type="button" onClick={goToParentDirectory} disabled={workspaceReplacing || !browsingRoot || !currentDirectory && workspaceParentPath(browsingRoot) === browsingRoot} data-tooltip={desktop ? `${ui("浏览上级目录")} (Backspace)` : ui("浏览上级目录")} aria-keyshortcuts={desktop ? 'Backspace' : undefined}><ArrowUp size={12} />{ui("上级")}</button>
+              {view === 'grid' && <span className="workspace-explorer__grid-location" data-tooltip={workspaceAbsolutePath(browsingRoot, gridDirectory)}>{gridDirectory || ui('根目录')}</span>}
+              <button type="button" onClick={() => followChatDirectory()} disabled={workspaceReplacing || !manualRoot && !currentDirectory} data-tooltip={ui("恢复跟随当前聊天的工作目录")}><RotateCcw size={12} />{ui("跟随聊天")}</button>
             </div>
           </div>
+          <WorkspaceFolderUpload ref={folderUpload} scopeKey={scopeKey} disabled={Boolean(uploadProgress)} onUpload={(files, target) => void uploadLocalFiles(files, target)} />
           <div className="workspace-explorer__body">
+            {uploadFailuresOpen && uploadFailures.length > 0 ? <WorkspaceUploadResult failures={uploadFailures} onClose={() => setUploadFailuresOpen(false)} /> : null}
             <WorkspaceSearch
               key={scopeKey}
               token={token}
@@ -1315,13 +1376,13 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               {browsingRoot && (view === 'grid' ? gridTree : directories['.'])?.truncated ? <p className="workspace-explorer__hint">{ui("此目录条目较多，可在列表底部继续加载。")}</p> : null}
             </div>
           </div>
-          <footer className={`workspace-explorer__footer${uploadProgress ? ' workspace-explorer__footer--uploading' : ''}`} aria-live={uploadProgress ? 'off' : 'polite'} title={uploadProgress?.name ?? (uploadNotice ? uiMessage(uploadNotice) : ui('右键文件夹可上传本机文件；选中文件夹后可按 Ctrl/⌘+V 粘贴浏览器能读取的本机文件'))}>{uploadProgress ? <>
+          <footer className={`workspace-explorer__footer${uploadProgress ? ' workspace-explorer__footer--uploading' : ''}`} aria-live={uploadProgress ? 'off' : 'polite'} data-tooltip={uploadProgress?.name ?? (uploadNotice ? uiMessage(uploadNotice) : ui('可拖入多个文件夹，或通过上传按钮选择；Ctrl/⌘+V 可粘贴文件'))}>{uploadProgress ? <>
             <div className="workspace-explorer__upload-heading"><span>{ui("上传")} {uploadProgress.completed + 1}/{uploadProgress.total} · {uploadProgress.name}</span><strong>{uploadPercent}%</strong></div>
             <div className="workspace-explorer__upload-detail">{uploadProgress.confirming ? ui('已发送，等待服务器确认…') : uiFormat("已发送 {0} / {1}", sizeLabel(uploadProgress.loaded), sizeLabel(uploadProgress.size))}</div>
             <div className="workspace-explorer__upload-track" role="progressbar" aria-label={uiFormat("{0} 上传进度", uploadProgress.name)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadPercent} aria-valuetext={uploadProgress.confirming ? ui('已发送，等待服务器确认') : uiFormat("已发送 {0} / {1}", sizeLabel(uploadProgress.loaded), sizeLabel(uploadProgress.size))}><span style={{ width: `${uploadPercent}%` }} /></div>
-          </> : <span>{uploadNotice ? uiMessage(uploadNotice) : (workspaceClipboard ? uiFormat("{0} {1} 项 · 在文件夹右键粘贴", workspaceClipboard.mode === 'copy' ? ui('已复制') : ui('已剪切'), workspaceClipboard.paths.length) : ui('右键文件夹可上传本机文件 · Ctrl/⌘+V 可粘贴'))}</span>}</footer>
+          </> : <><span>{uploadNotice ? uiMessage(uploadNotice) : (workspaceClipboard ? uiFormat("{0} {1} 项 · 在文件夹右键粘贴", workspaceClipboard.mode === 'copy' ? ui('已复制') : ui('已剪切'), workspaceClipboard.paths.length) : ui('可拖入多个文件夹 · 上传按钮可继续添加'))}</span>{uploadFailures.length > 0 ? <button className="workspace-upload-result__reopen" type="button" onClick={() => setUploadFailuresOpen(value => !value)} aria-expanded={uploadFailuresOpen}>{ui(uploadFailuresOpen ? '收起失败详情' : '查看失败原因')}</button> : null}</>}</footer>
         </aside>
-      </ChatOverlayPanel>
+      </WorkspaceBrowserPanel>
       {previewPath && previewPortalTarget ? createPortal(
         <ChatOverlayPanel
           layoutKey="file-preview"
@@ -1365,7 +1426,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               <WorkspaceFileTypeIcon path={previewImage?.path ?? previewFile?.path ?? previewPath} size={19} />
               <span className="workspace-file-preview-panel__heading-copy">
                 <span className="workspace-explorer__eyebrow">{previewFile?.readOnly || previewImage?.readOnly ? ui('只读预览') : previewKind === 'image' ? ui('图片预览') : previewEditContent === null ? (previewDiff ? ui('差异预览') : ui('只读预览')) : ui('编辑文件')}</span>
-                <strong title={previewImage?.path ?? previewFile?.path ?? previewPath}>{(previewImage?.path ?? previewFile?.path ?? previewPath).split(/[\\/]/).at(-1) || previewPath}</strong>
+                <strong data-tooltip={previewImage?.path ?? previewFile?.path ?? previewPath}>{(previewImage?.path ?? previewFile?.path ?? previewPath).split(/[\\/]/).at(-1) || previewPath}</strong>
               </span>
             </div>
           )}
@@ -1375,19 +1436,19 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
         >
           <section className="workspace-file-preview">
             <div className="workspace-file-preview__toolbar">
-              <code title={previewImage?.path ?? previewFile?.path ?? previewPath}>{previewImage?.path ?? previewFile?.path ?? previewPath}</code>
+              <code data-tooltip={previewImage?.path ?? previewFile?.path ?? previewPath}>{previewImage?.path ?? previewFile?.path ?? previewPath}</code>
               <div>
-                {previewEditContent !== null && previewFile ? <button className="workspace-file-preview__copy" type="button" onClick={() => previewEditorSearch.current?.open()} title={ui('查找和替换（Ctrl/⌘+F）')} aria-keyshortcuts="Control+f Meta+f"><Search size={13} />{ui('查找')}</button> : null}
+                {previewEditContent !== null && previewFile ? <button className="workspace-file-preview__copy" type="button" onClick={() => previewEditorSearch.current?.open()} data-tooltip={ui('查找和替换（Ctrl/⌘+F）')} aria-keyshortcuts="Control+f Meta+f"><Search size={13} />{ui('查找')}</button> : null}
                 {previewKind !== 'image' && previewEditContent === null ? (
-                  <button className="workspace-file-preview__copy" type="button" onClick={beginPreviewEditing} disabled={!previewFile || previewFile.readOnly || previewLoading || previewSaving} title={previewFile?.readOnly ? ui('只读预览') : ui('编辑并保存文件')}><Pencil size={13} />{ui("编辑")}</button>
+                  <button className="workspace-file-preview__copy" type="button" onClick={beginPreviewEditing} disabled={!previewFile || previewFile.readOnly || previewLoading || previewSaving} data-tooltip={previewFile?.readOnly ? ui('只读预览') : ui('编辑并保存文件')}><Pencil size={13} />{ui("编辑")}</button>
                 ) : previewKind !== 'image' ? (
                   <>
-                    <button className="workspace-file-preview__copy" type="button" onClick={() => void savePreviewEdits()} disabled={!previewDirty || previewSaving || workspaceReplacing} title={ui("保存到本机工作区")}>{previewSaving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}{ui("保存")}</button>
-                    <button className="workspace-file-preview__copy" type="button" onClick={cancelPreviewEditing} disabled={previewSaving || workspaceReplacing} title={ui("取消编辑")}>{ui("取消")}</button>
+                    <button className="workspace-file-preview__copy" type="button" onClick={() => void savePreviewEdits()} disabled={!previewDirty || previewSaving || workspaceReplacing} data-tooltip={ui("保存到本机工作区")}>{previewSaving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}{ui("保存")}</button>
+                    <button className="workspace-file-preview__copy" type="button" onClick={cancelPreviewEditing} disabled={previewSaving || workspaceReplacing} data-tooltip={ui("取消编辑")}>{ui("取消")}</button>
                   </>
                 ) : null}
-                {previewKind !== 'image' ? <button className="workspace-file-preview__copy" type="button" onClick={() => void copyPreview()} disabled={!previewFile} title={ui("复制文件内容")}><Copy size={13} />{previewCopied ? ui('已复制') : ui('复制')}</button> : null}
-                {previewEditContent === null ? <button className="icon-button" type="button" onClick={() => void loadPreview(previewPath, previewCwd, previewDiff ?? undefined, previewKind, previewViewedByCodexThreadId ?? undefined)} disabled={previewLoading || previewSaving} aria-label={previewKind === 'image' ? ui('重新读取图片') : ui('重新读取文件')} title={previewKind === 'image' ? ui('重新读取图片') : ui('重新读取文件')}><RefreshCw className={previewLoading ? 'spin' : undefined} size={14} /></button> : null}
+                {previewKind !== 'image' ? <button className="workspace-file-preview__copy" type="button" onClick={() => void copyPreview()} disabled={!previewFile} data-tooltip={ui("复制文件内容")}><Copy size={13} />{previewCopied ? ui('已复制') : ui('复制')}</button> : null}
+                {previewEditContent === null ? <button className="icon-button" type="button" onClick={() => void loadPreview(previewPath, previewCwd, previewDiff ?? undefined, previewKind, previewViewedByCodexThreadId ?? undefined)} disabled={previewLoading || previewSaving} aria-label={previewKind === 'image' ? ui('重新读取图片') : ui('重新读取文件')} data-tooltip={previewKind === 'image' ? ui('重新读取图片') : ui('重新读取文件')}><RefreshCw className={previewLoading ? 'spin' : undefined} size={14} /></button> : null}
               </div>
             </div>
             {previewLoading ? <div className="workspace-explorer__loading"><LoaderCircle className="spin" size={13} />{previewKind === 'image' ? ui('读取图片…') : ui('读取文件内容…')}</div> : null}
@@ -1439,27 +1500,28 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
       ) : null}
       {contextMenu && typeof document !== 'undefined' ? createPortal(
         <div ref={contextMenuElement} className={`thread-context-menu workspace-file-context-menu${theme === 'retro' ? ' workspace-file-context-menu--retro' : ''} remote-shell--theme-${theme}${theme === 'light' ? ' workspace-file-context-menu--light' : ''}`} style={{ ...portalThemeStyle, left: contextMenu.x, top: contextMenu.y }} role="menu" tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPaste={handleWorkspacePaste}>
-          <div className="workspace-file-context-menu__name" title={contextMenu.entry.path}>{contextMenu.entry.name}{contextMenu.paths.length > 1 ? uiFormat(" · 已选 {0} 项", contextMenu.paths.length) : ''}</div>
-          {contextMenuHasQuickActions ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--primary">
+          <div className="workspace-file-context-menu__name" data-tooltip={contextMenu.entry.path}>{contextMenu.entry.name}{contextMenu.paths.length > 1 ? uiFormat(" · 已选 {0} 项", contextMenu.paths.length) : ''}</div>
+          {contextMenuHasQuickActions && !contextMenu.uploadOnly ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--primary">
             <span className="workspace-file-context-menu__group-label">{ui("快捷操作")}</span>
-            {contextMenuCanBind ? <ShortcutContextMenuButton shortcut={1} disabled={Boolean(bindDirectoryDisabledReason)} title={bindDirectoryDisabledReason ? ui(bindDirectoryDisabledReason) : undefined} onClick={() => void bindDirectoryToCurrentThread()}><FolderOpen size={14} />{ui("绑定当前聊天到此目录")}</ShortcutContextMenuButton> : null}
+            {contextMenuCanBind ? <ShortcutContextMenuButton shortcut={1} disabled={Boolean(bindDirectoryDisabledReason)} data-tooltip={bindDirectoryDisabledReason ? ui(bindDirectoryDisabledReason) : undefined} onClick={() => void bindDirectoryToCurrentThread()}><FolderOpen size={14} />{ui("绑定当前聊天到此目录")}</ShortcutContextMenuButton> : null}
             {contextMenuCanOpenTerminal ? <ShortcutContextMenuButton shortcut={2} onClick={() => { const path = workspaceAbsolutePath(browsingRoot, contextMenu.entry.path); setContextMenu(null); onAddToTerminal(path) }}><TerminalIcon size={14} />{ui("添加到终端")}</ShortcutContextMenuButton> : null}
             {contextMenuCanRunInTerminal ? <ShortcutContextMenuButton shortcut={2} onClick={() => { const path = workspaceAbsolutePath(browsingRoot, contextMenu.entry.path); setContextMenu(null); onRunInTerminal(path) }}><Play size={14} />{ui("终端运行")}</ShortcutContextMenuButton> : null}
             {contextMenuMissingDraftPaths.length > 0 ? <ShortcutContextMenuButton shortcut={3} onClick={() => { setContextMenu(null); onInsertPath(contextMenuMissingDraftPaths.join('\n'), !mobileOpen) }}><EngineBrandIcon engine={engine} size={14} />{ui("加入输入框")}</ShortcutContextMenuButton> : null}
           </div> : null}
-          {contextMenuCanCreate ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--create">
+          {contextMenuCanCreate && !contextMenu.uploadOnly ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--create">
             <span className="workspace-file-context-menu__group-label">{ui("新建")}</span>
             <ShortcutContextMenuButton shortcut={4} onClick={() => startWorkspaceCreate('file')}><FilePlus2 size={14} />{ui("新建文件")}</ShortcutContextMenuButton>
             <ShortcutContextMenuButton shortcut={5} onClick={() => startWorkspaceCreate('directory')}><FolderPlus size={14} />{ui("新建文件夹")}</ShortcutContextMenuButton>
           </div> : null}
           {contextMenuHasFileActions ? <div className="workspace-file-context-menu__group workspace-file-context-menu__group--manage">
-            <span className="workspace-file-context-menu__group-label">{ui("文件操作")}</span>
+            {!contextMenu.uploadOnly ? <span className="workspace-file-context-menu__group-label">{ui("文件操作")}</span> : null}
             {contextMenuCanRename ? <ShortcutContextMenuButton shortcut={6} onClick={startWorkspaceRename}><Pencil size={14} />{ui("重命名")}</ShortcutContextMenuButton> : null}
             {contextMenuCanCopy ? <ShortcutContextMenuButton shortcut={7} onClick={() => rememberWorkspaceEntries('copy')}><Copy size={14} />{ui("复制")}{contextMenu.paths.length > 1 ? uiFormat(" {0} 项", contextMenu.paths.length) : ''}</ShortcutContextMenuButton> : null}
             {contextMenuCanCut ? <ShortcutContextMenuButton shortcut={8} onClick={() => rememberWorkspaceEntries('move')}><Scissors size={14} />{ui("剪切")}{contextMenu.paths.length > 1 ? uiFormat(" {0} 项", contextMenu.paths.length) : ''}</ShortcutContextMenuButton> : null}
             {contextMenuCanDownload ? <ShortcutContextMenuButton shortcut={9} onClick={() => void downloadWorkspaceFile()}><Download size={14} />{ui("文件下载")}</ShortcutContextMenuButton> : null}
             {contextMenuCanPaste ? <ShortcutContextMenuButton shortcut={0} onClick={() => void pasteWorkspaceEntries()}><ClipboardPaste size={14} />{ui("粘贴到此处")}</ShortcutContextMenuButton> : null}
-            {contextMenuCanUpload ? <ShortcutContextMenuButton shortcut={9} disabled={Boolean(uploadProgress)} onClick={() => chooseWorkspaceUpload(contextMenu.entry.path)}><Upload size={14} />{ui("上传文件")}</ShortcutContextMenuButton> : null}
+            {contextMenuCanUpload ? <ShortcutContextMenuButton shortcut={contextMenu.uploadOnly ? 1 : 9} disabled={Boolean(uploadProgress)} onClick={() => chooseWorkspaceUpload(contextMenu.entry.path)}><Upload size={14} />{ui("上传文件")}</ShortcutContextMenuButton> : null}
+            {contextMenuCanUpload ? <button type="button" role="menuitem" data-context-menu-key={contextMenu.uploadOnly ? 2 : undefined} disabled={Boolean(uploadProgress)} onClick={() => chooseWorkspaceUpload(contextMenu.entry.path, true)}><FolderPlus size={14} />{ui('上传文件夹')}{contextMenu.uploadOnly ? <kbd className="context-menu-shortcut" aria-hidden="true">2</kbd> : null}</button> : null}
           </div> : null}
           {contextMenuCanDelete ? <ShortcutContextMenuButton shortcut="Del" className="thread-context-menu__danger workspace-file-context-menu__delete" onClick={startWorkspaceDelete}><Trash2 size={14} />{ui("删除")}{contextMenu.paths.length > 1 ? uiFormat(" {0} 项", contextMenu.paths.length) : ''}</ShortcutContextMenuButton> : null}
         </div>,
@@ -1482,7 +1544,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               )}
             </div>
             {mutationDialog.action === 'delete' ? (
-              <div className="thread-delete-dialog__thread" title={mutationDialog.paths.join('\n')}>{mutationDialog.paths.length === 1 ? mutationDialog.paths[0] : uiFormat("{0} 等 {1} 项", mutationDialog.paths[0], mutationDialog.paths.length)}</div>
+              <div className="thread-delete-dialog__thread" data-tooltip={mutationDialog.paths.join('\n')}>{mutationDialog.paths.length === 1 ? mutationDialog.paths[0] : uiFormat("{0} 等 {1} 项", mutationDialog.paths[0], mutationDialog.paths.length)}</div>
             ) : (
               <>
                 <label htmlFor="workspace-mutation-input">{ui("名称")}</label>
@@ -1527,7 +1589,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <div className="workspace-file-context-menu__name" title={selectionContextMenu.path}>{selectionContextMenu.path} {ui("· 第")} {selectionContextMenu.startLine}{selectionContextMenu.endLine !== selectionContextMenu.startLine ? `–${selectionContextMenu.endLine}` : ''} {ui("行")}</div>
+          <div className="workspace-file-context-menu__name" data-tooltip={selectionContextMenu.path}>{selectionContextMenu.path} {ui("· 第")} {selectionContextMenu.startLine}{selectionContextMenu.endLine !== selectionContextMenu.startLine ? `–${selectionContextMenu.endLine}` : ''} {ui("行")}</div>
           <textarea
             className="workspace-selection-context-menu__note"
             aria-label={ui("选区备注")}
