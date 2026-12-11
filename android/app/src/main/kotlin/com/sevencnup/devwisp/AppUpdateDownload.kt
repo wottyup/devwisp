@@ -17,7 +17,7 @@ internal data class AppUpdateSpec(
 ) {
     init {
         require(version.matches(Regex("\\d+\\.\\d+\\.\\d+(?:-(?:dev|beta)\\.\\d+)?")))
-        require(filename == "devwisp-android-$version-debug.apk" && size > 0)
+        require(filename in appUpdateFilenames(version) && size > 0)
         require(sha256.matches(Regex("[0-9a-f]{64}")))
     }
 
@@ -30,7 +30,7 @@ internal class AppUpdateFailure(val messageKey: String) : IOException(messageKey
 
 /** Only completed update APKs may be exposed by the installer content provider. */
 internal fun resolveUpdateApk(directory: File, name: String): File? {
-    if (!name.matches(Regex("devwisp-android-\\d+\\.\\d+\\.\\d+(?:-(?:dev|beta)\\.\\d+)?-debug-[a-f0-9]{12}\\.apk"))) return null
+    if (!name.matches(Regex("devwisp-android-\\d+\\.\\d+\\.\\d+(?:-(?:dev|beta)\\.\\d+)?(?:-debug)?-[a-f0-9]{12}\\.apk"))) return null
     val file = File(directory, name).canonicalFile
     return file.takeIf { it.parentFile == directory.canonicalFile && it.isFile }
 }

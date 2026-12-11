@@ -18,8 +18,8 @@ class AppUpdatesTest {
     private fun manifest(version: String, url: String = "") = JSONObject()
         .put("latest_version", version).put("download_url", url).put("release_notes", "")
 
-    private fun release(version: String = this.version): JSONObject {
-        val name = "devwisp-android-$version-debug.apk"
+    private fun release(version: String = this.version, legacyName: Boolean = false): JSONObject {
+        val name = "devwisp-android-$version${if (legacyName) "-debug" else ""}.apk"
         return JSONObject().put("tag_name", "v$version").put("draft", false).put("prerelease", '-' in version)
             .put("assets", JSONArray().put(JSONObject().put("name", name).put("state", "uploaded")
                 .put("size", 123456).put("digest", "sha256:$checksum")
@@ -84,6 +84,7 @@ class AppUpdatesTest {
         withUpdates({ 200 to release().toString() }) { updates, requests ->
             val spec = updates.packageFor(PublishedAppUpdate(version, ""))
             assertEquals(version, spec.version)
+            assertEquals("devwisp-android-$version.apk", spec.filename)
             assertEquals(checksum, spec.sha256)
             assertEquals(123456L, spec.size)
             val sent = requests.single()
@@ -91,6 +92,31 @@ class AppUpdatesTest {
             assertNull(sent.header("Authorization"))
             assertNull(sent.header("Cookie"))
             assertTrue(isGitHubUpdateUrl(version, spec.filename, spec.url))
+        }
+    }
+
+    @Test fun historicalDebugOnlyReleasesRemainDownloadable() {
+        withUpdates({ 200 to release(legacyName = true).toString() }) { updates, _ ->
+            val spec = updates.packageFor(PublishedAppUpdate(version, ""))
+            assertEquals("devwisp-android-$version-debug.apk", spec.filename)
+            assertTrue(isGitHubUpdateUrl(version, spec.filename, spec.url))
+        }
+    }
+
+    @Test fun standardApksArePreferredRegardlessOfAssetOrder() {
+        val standard = release().getJSONArray("assets").getJSONObject(0)
+        val legacy = release(legacyName = true).getJSONArray("assets").getJSONObject(0)
+        for (assets in listOf(JSONArray().put(standard).put(legacy), JSONArray().put(legacy).put(standard))) {
+            val spec = AppUpdates.parsePackage(release().put("assets", assets), version)
+            assertEquals("devwisp-android-$version.apk", spec.filename)
+        }
+    }
+
+    @Test fun invalidStandardMetadataCannotBeBypassedWithALegacyAlias() {
+        val broken = release().getJSONArray("assets").getJSONObject(0).put("digest", "sha256:bad")
+        val legacy = release(legacyName = true).getJSONArray("assets").getJSONObject(0)
+        assertThrows(AppUpdateFailure::class.java) {
+            AppUpdates.parsePackage(release().put("assets", JSONArray().put(legacy).put(broken)), version)
         }
     }
 
@@ -145,25 +171,28 @@ class AppUpdatesTest {
     }
 
     @Test fun persistedUrlsAcceptHttpsMirrorsAndOldGitHubDownloadsButRejectUnsafeSchemesAndCredentials() {
-        val filename = "devwisp-android-$version-debug.apk"
-        for (url in listOf("https://github.com/wottyup/devwisp/releases/download/v$version/$filename",
-            "https://sevencn.com/api/projects/download?name=devwisp", "https://cdn.example.com/$filename?signature=test")) {
-            assertTrue(url, isAppUpdateUrl(version, filename, url))
+        for (filename in listOf("devwisp-android-$version.apk", "devwisp-android-$version-debug.apk")) {
+            for (url in listOf("https://github.com/wottyup/devwisp/releases/download/v$version/$filename",
+                "https://sevencn.com/api/projects/download?name=devwisp", "https://cdn.example.com/$filename?signature=test")) {
+                assertTrue(url, isAppUpdateUrl(version, filename, url))
+            }
+            for (url in listOf("http://sevencn.com/$filename", "file:///$filename", "javascript:alert(1)",
+                "https://user:secret@sevencn.com/$filename", "https://sevencn.com/$filename#fragment", "")) {
+                assertFalse(url, isAppUpdateUrl(version, filename, url))
+            }
+            assertFalse(isAppUpdateUrl(version, "../other.apk", "https://sevencn.com/file"))
+            assertFalse(isAppUpdateUrl("0.172.0", filename, "https://sevencn.com/file"))
         }
-        for (url in listOf("http://sevencn.com/$filename", "file:///$filename", "javascript:alert(1)",
-            "https://user:secret@sevencn.com/$filename", "https://sevencn.com/$filename#fragment", "")) {
-            assertFalse(url, isAppUpdateUrl(version, filename, url))
-        }
-        assertFalse(isAppUpdateUrl(version, "../other.apk", "https://sevencn.com/file"))
     }
 
     @Test fun originalPackageUrlsMustStillBelongToTheExactRepositoryAndRelease() {
-        val filename = "devwisp-android-$version-debug.apk"
-        val url = "https://github.com/wottyup/devwisp/releases/download/v$version/$filename"
-        assertTrue(isGitHubUpdateUrl(version, filename, url))
-        for (wrong in listOf(url.replace("github.com", "github.com.example.com"), url.replace("wottyup/devwisp", "other/devwisp"),
-            url.replace("/v$version/", "/v0.171.9-beta.2/"), "$url?token=secret", "$url#fragment")) {
-            assertFalse(wrong, isGitHubUpdateUrl(version, filename, wrong))
+        for (filename in listOf("devwisp-android-$version.apk", "devwisp-android-$version-debug.apk")) {
+            val url = "https://github.com/wottyup/devwisp/releases/download/v$version/$filename"
+            assertTrue(isGitHubUpdateUrl(version, filename, url))
+            for (wrong in listOf(url.replace("github.com", "github.com.example.com"), url.replace("wottyup/devwisp", "other/devwisp"),
+                url.replace("/v$version/", "/v0.171.9-beta.2/"), "$url?token=secret", "$url#fragment")) {
+                assertFalse(wrong, isGitHubUpdateUrl(version, filename, wrong))
+            }
         }
     }
 

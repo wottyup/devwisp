@@ -24,9 +24,14 @@ internal fun compareAppVersions(left: String, right: String): Int {
     return 0
 }
 
+// Prefer the public APK name; retain old names for historical releases and saved downloads.
+internal fun appUpdateFilenames(version: String): List<String> = listOf(
+    "devwisp-android-$version.apk", "devwisp-android-$version-debug.apk",
+)
+
 internal fun isAppUpdateUrl(version: String, filename: String, value: String): Boolean {
     val url = value.toHttpUrlOrNull() ?: return false
-    return parseAppVersion(version) != null && filename == "devwisp-android-$version-debug.apk" &&
+    return parseAppVersion(version) != null && filename in appUpdateFilenames(version) &&
         url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() && url.fragment == null
 }
 
@@ -109,11 +114,13 @@ internal class AppUpdates(private val client: OkHttpClient = CLIENT) {
                 (parsed[3] == 2 && release.optBoolean("prerelease", false))) {
                 throw AppUpdateFailure("更新安装包信息不完整，请稍后重试")
             }
-            val filename = "devwisp-android-$version-debug.apk"
-            val assets = release.optJSONArray("assets")
-            val asset = (0 until (assets?.length() ?: 0)).mapNotNull { assets?.optJSONObject(it) }
-                .firstOrNull { it.optString("name") == filename }
+            val rawAssets = release.optJSONArray("assets")
+            val assets = (0 until (rawAssets?.length() ?: 0)).mapNotNull { rawAssets?.optJSONObject(it) }
+            val asset = appUpdateFilenames(version).firstNotNullOfOrNull { filename ->
+                assets.firstOrNull { it.optString("name") == filename }
+            }
                 ?: throw AppUpdateFailure("更新安装包信息不完整，请稍后重试")
+            val filename = asset.optString("name")
             val url = asset.optString("browser_download_url")
             val digest = asset.optString("digest")
             val size = asset.optLong("size", -1)

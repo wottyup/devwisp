@@ -35,7 +35,7 @@ class AppUpdateDownloadTest {
     private fun fixture(handle: (FixtureExchange) -> Unit): AppUpdateSpec {
         val listener = FixtureServer(handle)
         server = listener
-        return AppUpdateSpec("0.133.5-dev.1", "devwisp-android-0.133.5-dev.1-debug.apk", payload.size.toLong(), digest,
+        return AppUpdateSpec("0.133.5-dev.1", "devwisp-android-0.133.5-dev.1.apk", payload.size.toLong(), digest,
             "http://127.0.0.1:${listener.port}/update.apk")
     }
 
@@ -163,18 +163,34 @@ class AppUpdateDownloadTest {
         assertEquals(0, attempts.get())
     }
 
+    @Test fun legacySavedDownloadsCanResumeAndReachTheInstaller() {
+        val prefix = 8192
+        val canonical = fixture {
+            assertEquals("bytes=$prefix-", it.requestHeaders.getFirst("Range"))
+            it.responseHeaders.add("Content-Range", "bytes $prefix-${payload.lastIndex}/${payload.size}")
+            it.reply(206, payload.copyOfRange(prefix, payload.size))
+        }
+        val spec = canonical.copy(filename = "devwisp-android-${canonical.version}-debug.apk")
+        partial(spec).writeBytes(payload.copyOf(prefix))
+        val result = AppUpdateTransfer(client).download(spec, directory) {}
+        assertArrayEquals(payload, result.readBytes())
+        assertEquals(result.canonicalFile, resolveUpdateApk(directory, result.name))
+    }
+
     @Test fun installerResolutionRejectsPartialFilesTraversalAndSymlinksOutsideTheUpdateDirectory() {
-        val spec = fixture { it.reply(200, payload) }
-        spec.file(directory).writeBytes(payload)
-        assertEquals(spec.file(directory).canonicalFile, resolveUpdateApk(directory, spec.file(directory).name))
-        assertNull(resolveUpdateApk(directory, "../" + spec.file(directory).name))
-        assertNull(resolveUpdateApk(directory, spec.file(directory).name + ".part"))
-        val outside = Files.createTempFile("devwisp-update-outside", ".apk")
-        try {
-            spec.file(directory).delete()
-            Files.createSymbolicLink(spec.file(directory).toPath(), outside)
-            assertNull(resolveUpdateApk(directory, spec.file(directory).name))
-        } finally { Files.deleteIfExists(outside) }
+        val standard = fixture { it.reply(200, payload) }
+        for (spec in listOf(standard, standard.copy(filename = "devwisp-android-${standard.version}-debug.apk"))) {
+            spec.file(directory).writeBytes(payload)
+            assertEquals(spec.file(directory).canonicalFile, resolveUpdateApk(directory, spec.file(directory).name))
+            assertNull(resolveUpdateApk(directory, "../" + spec.file(directory).name))
+            assertNull(resolveUpdateApk(directory, spec.file(directory).name + ".part"))
+            val outside = Files.createTempFile("devwisp-update-outside", ".apk")
+            try {
+                spec.file(directory).delete()
+                Files.createSymbolicLink(spec.file(directory).toPath(), outside)
+                assertNull(resolveUpdateApk(directory, spec.file(directory).name))
+            } finally { Files.deleteIfExists(outside) }
+        }
     }
 
     private class FixtureHeaders : LinkedHashMap<String, String>() {

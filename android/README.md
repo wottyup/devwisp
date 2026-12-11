@@ -27,7 +27,9 @@ ANDROID_HOME=/path/to/android-sdk ./gradlew assembleDebug
 
 更新下载在 App 内显示进度、百分比和大小，可取消、收起或在失败后断点续传；收起后再次点击“检查更新”可恢复进度。下载和 GitHub 的资源重定向均不发送电脑配对凭据。完成后核对安装包大小和 GitHub 提供的 SHA-256，再打开 Android 系统安装界面。首次使用时可能需要允许 Dev Wisp 安装未知应用；安装仍由用户在系统界面确认。
 
-为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`。正式版不带 `-dev.N` 或 `-beta.N` 后缀，GitHub Release 不勾选 Pre-release，并设为 Latest；仅在明确发布测试版时使用测试后缀和 Pre-release。发布正式 APK 时，为兼容已安装客户端，另附字节完全相同的 `devwisp-android-<版本号>-debug.apk`；此兼容附件的名称不代表构建类型。版本标签使用 `v<版本号>`，确认附件上传完成且资源带有 SHA-256 摘要后再公开。随后更新官网 DevWisp 项目的版本信息；`download_url` 留空时使用对应 GitHub 附件，填写 HTTPS 镜像地址时安装包也必须匹配 GitHub 的大小和摘要。历史安装包不要覆盖，同版本重打包不会提示更新；仅本地打包、创建 GitHub 草稿或发布 Release 而未登记官网版本，都不能完成新版提示的发布流程。
+为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`。正式版不带 `-dev.N` 或 `-beta.N` 后缀，GitHub Release 不勾选 Pre-release，并设为 Latest；仅在明确发布测试版时使用测试后缀和 Pre-release。发布标题和说明使用英文，每个正式版只提供一个 `devwisp-android-<版本号>.apk`，不再附重复的 debug 文件名安装包。版本标签使用 `v<版本号>`，确认附件上传完成且资源带有 SHA-256 摘要后再公开。随后更新官网 DevWisp 项目的版本信息；`download_url` 留空时使用对应 GitHub 附件，填写 HTTPS 镜像地址时安装包也必须匹配 GitHub 的大小和摘要。历史安装包不要覆盖，同版本重打包不会提示更新；仅本地打包、创建 GitHub 草稿或发布 Release 而未登记官网版本，都不能完成新版提示的发布流程。
+
+从 `0.175.3` 起，更新器优先识别标准 APK 文件名，并可继续读取历史 debug 文件名的发布和已保存下载。`0.175.2` 及以前版本的更新器只识别 debug 文件名，升级到单 APK 发布版本时需要手动覆盖安装一次；连接和设置会保留。
 
 ## 聊天文件下载
 
