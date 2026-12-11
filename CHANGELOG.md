@@ -8,6 +8,11 @@
 - 修复重复启动后端时 DeepSeek 等会话被误判为重启中断的问题，避免正常回复被打断。
 - Android 与 PC 端可从侧栏新建按钮选择 Codex、Claude Code、DeepSeek Harness 或 Antigravity；输入框的新建入口保持现状。
 
+## Android [0.175.2]
+
+- 发布 Android 正式版，支持从旧版和 Beta 覆盖升级，保留连接、主题与聊天设置。
+- 正式版用户可通过“检查更新”获取此版本。
+
 ## Android [0.175.2-beta.1]
 
 - 发布 Android 公开测试包，支持扫码、粘贴配对链接或从相册选择二维码连接电脑。

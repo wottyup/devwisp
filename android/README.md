@@ -19,7 +19,7 @@ cd android
 ANDROID_HOME=/path/to/android-sdk ./gradlew assembleDebug
 ```
 
-APK 输出在 `app/build/outputs/apk/debug/devwisp-android-<版本号>-debug.apk`。当前 Beta 沿用历史测试包的签名和文件命名，以支持覆盖升级；构建时必须使用原有签名密钥。正式 release 签名需另行规划迁移，不能直接替换已发布 Beta 的签名。
+开发 APK 输出在 `app/build/outputs/apk/debug/devwisp-android-<版本号>-debug.apk`。正式发布使用 `:app:testReleaseUnitTest :app:assembleRelease`，并用原有签名密钥签署 release APK；确认包不可调试后发布为 `devwisp-android-<版本号>.apk`。所有发布包必须沿用已安装版本的包名与签名，以支持覆盖升级并保留设置，不能直接更换签名。
 
 ## GitHub 更新
 
@@ -27,7 +27,7 @@ APK 输出在 `app/build/outputs/apk/debug/devwisp-android-<版本号>-debug.apk
 
 更新下载在 App 内显示进度、百分比和大小，可取消、收起或在失败后断点续传；收起后再次点击“检查更新”可恢复进度。下载和 GitHub 的资源重定向均不发送电脑配对凭据。完成后核对安装包大小和 GitHub 提供的 SHA-256，再打开 Android 系统安装界面。首次使用时可能需要允许 Dev Wisp 安装未知应用；安装仍由用户在系统界面确认。
 
-为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`；同一目标版本的 Beta 测试包递增 `-beta.N`。在版本标签为 `v<版本号>` 的 GitHub Release 附上 `devwisp-android-<版本号>-debug.apk`，确认上传完成且资源带有 SHA-256 摘要后再公开，Beta 标记为 Pre-release。随后更新官网 DevWisp 项目的版本信息；`download_url` 留空时使用对应 GitHub 附件，填写 HTTPS 镜像地址时安装包也必须匹配 GitHub 的大小和摘要。历史安装包不要覆盖，同版本重打包不会提示更新；仅本地打包、创建 GitHub 草稿或发布 Release 而未登记官网版本，都不能完成新版提示的发布流程。
+为 App 发布可检测的新包时，必须同时递增 `versionName` 和 `versionCode`。正式版不带 `-dev.N` 或 `-beta.N` 后缀，GitHub Release 不勾选 Pre-release，并设为 Latest；仅在明确发布测试版时使用测试后缀和 Pre-release。发布正式 APK 时，为兼容已安装客户端，另附字节完全相同的 `devwisp-android-<版本号>-debug.apk`；此兼容附件的名称不代表构建类型。版本标签使用 `v<版本号>`，确认附件上传完成且资源带有 SHA-256 摘要后再公开。随后更新官网 DevWisp 项目的版本信息；`download_url` 留空时使用对应 GitHub 附件，填写 HTTPS 镜像地址时安装包也必须匹配 GitHub 的大小和摘要。历史安装包不要覆盖，同版本重打包不会提示更新；仅本地打包、创建 GitHub 草稿或发布 Release 而未登记官网版本，都不能完成新版提示的发布流程。
 
 ## 聊天文件下载
 
