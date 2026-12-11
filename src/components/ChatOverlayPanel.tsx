@@ -29,6 +29,7 @@ export function ChatOverlayPanel({ layoutKey, initialPlacement = 'center', docke
   if (!docked) return <Drawer open={!hidden} placement={initialPlacement} title={ariaLabel} backdropLabel={backdropLabel}
     className={`app-drawer--panel ${className}`} defaultWidth={layoutKey === 'file-preview' ? 960 : 900}
     widthStorageKey={`devwisp.drawer-width.${layoutKey}.v1`} maximizable closeButtonRef={closeButtonRef}
+    freeformStorageKey={layoutKey === 'terminal' ? 'devwisp:chat-overlay-layout:terminal' : undefined}
     onClose={onClose} onEscape={onEscape} onKeyDown={onKeyDown} onPointerDown={onPanelPointerDown}
     header={<div className="chat-overlay-panel__heading">{header}</div>}
     footer={footer === undefined ? undefined : <div className="chat-overlay-panel__footer">{footer}</div>}>

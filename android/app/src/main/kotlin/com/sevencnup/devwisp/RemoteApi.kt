@@ -2,6 +2,7 @@ package com.sevencnup.devwisp
 
 import android.net.Uri
 import android.os.SystemClock
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,7 +13,38 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
+
+internal class RemoteApiCancellation {
+    private val lock = Any()
+    private var activeCall: Call? = null
+    private var cancelled = false
+
+    val isCancelled: Boolean get() = synchronized(lock) { cancelled }
+
+    fun cancel() {
+        val call = synchronized(lock) {
+            cancelled = true
+            activeCall.also { activeCall = null }
+        }
+        call?.cancel()
+    }
+
+    fun attach(call: Call) {
+        val cancelNow = synchronized(lock) {
+            if (cancelled) true else {
+                activeCall = call
+                false
+            }
+        }
+        if (cancelNow) call.cancel()
+    }
+
+    fun throwIfCancelled() {
+        if (isCancelled) throw InterruptedIOException("Request cancelled")
+    }
+}
 
 internal class RemoteApiException(
     val statusCode: Int,
@@ -22,6 +54,7 @@ internal class RemoteApiException(
 internal class RemoteApi(
     private val endpoint: String,
     private val token: String? = null,
+    private val cancellation: RemoteApiCancellation? = null,
 ) {
     fun get(path: String): JSONObject = request("GET", path)
 
@@ -108,15 +141,19 @@ internal class RemoteApi(
             "DELETE" -> builder.delete()
             else -> builder.method(method, body ?: ByteArray(0).toRequestBody(null))
         }
+        cancellation?.throwIfCancelled()
+        val call = networkClient.newCall(builder.build())
+        cancellation?.attach(call)
         return try {
             val sentMs = SystemClock.elapsedRealtime()
-            networkClient.newCall(builder.build()).execute().also { response ->
+            call.execute().also { response ->
                 val receivedMs = SystemClock.elapsedRealtime()
                 if (response.isSuccessful && response.cacheResponse == null && response.header("Age") == null) {
                     serverClock.observe(endpoint, response.header("Date"), sentMs, receivedMs)
                 }
             }
         } catch (error: IOException) {
+            if (cancellation?.isCancelled == true) throw error
             throw IOException("无法连接电脑网页服务，请检查手机网络或远程连接。", error)
         }
     }

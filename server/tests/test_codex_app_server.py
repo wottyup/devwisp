@@ -774,6 +774,44 @@ class CodexAppServerSandboxPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"type": "notLoaded"}, result["status"])
         app_server.request.assert_awaited_once_with("thread/read", {"threadId": "disk-1", "includeTurns": False})
 
+    async def test_compact_history_keeps_observed_completion_after_browser_refresh(self) -> None:
+        app_server = CodexAppServer("codex", Path.cwd())
+        history = {"id": "chat", "status": {"type": "inProgress"}, "turns": [
+            {"id": "finished", "status": "inProgress", "items": [
+                {"id": "answer", "type": "agentMessage", "text": "Previous reply"},
+            ]},
+        ]}
+        app_server._history.read_thread = Mock(return_value=history)
+        app_server.request = AsyncMock(side_effect=AssertionError("No full native snapshot needed"))
+        # Reconnection may deliver completion without this server seeing start.
+        await app_server._handle_message({"method": "turn/completed", "params": {
+            "threadId": "chat", "turn": {"id": "finished", "status": "completed", "completedAt": 123},
+        }})
+
+        for _ in range(2):
+            restored = await app_server.read_thread("chat", compact=True)
+            self.assertEqual(restored["turns"][0]["status"], "completed")
+            self.assertEqual(restored["turns"][0]["completedAt"], 123)
+            self.assertEqual(restored["status"], {"type": "idle"})
+            self.assertEqual(len(restored["turns"][0]["items"]), 1)
+        self.assertEqual(history["turns"][0]["status"], "inProgress")
+        app_server.request.assert_not_awaited()
+
+    async def test_late_completion_does_not_close_a_newer_restored_turn(self) -> None:
+        app_server = CodexAppServer("codex", Path.cwd())
+        app_server._active_turn_ids["chat"] = "new"
+        app_server._history.read_thread = Mock(return_value={"id": "chat", "status": {"type": "active"}, "turns": [
+            {"id": "old", "status": "inProgress", "items": []},
+            {"id": "new", "status": "inProgress", "items": []},
+        ]})
+        await app_server._handle_message({"method": "turn/completed", "params": {
+            "threadId": "chat", "turn": {"id": "old", "status": "completed"},
+        }})
+        restored = await app_server.read_thread("chat", compact=True)
+        self.assertEqual([turn["status"] for turn in restored["turns"]], ["completed", "inProgress"])
+        self.assertEqual(restored["status"], {"type": "active"})
+        self.assertEqual(await app_server._active_turn_id("chat"), "new")
+
     def test_configured_models_follow_codex_catalog_and_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             codex_home = Path(directory)

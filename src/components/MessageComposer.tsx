@@ -1,6 +1,6 @@
 import { Drawer } from './common/Drawer'
 import { isNewComposerDraft } from '../lib/composerScope'
-import { Check, ChevronDown, ChevronsUpDown, FileText, LoaderCircle, Menu, ShieldCheck, X } from './common/Icons'
+import { Check, ChevronDown, ChevronsUpDown, FileText, LoaderCircle, ShieldCheck, X } from './common/Icons'
 import { ComposerNewThread } from './ComposerNewThread'
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -19,7 +19,7 @@ import type { TranslationPreferences } from '../lib/translationPreferences'
 import { ImageAnnotationEditor, type ImageAnnotationTarget } from '../features/composer/annotation/ImageAnnotationEditor'
 import type { PreviewImage } from './ImagePreviewButton'
 import { composerKeyAction } from '../lib/composerShortcuts'
-import { devwispClient, type CodexDocumentAttachment, type CodexImageAttachment, type DeepSeekAgentPreset, type QueuedTranslationConfig } from '../lib/devwispClient'
+import { devwispClient, type CodexDocumentAttachment, type CodexImageAttachment, type QueuedTranslationConfig } from '../lib/devwispClient'
 import { documentExtensionOf, isSupportedDocumentFile, isSvgDocumentFile, maxDocumentFileSize, maxDocumentsPerTurn } from '../lib/documentAttachmentRules'
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
 import { invalidMessageQuote, maxMessageQuoteCharacters, readMessageQuote } from '../lib/messageQuote'
@@ -32,7 +32,6 @@ import { type ComposerHandle, type MessageComposerProps, type QueuedMessageEditP
 import { ComposerActions } from './ComposerActions'
 import { ComposerAttachments } from './ComposerAttachments'
 import { ComposerFileList } from './ComposerFileList'
-import { useComposerFloatingPosition } from './ComposerMenu'
 import { ComposerPreferences } from './ComposerPreferences'
 import { ComposerQueue } from './ComposerQueue'
 import { ComposerTokenUsage } from './ComposerTokenUsage'
@@ -179,6 +178,9 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   selectedDeepseekAgentPreset,
   deepseekAgentPresetLocked,
   deepseekAgentPresetsAvailable,
+  selectedDeepseekTeamEnabled,
+  deepseekTeamsAvailable,
+  onDeepseekTeamEnabledChange,
   selectedDeepseekPermissionMode,
   selectedClaudePermissionMode,
   temporaryPreferences,
@@ -278,19 +280,11 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const [endingQueuedMessageId, setEndingQueuedMessageId] = useState<string | null>(null)
   const [editingQueuedPreferences, setEditingQueuedPreferences] = useState<QueuedMessageEditPreferences | null>(null)
   const [openMenu, setOpenMenu] = useState<'model' | 'effort' | 'approval' | 'agent' | 'members' | null>(null)
-  const [mobileSettingsExpanded, setMobileSettingsExpanded] = useState(false)
-  const mobileSettingsExpandedRef = useRef(false)
-  const mobileSettingsRoot = useRef<HTMLDivElement>(null)
-  const mobileSettingsToggle = useRef<HTMLButtonElement>(null)
-  const mobileSettingsPanel = useRef<HTMLDivElement>(null)
-  const mobileSettingsPosition = useComposerFloatingPosition(mobileLayout && mobileSettingsExpanded, mobileSettingsToggle, mobileSettingsPanel)
   const [schedulePanelOpen, setSchedulePanelOpen] = useState(false)
   const [scheduleDateTime, setScheduleDateTime] = useState('')
   const scheduleButton = useRef<HTMLButtonElement>(null)
   const schedulePanel = useRef<HTMLDivElement>(null)
-  const mobileSettingsOwner = useId()
   const scheduleDateTimeInputId = useId()
-  mobileSettingsExpandedRef.current = mobileSettingsExpanded
   const composer = useRef<HTMLTextAreaElement>(null)
   const composerMounted = useRef(false)
   const draftRef = useRef(draft)
@@ -406,56 +400,18 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     openMenuRef.current = next
     setOpenMenu(next)
   }, [])
-  const closeMobileSettings = useCallback(() => {
-    mobileSettingsExpandedRef.current = false
-    setMobileSettingsExpanded(false)
-    changeOpenMenu(null)
-  }, [changeOpenMenu])
-  const toggleMobileSettings = useCallback(() => {
-    setSchedulePanelOpen(false)
-    if (mobileSettingsExpandedRef.current) closeMobileSettings()
-    else {
-      mobileSettingsExpandedRef.current = true
-      setMobileSettingsExpanded(true)
-    }
-  }, [closeMobileSettings])
+  const closeComposerPreferences = useCallback(() => changeOpenMenu(null), [changeOpenMenu])
 
   const toggleSchedulePanel = useCallback(() => {
-    closeMobileSettings()
+    closeComposerPreferences()
     if (schedulePanelOpen) {
       setSchedulePanelOpen(false)
       return
     }
     setScheduleDateTime((current) => current || localDateTimeInputValue(new Date(Date.now() + 5 * 60_000)))
     setSchedulePanelOpen(true)
-  }, [closeMobileSettings, schedulePanelOpen])
+  }, [closeComposerPreferences, schedulePanelOpen])
 
-
-  useEffect(() => {
-    if (!mobileLayout || !mobileSettingsExpanded) return
-    const closeOnOutside = (event: globalThis.PointerEvent) => {
-      const target = event.target
-      if (!(target instanceof Node) || mobileSettingsRoot.current?.contains(target)) return
-      const ownMenuPopover = Array.from(document.querySelectorAll<HTMLElement>('[data-mobile-settings-owner]'))
-        .some((popover) => popover.dataset.mobileSettingsOwner === mobileSettingsOwner && popover.contains(target))
-      if (!ownMenuPopover) closeMobileSettings()
-    }
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || openMenuRef.current) return
-      event.preventDefault()
-      closeMobileSettings()
-    }
-    document.addEventListener('pointerdown', closeOnOutside)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutside)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [closeMobileSettings, mobileLayout, mobileSettingsExpanded, mobileSettingsOwner])
-
-  useEffect(() => {
-    if (!mobileLayout && mobileSettingsExpandedRef.current) closeMobileSettings()
-  }, [closeMobileSettings, mobileLayout])
 
   const updateDraft = useCallback((next: string | ((current: string) => string)) => {
     const value = typeof next === 'function' ? next(draftRef.current) : next
@@ -1163,10 +1119,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       if (draftScope === targetScope) updateDraft(unassignedDraft)
     },
     closeOpenMenu() {
-      if (!openMenuRef.current && !mobileSettingsExpandedRef.current && !schedulePanelOpen && !fileChangeSummaryExpanded) return false
+      if (!openMenuRef.current && !schedulePanelOpen && !fileChangeSummaryExpanded) return false
       setExpandedFileChangesKey(null)
       setSchedulePanelOpen(false)
-      closeMobileSettings()
+      closeComposerPreferences()
       return true
     },
     cancelQueuedEdit() {
@@ -1174,7 +1130,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       if (!sendingRef.current) void finishQueuedEdit()
       return true
     },
-  }), [closeMobileSettings, draftScope, fileChangeSummaryExpanded, imagesReady, modelSupportsImages, onEndQueuedEdit, readingDocuments, readingImages, schedulePanelOpen, updateAttachedImages, updateDraft])
+  }), [closeComposerPreferences, draftScope, fileChangeSummaryExpanded, imagesReady, modelSupportsImages, onEndQueuedEdit, readingDocuments, readingImages, schedulePanelOpen, updateAttachedImages, updateDraft])
 
   useEffect(() => {
     if (draftSaveTimer.current !== undefined) window.clearTimeout(draftSaveTimer.current)
@@ -1281,7 +1237,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const canSend = (draft.trim().length > 0 || attachedDocuments.length > 0 || attachedImages.length > 0)
     && !attachedDocuments.some(invalidMessageQuote) && readyToSubmit
   const keyboardSendSettings = JSON.stringify([selectedModel, selectedEffort, selectedApprovalPolicy,
-    selectedClaudePermissionMode, selectedDeepseekAgentPreset, selectedDeepseekPermissionMode,
+    selectedClaudePermissionMode, selectedDeepseekAgentPreset, selectedDeepseekPermissionMode, selectedDeepseekTeamEnabled,
     webTools.search, webTools.fetch, activeTranslation.enabled, activeTranslation.provider,
     translationProfileId, activeTranslation.style, translationRevision, temporaryPreferences])
   const canAttachFiles = (editingQueuedMessageId ? !sending : canCompose) && attachmentJobsReady && !stagingAttachments && !readingDocuments && !readingImages
@@ -1306,9 +1262,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const composerReasoningOptions = showCodexPreferences
     ? editingQueuedMessageId ? reasoningOptionsByModel[composerSelectedModel]?.options ?? reasoningOptions : reasoningOptions
     : claudeEffortOptions
-  const nextPermissionMenu = canConfigure && !editingQueuedMessageId && (showCodexPreferences
-    ? !approvalPolicyUpdating && authorizationOptions.length > 0
-    : claudePermissionModeOptions.length > 0) ? 'approval' : null
   const changeComposerModel = useCallback((model: string) => {
     if (!editingQueuedMessageIdRef.current) {
       onModelChange(model)
@@ -1328,13 +1281,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       return { ...current, model, effort }
     })
   }, [onModelChange, reasoningOptionsByModel, selectedEffort, showCodexPreferences])
-  const selectComposerModel = useCallback((model: string) => {
-    changeComposerModel(model)
-    const nextReasoningOptions = showCodexPreferences
-      ? reasoningOptionsByModel[model]?.options ?? reasoningOptions
-      : claudeEffortOptions
-    changeOpenMenu(nextReasoningOptions.length > 0 ? 'effort' : nextPermissionMenu)
-  }, [changeComposerModel, changeOpenMenu, claudeEffortOptions, nextPermissionMenu, reasoningOptions, reasoningOptionsByModel, showCodexPreferences])
   const changeComposerEffort = useCallback((effort: string) => {
     if (!editingQueuedMessageIdRef.current) {
       onEffortChange(effort)
@@ -1344,14 +1290,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       ? { ...current, effort }
       : { ...current, claudeEffort: effort })
   }, [onEffortChange, showCodexPreferences])
-  const selectComposerEffort = useCallback((effort: string) => {
-    changeComposerEffort(effort)
-    changeOpenMenu(nextPermissionMenu)
-  }, [changeComposerEffort, changeOpenMenu, nextPermissionMenu])
-  const selectComposerAgent = useCallback((preset: DeepSeekAgentPreset) => {
-    onDeepseekAgentPresetChange(preset)
-    changeOpenMenu(modelOptions.length > 0 ? 'model' : composerReasoningOptions.length > 0 ? 'effort' : nextPermissionMenu)
-  }, [changeOpenMenu, composerReasoningOptions.length, modelOptions.length, nextPermissionMenu, onDeepseekAgentPresetChange])
   const fileChangeSummaryTotals = fileChangeSummary ? (
     <>
       <FileText size={12} aria-hidden="true" />
@@ -1642,6 +1580,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         model: showCodexPreferences ? selectedModel || undefined : undefined,
         effort: showCodexPreferences ? selectedEffort || undefined : undefined,
         deepseekAgentPreset: composerEngine === 'deepseek-harness' ? selectedDeepseekAgentPreset : undefined,
+        deepseekTeamEnabled: composerEngine === 'deepseek-harness' && deepseekTeamsAvailable ? selectedDeepseekTeamEnabled : undefined,
         deepseekPermissionMode: composerEngine === 'deepseek-harness' ? selectedDeepseekPermissionMode : undefined,
         approvalPolicy: showCodexPreferences ? selectedApprovalPolicy : undefined,
         claudeModel: !showCodexPreferences && selectedModel !== 'default' ? selectedModel : undefined,
@@ -2073,10 +2012,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   }
 
   const agentOptions = [
-    { value: 'standard', label: 'Standard', description: ui('标准开发工具、技能与工作流') },
+    { value: 'standard', label: ui('标准'), description: ui('标准开发工具、技能与工作流') },
     { value: 'ptc', label: 'PTC', description: ui('通过代码编排工具调用') },
-    { value: 'minimal', label: 'Minimal', description: ui('精简工具与原生终端') },
-    { value: 'cordis', label: 'Creator', description: ui('Cordis 插件开发与运行时检查') },
+    { value: 'minimal', label: ui('精简'), description: ui('精简工具与原生终端') },
+    { value: 'cordis', label: ui('创作者'), description: ui('Cordis 插件开发与运行时检查') },
     ...(selectedDeepseekAgentPreset === 'legacy' ? [{ value: 'legacy', label: ui('旧版 SDK') }] : []),
   ]
   const preferenceMenus = <ComposerPreferences {...{
@@ -2085,7 +2024,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     authorizationOptions,
     canCompose,
     canConfigure,
-    changeOpenMenu,
     claudeModelOptions,
     claudePermissionModeOptions,
     composerEngine,
@@ -2094,20 +2032,25 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     composerSelectedModel,
     deepseekAgentPresetLocked,
     deepseekAgentPresetsAvailable,
+    selectedDeepseekTeamEnabled,
+    deepseekTeamsAvailable,
+    onDeepseekTeamEnabledChange,
+    isRunning,
     editingQueuedMessageId,
-    mobileLayout,
-    mobileSettingsExpanded,
-    mobileSettingsOwner,
     modelOptions,
     onApprovalPolicyChange,
     onClaudePermissionModeChange,
     onDeepseekPermissionModeChange,
-    openMenu,
+    open: openMenu !== null,
+    onOpenChange: (open: boolean) => {
+      if (open) setSchedulePanelOpen(false)
+      changeOpenMenu(open ? 'model' : null)
+    },
     portalTheme,
     portalThemeStyle,
-    selectComposerAgent,
-    selectComposerEffort,
-    selectComposerModel,
+    onAgentChange: onDeepseekAgentPresetChange,
+    onEffortChange: changeComposerEffort,
+    onModelChange: changeComposerModel,
     selectedApprovalPolicy,
     selectedClaudePermissionMode,
     selectedDeepseekAgentPreset,
@@ -2115,6 +2058,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     showCodexPreferences,
     temporaryPreferences,
     temporaryPreferencesToggle,
+    webTools: <ComposerWebTools token={token} engine={composerEngine} harnessPreset={composerEngine === 'deepseek-harness' ? selectedDeepseekAgentPreset : undefined} policy={webTools} onChange={onWebToolsChange} onAvailabilityChange={setWebToolsAvailability} acceptedWebTools={acceptedWebTools} acceptedWebToolsContext={acceptedWebToolsContext} disabled={Boolean(editingQueuedMessageId)} continuationPending={continuationPending} />,
   }} />
 
   const settingsMenus = <>
@@ -2149,7 +2093,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                 onClick={(event) => {
                   changeOpenMenu(null)
                   setSchedulePanelOpen(false)
-                  closeMobileSettings()
+                  closeComposerPreferences()
                   setExpandedFileChangesKey(fileChangeSummaryExpanded ? null : fileChangeSummaryKey ?? fileChangeFilesId)
                   if (!fileChangeSummaryExpanded && event.detail === 0) requestAnimationFrame(() => fileChangePanel.current?.focus({ preventScroll: true }))
                 }}
@@ -2159,7 +2103,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
               </button>
               {createPortal(
                 <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents', font: fileChangeAnchor.current ? getComputedStyle(fileChangeAnchor.current).font : undefined, '--chat-font-size': fileChangeAnchor.current ? getComputedStyle(fileChangeAnchor.current).fontSize : undefined } as CSSProperties}>
-                  <Drawer open={fileChangeSummaryExpanded} placement="anchor" anchorRef={fileChangeAnchor} anchorComposerWidthRatio={mobileLayout ? .9 : undefined} id={fileChangeFilesId} title={uiFormat('本次已编辑 {0} 个文件', fileChangeSummary!.files.length)} closeLabel={ui('收起文件明细')}
+                  <Drawer open={fileChangeSummaryExpanded} placement="anchor" anchorRef={fileChangeAnchor} anchorComposerWidthRatio={mobileLayout ? .9 : undefined} anchorAlignToComposerEnd id={fileChangeFilesId} title={uiFormat('本次已编辑 {0} 个文件', fileChangeSummary!.files.length)} closeLabel={ui('收起文件明细')}
                     returnFocusRef={fileChangeAnchor} onClose={() => setExpandedFileChangesKey(null)} className="app-drawer--panel" defaultWidth={440}>
                   <div ref={fileChangePanel} className="composer-file-change-popover" tabIndex={-1}>
                     <div className="composer-file-change-summary__files" aria-label={ui('各文件增删行数')}>
@@ -2302,23 +2246,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         <div className="message-composer__footer">
           <div className="composer-footer-start">
             <ComposerNewThread engine={composerEngine} disabled={createThreadDisabled || sending || Boolean(editingQueuedMessageId)} title={createThreadTitle} unavailable={createThreadUnavailable} onCreate={onCreateThread} theme={portalTheme} themeStyle={portalThemeStyle} contextKey={`${draftScope}:${submissionTarget ?? ''}:${activePane}`} />
-            <div className={`composer-preferences${mobileLayout ? ' composer-preferences--mobile' : ''}`} ref={mobileSettingsRoot}>
-              {!showModelPreferences ? null : mobileLayout ? <>
-                <button ref={mobileSettingsToggle} className="composer-new-thread-button composer-settings-toggle" type="button" onClick={toggleMobileSettings} aria-label={mobileSettingsExpanded ? ui('关闭对话设置') : ui('打开对话设置')} aria-expanded={mobileSettingsExpanded}>
-                  {mobileSettingsExpanded ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
-                </button>
-                {mobileSettingsExpanded ? createPortal(
-                  <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents' }}>
-                    <div ref={mobileSettingsPanel} className="composer-menu__popover composer-menu__popover--floating composer-preferences__mobile-panel" role="group" aria-label={ui("对话设置")} data-mobile-settings-owner={mobileSettingsOwner} style={mobileSettingsPosition ?? { visibility: 'hidden' }}>
-                      <div className="composer-preferences__controls">{settingsMenus}</div>
-                    </div>
-                  </div>,
-                  document.body,
-                ) : null}
-              </> : <div className="composer-preferences__controls">{settingsMenus}</div>}
+            <div className="composer-preferences">
+              {settingsMenus}
               <span className="composer-hint">{imagesReady ? <ShieldCheck size={14} /> : <LoaderCircle className="spin" size={14} />}{!imagesReady ? ui('正在恢复待发送图片…') : editingQueuedMessageId ? ui('Enter 确定 · Shift+Enter 换行') : continuationPending ? (continuationHint ?? ui('继续会另起一轮；再次 Esc 取消续接')) : ui('Enter 发送 · Shift+Enter 换行')}</span>
             </div>
-            <ComposerWebTools token={token} engine={composerEngine} harnessPreset={composerEngine === 'deepseek-harness' ? selectedDeepseekAgentPreset : undefined} policy={webTools} onChange={onWebToolsChange} onAvailabilityChange={setWebToolsAvailability} acceptedWebTools={acceptedWebTools} acceptedWebToolsContext={acceptedWebToolsContext} disabled={Boolean(editingQueuedMessageId)} continuationPending={continuationPending} />
           </div>
           <ComposerActions {...{
             attachSelectedFiles,

@@ -1,10 +1,11 @@
 import { Drawer as DrawerPrimitive } from '@animate-ui/react/primitives/base-ui/drawer'
-import { Maximize2, Minimize2, X } from './Icons'
+import { Maximize2, Minimize2, Move, X } from './Icons'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { beginOverlayInteraction } from '../../lib/overlayInteraction'
 import { ui, uiFormat, useUiLanguage } from '../../lib/uiLanguage'
 import './Drawer.css'
 import { useAnchoredOverlayPosition } from './useAnchoredOverlayPosition'
+import { freeformEdges, useFreeformDrawer } from './useFreeformDrawer'
 
 interface DrawerProps {
   open: boolean
@@ -13,6 +14,7 @@ interface DrawerProps {
   placement?: 'right' | 'center' | 'top' | 'anchor'
   anchorRef?: RefObject<HTMLElement | null>
   anchorComposerWidthRatio?: number
+  anchorAlignToComposerEnd?: boolean
   containerRef?: RefObject<HTMLElement | null>
   triggerRef?: RefObject<HTMLElement | null>
   returnFocusRef?: RefObject<HTMLElement | null>
@@ -32,6 +34,7 @@ interface DrawerProps {
   onPointerDown?: (event: PointerEvent<HTMLElement>) => void
   className?: string
   widthStorageKey?: string
+  freeformStorageKey?: string
   onClose: () => void
   onEscape?: () => void
 }
@@ -53,7 +56,7 @@ const stack: Array<{ id: symbol; priority: number; update: (index: number, top: 
 function updateStack() { stack.sort((a, b) => a.priority - b.priority); stack.forEach((entry, index) => entry.update(index, index === stack.length - 1)) }
 
 /** Shared utility panel with right, centered, top and opener-anchored placements. */
-export function Drawer({ open, title, children, placement = 'right', anchorRef, anchorComposerWidthRatio, containerRef, triggerRef, returnFocusRef, initialFocusRef, closeButtonRef, id, header, footer, defaultWidth = defaultDrawerWidth, maximizable = false, layerPriority = 0, backdropLabel, closeLabel, closeDisabled = false, onCloseComplete, onKeyDown, onPointerDown, className = '', widthStorageKey, onClose, onEscape }: DrawerProps) {
+export function Drawer({ open, title, children, placement = 'right', anchorRef, anchorComposerWidthRatio, anchorAlignToComposerEnd = false, containerRef, triggerRef, returnFocusRef, initialFocusRef, closeButtonRef, id, header, footer, defaultWidth = defaultDrawerWidth, maximizable = false, layerPriority = 0, backdropLabel, closeLabel, closeDisabled = false, onCloseComplete, onKeyDown, onPointerDown, className = '', widthStorageKey, freeformStorageKey, onClose, onEscape }: DrawerProps) {
   const language = useUiLanguage()
   const internalCloseButton = useRef<HTMLButtonElement>(null)
   const closeButton = closeButtonRef ?? internalCloseButton
@@ -72,8 +75,10 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
   const [order, setOrder] = useState({ index: 0, top: true })
   const [expanded, setExpanded] = useState(false)
   const popup = useRef<HTMLDivElement>(null)
+  const freeform = useFreeformDrawer(open, freeformStorageKey, popup)
+  const maximized = freeform.enabled ? freeform.maximized : expanded
   const anchored = placement === 'anchor'
-  const anchorPosition = useAnchoredOverlayPosition(open && anchored && Boolean(containerRef || portalTarget), anchorRef, popup, defaultWidth, anchorComposerWidthRatio)
+  const anchorPosition = useAnchoredOverlayPosition(open && anchored && Boolean(containerRef || portalTarget), anchorRef, popup, defaultWidth, anchorComposerWidthRatio, anchorAlignToComposerEnd)
   useEffect(() => {
     if (!open || !anchored) return
     const outside = (event: globalThis.PointerEvent) => {
@@ -171,6 +176,7 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
   const popupStyle: CSSProperties & { '--app-drawer-width': string } = {
     '--app-drawer-width': expanded ? 'calc(100vw - 16px)' : `${widthStorageKey ? width : defaultWidth}px`,
     ...(anchored ? anchorPosition ?? { visibility: 'hidden' } : {}),
+    ...(freeform.enabled ? freeform.style : {}),
   }
   return <><div ref={host} className="app-drawer__host" /><DrawerPrimitive.Root open={open} swipeDirection="right" modal={false} disablePointerDismissal onOpenChangeComplete={next => { if (!next) onCloseComplete?.() }}
     onOpenChange={(next, details) => {
@@ -179,6 +185,7 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
       if (!order.top || closeDisabled) { details.cancel(); return }
       if (details.reason === 'escape-key' && details.event.target instanceof Element && details.event.target.closest('dialog[open]')) { details.cancel(); return }
       if (drag.current) { details.cancel(); finishResize(); return }
+      if (freeform.gesture.current) { details.cancel(); freeform.finish(); return }
       if (details.reason === 'escape-key' && onEscape) {
         details.cancel()
         onEscape()
@@ -190,11 +197,11 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
       {!anchored ? <DrawerPrimitive.Backdrop className="app-drawer__backdrop" transition={enterTransition} exitTransition={exitTransition}
         style={{ zIndex: 29 + order.index * 2 }} onClick={() => { if (order.top && !closeDisabled) onClose() }} aria-label={backdropLabel ?? uiFormat('关闭{0}', title)} /> : null}
       <DrawerPrimitive.Viewport className="app-drawer__viewport" data-placement={placement} style={{ zIndex: 30 + order.index * 2 }}>
-        <DrawerPrimitive.Popup ref={popup} id={id} aria-label={title} aria-labelledby="" className={`app-drawer app-drawer--${placement} ${className}`} data-maximized={expanded ? '' : undefined} initialFocus={initialFocusRef ?? closeButton} finalFocus={anchored ? () => outsideAnchorClose.current ? false : (returnFocusRef ?? triggerRef ?? returnFocus).current : returnFocusRef ?? triggerRef ?? returnFocus}
+        <DrawerPrimitive.Popup ref={popup} id={id} aria-label={title} aria-labelledby="" className={`app-drawer app-drawer--${placement} ${className}`} data-freeform={freeform.enabled ? '' : undefined} data-maximized={maximized ? '' : undefined} initialFocus={initialFocusRef ?? closeButton} finalFocus={anchored ? () => outsideAnchorClose.current ? false : (returnFocusRef ?? triggerRef ?? returnFocus).current : returnFocusRef ?? triggerRef ?? returnFocus}
           onKeyDown={onKeyDown} onPointerDown={onPointerDown}
           style={popupStyle}
           transition={enterTransition} exitTransition={exitTransition}>
-          {widthStorageKey && !expanded && !anchored ? <div className="app-drawer__resize" role="separator" tabIndex={0}
+          {widthStorageKey && !expanded && !anchored && !freeform.enabled ? <div className="app-drawer__resize" role="separator" tabIndex={0}
             aria-label={language === 'en' ? `Resize ${title} width` : `调整${title}宽度`} aria-orientation="vertical"
             aria-valuemin={minimumWidth} aria-valuemax={maximumWidth} aria-valuenow={width} aria-valuetext={`${width}px`}
             onDoubleClick={resetWidth}
@@ -227,9 +234,20 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
               event.preventDefault(); event.stopPropagation()
               saveWidth(Math.max(minimumWidth, Math.min(maximumWidth, next)))
             }} /> : null}
-          <header className="app-drawer__header">
+          {freeform.enabled && !maximized ? freeformEdges.map(edge => <div key={edge} className={`app-drawer__freeform-resize app-drawer__freeform-resize--${edge}`} data-edge={edge} role="separator" tabIndex={0}
+            aria-label={language === 'en' ? `Resize ${title} ${edge}` : `调整${title}大小（${({ top: '上边', 'top-right': '右上角', right: '右边', 'bottom-right': '右下角', bottom: '下边', 'bottom-left': '左下角', left: '左边', 'top-left': '左上角' })[edge]}）`}
+            aria-orientation={edge === 'top' || edge === 'bottom' ? 'horizontal' : 'vertical'}
+            aria-valuenow={edge === 'top' || edge === 'bottom' ? freeform.rect.height : freeform.rect.width} aria-valuetext={`${Math.round(freeform.rect.width)} × ${Math.round(freeform.rect.height)}px`}
+            onPointerDownCapture={event => freeform.begin(event, edge)} onPointerMove={freeform.move}
+            onPointerUp={() => freeform.finish()} onPointerCancel={() => freeform.finish()} onLostPointerCapture={() => freeform.finish()}
+            onKeyDown={event => freeform.keyboard(event, edge)} />) : null}
+          <header className="app-drawer__header"
+            onPointerDownCapture={event => freeform.begin(event, 'move')} onPointerMove={freeform.move}
+            onPointerUp={() => freeform.finish()} onPointerCancel={() => freeform.finish()} onLostPointerCapture={() => freeform.finish()}>
+            {freeform.enabled ? <button className="icon-button app-drawer__move" type="button" data-freeform-move disabled={maximized} aria-label={ui('移动浮窗')} data-tooltip={ui('拖动标题栏移动浮窗')}
+              onKeyDown={event => freeform.keyboard(event, 'move')}><Move size={16} /></button> : null}
             <DrawerPrimitive.Title render={<div />} className="app-drawer__title">{header ?? title}</DrawerPrimitive.Title>
-            {maximizable && !anchored ? <button className="icon-button app-drawer__expand" type="button" onClick={() => setExpanded(value => !value)} aria-label={ui(expanded ? '还原浮窗' : '铺满窗口')} data-tooltip={ui(expanded ? '还原浮窗' : '铺满窗口')}>{expanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button> : null}
+            {maximizable && !anchored ? <button className="icon-button app-drawer__expand" type="button" onClick={() => freeform.enabled ? freeform.toggleMaximized() : setExpanded(value => !value)} aria-label={ui(maximized ? '还原浮窗' : '铺满窗口')} data-tooltip={ui(maximized ? '还原浮窗' : '铺满窗口')}>{maximized ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button> : null}
             <DrawerPrimitive.Close ref={closeButton} disabled={closeDisabled} className="icon-button app-drawer__close" aria-label={closeLabel ?? uiFormat('关闭{0}', title)} data-tooltip={ui('关闭')}>
               <X size={18} />
             </DrawerPrimitive.Close>

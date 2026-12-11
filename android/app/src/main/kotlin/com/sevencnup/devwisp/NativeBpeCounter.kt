@@ -8,6 +8,12 @@ import java.util.zip.GZIPInputStream
 
 /** Same o200k_base vocabulary as the web worker; used only for estimated receive speed. */
 internal class NativeBpeCounter(input: InputStream) {
+    companion object {
+        // A .gz asset is unpacked and renamed by Android's asset merger. Keep
+        // the gzip bytes under a neutral suffix so AssetManager can open them.
+        const val ASSET_PATH = "tokenizer/o200k_base.bpe"
+    }
+
     private class Bytes(val data: ByteArray) {
         override fun hashCode() = data.contentHashCode()
         override fun equals(other: Any?) = other is Bytes && data.contentEquals(other.data)
@@ -18,7 +24,9 @@ internal class NativeBpeCounter(input: InputStream) {
         DataInputStream(GZIPInputStream(input)).use { stream ->
             val expression = ByteArray(stream.readInt().also { require(it in 1..16_384) })
             stream.readFully(expression)
-            pattern = Pattern.compile(String(expression, Charsets.UTF_8), Pattern.UNICODE_CHARACTER_CLASS)
+            // Android's ICU regex is Unicode-aware already and rejects the JVM-only
+            // UNICODE_CHARACTER_CLASS flag with IllegalArgumentException.
+            pattern = Pattern.compile(String(expression, Charsets.UTF_8))
             val size = stream.readInt().also { require(it in 1..250_000) }
             repeat(size) {
                 val length = stream.readInt().also { require(it in 1..1024) }

@@ -82,6 +82,7 @@ class TerminalHandoffBroker:
         self._input_locks: dict[str, asyncio.Lock] = {}
         self._manual_input_until: dict[str, float] = {}
         self._terminals: dict[str, TerminalSession] = {}
+        self._terminal_sessions: dict[str, list[TerminalSession]] = {}
         self._tcp_address: tuple[str, int] | None = None
         self._token = secrets.token_hex(32)
 
@@ -91,16 +92,43 @@ class TerminalHandoffBroker:
                     'DEVWISP_TERMINAL_TOKEN': self._token}
         return {'DEVWISP_TERMINAL_SOCKET': str(self.socket_path)}
 
-    def attach_terminal(self, thread_id: str, terminal: TerminalSession) -> None:
+    def attach_terminal(
+        self,
+        thread_id: str,
+        terminal: TerminalSession,
+        *,
+        preserve_active_handoff: bool = False,
+    ) -> None:
         if os.name != 'nt':
             return
-        if self._terminals.get(thread_id) is not terminal:
+        sessions = self._terminal_sessions.setdefault(thread_id, [])
+        if terminal not in sessions:
+            sessions.append(terminal)
+        current = self._terminals.get(thread_id)
+        if current is terminal:
+            return
+        if thread_id in self._enabled and current is not None and preserve_active_handoff:
+            return
+        if thread_id in self._enabled:
             self._revoke(thread_id)
-            self._terminals[thread_id] = terminal
+        self._terminals[thread_id] = terminal
 
     def detach_terminal(self, thread_id: str, terminal: TerminalSession) -> None:
+        sessions = self._terminal_sessions.get(thread_id)
+        if sessions is None or terminal not in sessions:
+            return
+        sessions.remove(terminal)
         if self._terminals.get(thread_id) is terminal:
             self._revoke(thread_id)
+            self._select_latest_terminal(thread_id)
+        if not sessions:
+            self._terminal_sessions.pop(thread_id, None)
+
+    def _select_latest_terminal(self, thread_id: str) -> None:
+        sessions = self._terminal_sessions.get(thread_id, [])
+        if sessions:
+            self._terminals[thread_id] = sessions[-1]
+        else:
             self._terminals.pop(thread_id, None)
 
     async def start(self) -> None:
@@ -128,6 +156,7 @@ class TerminalHandoffBroker:
         self._probe_paused.clear()
         self._manual_input_until.clear()
         self._terminals.clear()
+        self._terminal_sessions.clear()
         self._contexts.clear()
         if self._server is not None:
             self._server.close()
@@ -196,6 +225,7 @@ class TerminalHandoffBroker:
                 self._enabled.add(thread_id)
             else:
                 self._revoke(thread_id)
+                self._select_latest_terminal(thread_id)
         return await self.status(thread_id)
 
     def _manual_input_active(self, thread_id: str) -> bool:
@@ -218,10 +248,18 @@ class TerminalHandoffBroker:
                 raise TerminalHandoffError("终端有尚未提交的手动输入，请在终端按回车或 Ctrl+C 后重试。")
             await asyncio.sleep(0.2)
 
-    async def write_manual_input(self, thread_id: str, value: str, write: Callable[[str], Awaitable[None]]) -> None:
+    async def write_manual_input(
+        self,
+        thread_id: str,
+        value: str,
+        write: Callable[[str], Awaitable[None]],
+        source_terminal: TerminalSession | None = None,
+    ) -> None:
         if not value:
             return
-        if thread_id not in self._enabled:
+        if thread_id not in self._enabled or (
+            source_terminal is not None and self._terminals.get(thread_id) is not source_terminal
+        ):
             await write(value)
             return
         submitted = "\r" in value or "\n" in value or value == "\x03"

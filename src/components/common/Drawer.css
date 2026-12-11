@@ -105,6 +105,33 @@
 .app-drawer__resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .app-drawer[data-resizing] { transition: none !important; }
 .app-drawer[data-resizing], .app-drawer[data-resizing] * { cursor: col-resize !important; user-select: none !important; }
+.app-drawer[data-freeform], .app-drawer[data-freeform][data-maximized] {
+  position: absolute; top: var(--freeform-y); left: var(--freeform-x);
+  width: var(--freeform-width); height: var(--freeform-height); max-width: none; max-height: none;
+  transform: none; transition: opacity .1s ease;
+}
+.app-drawer[data-freeform]:not([data-maximized]) > .app-drawer__header { cursor: grab; touch-action: none; }
+.app-drawer__move { flex: 0 0 auto; cursor: grab; }
+.app-drawer[data-moving], .app-drawer[data-moving] * { cursor: grabbing !important; user-select: none !important; }
+.app-drawer[data-freeform][data-moving] { will-change: transform; }
+/* SVG bar transforms invalidate layout even behind the terminal. Yield only
+   during a move gesture, then resume the existing animation automatically. */
+body:has(.app-drawer[data-freeform][data-moving]) .app-level-bars__bar { animation-play-state: paused !important; }
+.app-drawer[data-freeform][data-resizing] { cursor: var(--freeform-cursor) !important; }
+.app-drawer[data-freeform][data-resizing] * { cursor: inherit !important; user-select: none !important; }
+.app-drawer__freeform-resize { position: absolute; z-index: 5; touch-action: none; outline: none; }
+.app-drawer__freeform-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.app-drawer__freeform-resize--top { top: 0; left: 16px; right: 16px; height: 7px; cursor: ns-resize; }
+.app-drawer__freeform-resize--bottom { bottom: 0; left: 16px; right: 16px; height: 7px; cursor: ns-resize; }
+.app-drawer__freeform-resize--left { left: 0; top: 16px; bottom: 16px; width: 7px; cursor: ew-resize; }
+.app-drawer__freeform-resize--right { right: 0; top: 16px; bottom: 16px; width: 7px; cursor: ew-resize; }
+.app-drawer__freeform-resize:is([data-edge="top-left"], [data-edge="bottom-right"]) { width: 16px; height: 16px; cursor: nwse-resize; }
+.app-drawer__freeform-resize:is([data-edge="top-right"], [data-edge="bottom-left"]) { width: 16px; height: 16px; cursor: nesw-resize; }
+.app-drawer__freeform-resize--top-left { top: 0; left: 0; }
+.app-drawer__freeform-resize--top-right { top: 0; right: 0; }
+.app-drawer__freeform-resize--bottom-left { bottom: 0; left: 0; }
+.app-drawer__freeform-resize--bottom-right { bottom: 0; right: 0; }
+.app-drawer__freeform-resize--bottom-right::after { position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; opacity: .5; content: ''; }
 .app-drawer__viewport[hidden], .app-drawer__backdrop[hidden], .app-drawer[hidden] { display: none; }
 .app-drawer__viewport[data-closed], .app-drawer__backdrop[data-closed], .app-drawer[data-closed] { pointer-events: none; }
 

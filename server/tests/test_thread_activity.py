@@ -99,3 +99,42 @@ class LiveThreadActivityTests(unittest.TestCase):
         for index in range(100):
             self.event('item/started', item={'id': str(index), 'type': 'commandExecution'})
         self.assertEqual(len(self.cache.threads['worker']['items']), 80)
+
+    def test_failed_completion_is_retained_without_changing_native_history_or_replies(self):
+        self.cache.observe({'type': 'notification', 'method': 'turn/completed', 'params': {
+            'threadId': 'worker', 'turn': {'id': 'turn', 'status': 'failed', 'completedAt': 123,
+                                          'items': [{'type': 'agentMessage', 'text': 'private reply'}]}}}, None)
+        restored = self.cache.reconcile(self.native)
+        self.assertEqual(restored['turns'][0]['status'], 'failed')
+        self.assertEqual(restored['turns'][0]['completedAt'], 123)
+        self.assertEqual(self.native['turns'][0]['status'], 'inProgress')
+        self.assertNotIn('private reply', str(self.cache.finished))
+        self.native['turns'][0]['status'] = 'interrupted'
+        self.assertEqual(self.cache.reconcile(self.native)['turns'][0]['status'], 'interrupted')
+
+    def test_completion_cache_is_bounded_and_forgetting_a_thread_removes_its_facts(self):
+        for index in range(2100):
+            self.cache.observe({'type': 'notification', 'method': 'turn/completed', 'params': {
+                'threadId': 'worker', 'turn': {'id': str(index), 'status': 'completed'}}}, None)
+        self.assertEqual(len(self.cache.finished), 2048)
+        self.cache.observe({'type': 'notification', 'method': 'turn/completed', 'params': {
+            'threadId': 'other', 'turn': {'id': 'keep', 'status': 'completed'}}}, None)
+        self.cache.forget('worker')
+        self.assertEqual(list(self.cache.finished), [('other', 'keep')])
+
+    def test_completed_overlay_does_not_hide_a_newer_restored_running_turn(self):
+        self.event('turn/started', turn={'id': 'turn'})
+        self.event('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+        self.native['status'] = {'type': 'active'}
+        self.native['turns'].append({'id': 'new', 'status': 'inProgress', 'items': []})
+        restored = self.cache.overlay(self.native)
+        self.assertEqual([turn['status'] for turn in restored['turns']], ['completed', 'inProgress'])
+        self.assertEqual(restored['status'], {'type': 'active'})
+
+    def test_old_completed_overlay_does_not_clear_a_live_turn_missing_from_history(self):
+        self.event('turn/started', turn={'id': 'turn'})
+        self.event('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+        self.native['status'] = {'type': 'active'}
+        restored = self.cache.overlay(self.native, active_turn_id='new')
+        self.assertEqual(restored['turns'][0]['status'], 'completed')
+        self.assertEqual(restored['status'], {'type': 'active'})

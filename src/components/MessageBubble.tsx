@@ -83,6 +83,8 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
   const showCopyAction = !message.streaming && Boolean(message.text || message.documents?.length || message.images?.length)
   const quoteImages = useMemo(() => resendImageAttachments(message.images), [message.images])
   const resendImages = message.role === 'user' ? quoteImages : []
+  const operationSources = sourcesFromOperations(operations)
+  const visibleSources = sources?.length ? sources : operationSources.length ? operationSources : message.sources ?? []
   const resendingThisMessage = resendingMessageId === message.id
   const renderCopyAction = (displayedText: string, includeResend = false) => showCopyAction ? <div className="chat-message__actions">
     {includeResend ? <button className="chat-message__resend" type="button" onClick={() => void onResend(message)} disabled={!canResend || !resendImages || resendingMessageId !== null} aria-label={ui('重新发送')} data-tooltip={ui('重新发送')}><RefreshCw className={resendingThisMessage ? 'spin' : undefined} size={13} /></button> : null}
@@ -176,7 +178,7 @@ export const MessageBubble = memo(function MessageBubble({ token, cwd, translati
                   ? <AssistantTranslation token={token} text={translateAssistant ? completedAssistantText : message.text} preferences={translation} revision={translationRevision} streaming={Boolean(message.streaming)} questions={translateAssistant ? structuredQuestions ?? undefined : undefined} choiceEnabled={choiceEnabled} onUseChoices={onUseChoices} onSendChoices={onSendChoices} renderCopyAction={renderCopyAction} onToggleDetails={onToggleDetails} renderText={renderReplyText}>{translateAssistant ? renderReplyText(completedAssistantText) : bodyContent}</AssistantTranslation>
                   : bodyContent}
               <MessagePlanPreviews />
-              {message.role === 'assistant' && (showSources ?? showOperations) ? <WebSources sources={sources ?? sourcesFromOperations(operations)} /> : null}
+              {message.role === 'assistant' && (showSources ?? showOperations) ? <WebSources sources={visibleSources} /> : null}
               {originalUserText ? <details className="chat-message__alternate-text"><summary>{showTranslatedUser ? ui('查看中文原文') : ui('查看英文发送内容')}</summary><MessageContent text={showTranslatedUser ? originalUserText : message.text} hideStandaloneSeparators={false} preferWebUrlLabel={false} /></details> : null}
               {message.harness ? <HarnessTurnDetails value={message.harness} streaming={message.streaming} onToggleDetails={onToggleDetails} /> : null}
               {message.replyError ? <div className="chat-message__reply-error" role="status"><AlertTriangle size={13} aria-hidden="true" /><span>{uiMessage(message.replyError)}</span></div> : null}

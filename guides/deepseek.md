@@ -3,7 +3,7 @@
 **English** | [简体中文](deepseek.zh-CN.md)
 
 Use the official Harness runtime with DeepSeek or a compatible third-party API
-in individual, concurrent and team chats.
+in individual and concurrent chats, with optional agent teams.
 
 ## Setup
 
@@ -34,11 +34,17 @@ the backend also accepts `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL`.
 Save multiple provider profiles and add multiple models to each profile. Set a
 default model for new chats, then switch models from the chat selector as needed.
 **Save configuration** only stores edits; **Save and apply** switches the active
-provider from the next turn. Individual and team chats use the applied model list.
+provider from the next turn. Conversations use the applied model list.
 
 Before a new chat's first message, choose **Standard**, **PTC**, **Minimal** or
-**Creator** in the **Agent** menu. The agent stays fixed for that conversation;
+**Creator** under **Agent** in the combined **Model · Reasoning** menu. The agent stays fixed for that conversation;
 start a new chat to change it. Minimal does not offer plan mode.
+
+## Agent teams
+
+Open the combined **Model · Reasoning** button in the composer and turn on **Agent teams** directly in the main menu. The selection is remembered per conversation, defaults to off, and takes effect on the next send. Wait for the current reply to finish before switching. On desktop, hover over a category to see its options on the right. On mobile, tap a category.
+
+Standard, PTC, Creator, and legacy SDK conversations can coordinate subagents through the native Harness shared task board, including task ownership, dependencies, and progress. Minimal does not support agent teams. Board calls appear in the activity records. Turning teams off preserves existing tasks for later use. The model decides when delegation is useful; enabling teams may increase token usage.
 
 ## Permissions and remote tools
 

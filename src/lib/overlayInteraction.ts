@@ -1,5 +1,5 @@
 // Only defer presentation work. Incoming messages, tools and connections keep
-// running while a desktop window owns a pointer gesture.
+// running during window gestures and native file-browser scrolling.
 const activeGestures = new Set<symbol>()
 const listeners = new Set<() => void>()
 

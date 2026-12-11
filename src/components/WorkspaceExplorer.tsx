@@ -1,10 +1,11 @@
-import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, LayoutGrid, List, LoaderCircle, PanelRight, PanelsTopLeft, Pencil, Play, Plus, RefreshCw, ReplaceAll, RotateCcw, Scissors, Search, Terminal as TerminalIcon, Trash2, Upload, X } from './common/Icons'
+import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, LayoutGrid, List, LoaderCircle, PanelsTopLeft, Pencil, Play, Plus, RefreshCw, ReplaceAll, RotateCcw, Scissors, Search, Terminal as TerminalIcon, Trash2, Upload, X } from './common/Icons'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { copyTextToClipboard } from '../lib/clipboard'
 import type { WorkspaceSearchMatch } from '../lib/devwispClient'
 import { devwispClient, RemoteApiError, type CodexWorkspaceEntry, type CodexWorkspaceFile, type CodexWorkspaceImage, type CodexWorkspaceTree } from '../lib/devwispClient'
 import { isMobileLayout, mobileLayoutChangedEvent } from '../lib/mobileLayout'
+import { beginOverlayInteraction } from '../lib/overlayInteraction'
 import { isRunnableScriptPath } from '../lib/terminalPathCommand'
 import { letterSpacingStyle, themeRootStyle } from '../lib/themePreferences'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
@@ -181,6 +182,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   const desktop = useDesktopWorkspaceWindow()
   const floating = desktop && presentation === 'floating'
   const [view, setView] = useState<'list' | 'grid'>(() => readWorkspacePreference('view', 'list') === 'grid' ? 'grid' : 'list')
+  const [gridColumns, setGridColumns] = useState(1)
   const [gridDirectory, setGridDirectory] = useState('')
   useEffect(() => saveWorkspacePreference('view', view), [view])
   const [manualRoot, setManualRoot] = useState<string | null>(readWorkspaceExplorerRoot)
@@ -238,6 +240,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
   const restoreMobilePanelAfterPreview = useRef(false)
   const treeElement = useRef<HTMLDivElement>(null)
   const treeScrollIdleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const treeScrollRelease = useRef<(() => void) | null>(null)
   const viewStateCache = useRef(new Map<string, WorkspaceExplorerViewState>())
   const pendingScrollRestore = useRef<number | null>(null)
   const browsingRoot = manualRoot || cwd
@@ -258,9 +261,26 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     if (!manualRoot) setRootInput(cwd ?? '')
   }, [cwd, manualRoot])
 
+  const finishTreeScroll = useCallback(() => {
+    if (treeScrollIdleTimer.current !== null) clearTimeout(treeScrollIdleTimer.current)
+    treeScrollIdleTimer.current = null
+    treeElement.current?.removeAttribute('data-scrolling')
+    const release = treeScrollRelease.current
+    treeScrollRelease.current = null
+    release?.()
+  }, [])
+  // A hidden, replaced or unmounted tree must not leave reply presentation held.
+  useEffect(() => finishTreeScroll, [scopeKey, view, floating, collapsed, mobileOpen, workspaceSearchMode, finishTreeScroll])
+
   const measureTreeGroups = useCallback(() => {
     const tree = treeElement.current
-    if (!tree || !tree.getClientRects().length || !CSS.supports('content-visibility', 'auto')) return
+    if (!tree || !tree.getClientRects().length) return
+    const grid = tree.querySelector<HTMLElement>('.workspace-explorer__grid')
+    if (grid) {
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length
+      if (columns !== gridColumns) { setGridColumns(columns); return }
+    }
+    if (!CSS.supports('content-visibility', 'auto')) return
     const groups = Array.from(tree.querySelectorAll<HTMLElement>('.workspace-explorer__row-group'))
     // Measure natural heights in one batch. Guessed heights shift scroll positions in
     // themes with different fonts, and one auto-visibility boundary per file is costly.
@@ -270,7 +290,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
       group.style.setProperty('--workspace-tree-group-height', `${heights[index]}px`)
       group.setAttribute('data-measured', '')
     })
-  }, [])
+  }, [gridColumns])
 
   const treeDraftLayout = theme === 'retro' && isMobileLayout() ? draft : ''
   useLayoutEffect(() => {
@@ -303,7 +323,6 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
       window.removeEventListener('resize', scheduleMeasurement)
       document.fonts.removeEventListener('loadingdone', scheduleMeasurement)
       if (frame) cancelAnimationFrame(frame)
-      if (treeScrollIdleTimer.current !== null) clearTimeout(treeScrollIdleTimer.current)
     }
   }, [measureTreeGroups])
 
@@ -1161,6 +1180,18 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
     return groups
   }
 
+  function renderGridEntries(tree: CodexWorkspaceTree) {
+    const groups: ReactNode[] = []
+    // Align visibility boundaries with complete rows, including after resizing.
+    const groupSize = gridColumns * 4
+    for (let offset = 0; offset < tree.entries.length; offset += groupSize) {
+      groups.push(<div className="workspace-explorer__row-group workspace-explorer__grid-group" key={offset} style={{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }}>
+        {tree.entries.slice(offset, offset + groupSize).map(entry => renderEntryRow(entry, 0, true))}
+      </div>)
+    }
+    return groups
+  }
+
   const rootLoading = loadingPaths['.']
   const gridTree = directories[directoryKey(gridDirectory)]
   const previewLines = useMemo(() => {
@@ -1290,7 +1321,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               <div className="workspace-explorer__views" role="group" aria-label={ui('文件显示方式')}>
                 <button className="icon-button" type="button" onClick={() => setView('list')} aria-label={ui('列表布局')} data-tooltip={ui('列表布局')} aria-pressed={view === 'list'}><List size={15} /></button>
                 <button className="icon-button" type="button" onClick={() => setView('grid')} aria-label={ui('网格布局')} data-tooltip={ui('网格布局')} aria-pressed={view === 'grid'}><LayoutGrid size={15} /></button>
-                {desktop && <button className="icon-button" type="button" disabled={workspaceReplacing} onClick={() => onPresentationChange(floating ? 'sidebar' : 'floating')} aria-label={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} data-tooltip={ui(floating ? '固定到右侧栏' : '在浮窗中打开文件区')} aria-pressed={floating}>{floating ? <PanelRight size={15} /> : <PanelsTopLeft size={15} />}</button>}
+                {desktop && !floating && <button className="icon-button" type="button" disabled={workspaceReplacing} onClick={() => onPresentationChange('floating')} aria-label={ui('在浮窗中打开文件区')} data-tooltip={ui('在浮窗中打开文件区')}><PanelsTopLeft size={15} /></button>}
               </div>
             </div>
             <div className="workspace-explorer__header-actions">
@@ -1350,17 +1381,19 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               onPaste={handleWorkspacePaste}
               onScroll={(event) => {
                 const tree = event.currentTarget
-                // Keep native pointer input active while avoiding a new hover paint
-                // for every row passing beneath a stationary mouse during scrolling.
-                tree.setAttribute('data-scrolling', '')
+                const scrollTop = tree.scrollTop
+                // Pause background reply work once per gesture. Native file-row
+                // hover stays responsive even before the scroll idle timer expires.
+                // Read the position before invalidating styles.
+                if (!tree.hasAttribute('data-scrolling')) {
+                  tree.setAttribute('data-scrolling', '')
+                  treeScrollRelease.current ??= beginOverlayInteraction()
+                }
                 if (treeScrollIdleTimer.current !== null) clearTimeout(treeScrollIdleTimer.current)
-                treeScrollIdleTimer.current = setTimeout(() => {
-                  tree.removeAttribute('data-scrolling')
-                  treeScrollIdleTimer.current = null
-                }, 150)
+                treeScrollIdleTimer.current = setTimeout(finishTreeScroll, 150)
                 rememberViewState(scopeKey, {
                   ...currentViewState.current,
-                  scrollTop: event.currentTarget.scrollTop,
+                  scrollTop,
                 })
               }}
             >
@@ -1369,7 +1402,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({ token, eyebro
               {error ? <p className="workspace-explorer__error" role="alert">{uiMessage(error)}</p> : null}
               {view === 'grid' ? <>
                 {loadingPaths[directoryKey(gridDirectory)] && !gridTree && <div className="workspace-explorer__loading"><LoaderCircle className="spin" size={13} />{ui('读取文件目录…')}</div>}
-                {gridTree && <div className="workspace-explorer__grid" aria-label={ui('文件网格')}>{gridTree.entries.map((entry) => renderEntryRow(entry, 0, true))}</div>}
+                {gridTree && <div className="workspace-explorer__grid" aria-label={ui('文件网格')}>{renderGridEntries(gridTree)}</div>}
                 {gridTree?.entries.length === 0 && <p className="workspace-explorer__empty">{ui('此文件夹为空')}</p>}
                 {gridTree && gridTree.nextOffset !== null && <button className="workspace-explorer__load-more" type="button" disabled={Boolean(loadingPaths[directoryKey(gridDirectory)])} onClick={() => void loadDirectory(gridDirectory, gridTree.nextOffset ?? 0)}>{ui('加载更多')}</button>}
               </> : browsingRoot && directories['.'] ? renderDirectory('', 0) : null}

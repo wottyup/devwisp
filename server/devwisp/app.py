@@ -543,6 +543,7 @@ class TurnRequest(BaseModel):
     effort: str | None = Field(default=None, max_length=50)
     approval_policy: ApprovalPolicy | None = None
     deepseek_agent_preset: Literal['standard', 'ptc', 'minimal', 'cordis', 'legacy'] | None = None
+    deepseek_team_enabled: bool | None = Field(default=None, strict=True)
     deepseek_permission_mode: Literal['read-only', 'workspace-write', 'full-access-ask', 'danger-full-access', 'plan'] | None = None
     claude_model: str | None = Field(default=None, max_length=200)
     claude_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
@@ -569,6 +570,7 @@ class SteerRequest(BaseModel):
     effort: str | None = Field(default=None, max_length=50)
     approval_policy: ApprovalPolicy | None = None
     deepseek_agent_preset: Literal['standard', 'ptc', 'minimal', 'cordis', 'legacy'] | None = None
+    deepseek_team_enabled: bool | None = Field(default=None, strict=True)
     deepseek_permission_mode: Literal['read-only', 'workspace-write', 'full-access-ask', 'danger-full-access', 'plan'] | None = None
     claude_model: str | None = Field(default=None, max_length=200)
     claude_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
@@ -616,6 +618,7 @@ class QueuedMessageRequest(BaseModel):
     effort: str | None = Field(default=None, max_length=50)
     approvalPolicy: ApprovalPolicy | None = None
     deepseekAgentPreset: Literal['standard', 'ptc', 'minimal', 'cordis', 'legacy'] | None = None
+    deepseekTeamEnabled: bool | None = Field(default=None, strict=True)
     deepseekPermissionMode: Literal['read-only', 'workspace-write', 'full-access-ask', 'danger-full-access', 'plan'] | None = None
     claudeModel: str | None = Field(default=None, max_length=200)
     claudeEffort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
@@ -2092,7 +2095,7 @@ def create_app(
                     web_tools=payload.get('webTools'),
                     model=payload.get("model") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeModel"),
                     effort=payload.get("effort") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudeEffort"),
-                    **({"deepseek_agent_preset": payload.get("deepseekAgentPreset"), "deepseek_permission_mode": payload.get("deepseekPermissionMode") or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(payload.get("approvalPolicy"), "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
+                    **({"deepseek_agent_preset": payload.get("deepseekAgentPreset"), "deepseek_team_enabled": payload.get("deepseekTeamEnabled"), "deepseek_permission_mode": payload.get("deepseekPermissionMode") or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(payload.get("approvalPolicy"), "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
                     permission_mode=("bypassPermissions" if payload.get("approvalPolicy") == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else payload.get("claudePermissionMode"),
                 )
             except Exception:
@@ -3487,7 +3490,7 @@ def create_app(
                         web_tools=body.web_tools.model_dump() if body.web_tools else None,
                         model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
                         effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
-                        **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
+                        **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_team_enabled": body.deepseek_team_enabled, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
                         permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_permission_mode,
                     )
                 except Exception:
@@ -3597,7 +3600,7 @@ def create_app(
                         web_tools=body.web_tools.model_dump() if body.web_tools else None,
                         model=body.model if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_model,
                         effort=body.effort if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_effort,
-                        **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
+                        **({"deepseek_agent_preset": body.deepseek_agent_preset, "deepseek_team_enabled": body.deepseek_team_enabled, "deepseek_permission_mode": body.deepseek_permission_mode or ({"never": "danger-full-access", "untrusted": "full-access-ask"}.get(body.approval_policy, "workspace-write"))} if is_deepseek_thread_id(thread_id) else {}),
                         permission_mode=("bypassPermissions" if getattr(body, "approval_policy", None) == "never" else "default") if is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id) else body.claude_permission_mode,
                     )
                     remember_direct_translation(thread_id, body, turn_id)
@@ -3831,7 +3834,11 @@ def create_app(
 
         terminal_sessions.add(terminal_session)
         if thread_id:
-            terminal_handoff.attach_terminal(thread_id, terminal_session)
+            terminal_handoff.attach_terminal(
+                thread_id,
+                terminal_session,
+                preserve_active_handoff=hello.get("clientType") == "android-app",
+            )
         send_lock = asyncio.Lock()
 
         async def send_json(payload: dict[str, Any]) -> None:
@@ -3870,7 +3877,9 @@ def create_app(
                     continue
                 if payload.get("type") == "input" and isinstance(payload.get("data"), str):
                     if thread_id:
-                        await terminal_handoff.write_manual_input(thread_id, payload["data"], terminal_session.write)
+                        await terminal_handoff.write_manual_input(
+                            thread_id, payload["data"], terminal_session.write, source_terminal=terminal_session,
+                        )
                     else:
                         await terminal_session.write(payload["data"])
                 elif payload.get("type") == "resize":

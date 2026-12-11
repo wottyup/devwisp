@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { getUiLanguage, ui, useUiLanguage } from '../lib/uiLanguage'
+import { ChartLine } from './common/Icons'
 import './UsageTrendChart.css'
 
 export interface UsageTrendPoint {
@@ -47,6 +48,18 @@ export function UsageTrendChart({ points }: { points: UsageTrendPoint[] }) {
     connected = true
     return command
   }).join(' ')
+  // Close each known segment separately so unreported usage stays a visible gap.
+  const areas: string[] = []
+  let segment: Array<{ x: number; y: number }> = []
+  const closeSegment = () => {
+    if (segment.length > 1) areas.push(`M${segment[0].x},${bottom} ${segment.map((point) => `L${point.x},${point.y}`).join(' ')} L${segment.at(-1)!.x},${bottom} Z`)
+    segment = []
+  }
+  for (const point of coordinates) {
+    if (point.y === null) closeSegment()
+    else segment.push({ x: point.x, y: point.y })
+  }
+  closeSegment()
   const active = coordinates.find((point) => point.id === activeId)
   const format = (value: number | null | undefined) => known(value) ? value.toLocaleString(getUiLanguage()) : '—'
   const compact = new Intl.NumberFormat(getUiLanguage(), { notation: 'compact', maximumFractionDigits: 1 })
@@ -75,9 +88,10 @@ export function UsageTrendChart({ points }: { points: UsageTrendPoint[] }) {
             <text x={left - 10} y={y + 4} textAnchor="end">{compact.format(maximum * ratio)}</text>
           </g>
         })}
+        <path className="usage-trend__area" d={areas.join(' ')} aria-hidden="true" />
         <path className="usage-trend__line" d={path} fill="none" vectorEffect="non-scaling-stroke" aria-hidden="true" />
         {coordinates.map((point, index) => <g key={point.id}>
-          {point.y !== null && <circle className="usage-trend__dot" cx={point.x} cy={point.y} r={data.length > 60 ? 2 : 3} aria-hidden="true" />}
+          {point.y !== null && <circle className="usage-trend__dot" cx={point.x} cy={point.y} r={data.length > 60 ? 2 : 2.5} aria-hidden="true" />}
           {(index % labelEvery === 0 && index < data.length - 1 - labelEvery / 2 || index === data.length - 1) &&
             <text className="usage-trend__label" x={point.x} y={height - 8} textAnchor={index === 0 ? 'start' : index === data.length - 1 ? 'end' : 'middle'} aria-hidden="true">{point.shortLabel}</text>}
           <rect className="usage-trend__target" x={index === 0 ? left : (coordinates[index - 1].x + point.x) / 2} y={top}
@@ -104,13 +118,13 @@ export function UsageTrendChart({ points }: { points: UsageTrendPoint[] }) {
       </svg>
       {active && <div id={tooltipId} className="usage-trend__tooltip" role="tooltip" style={{
         width: tooltipWidth, left: Math.max(8, Math.min(width - tooltipWidth - 8, active.x - tooltipWidth / 2)),
-        top: Math.max(4, Math.min(height - 126, (active.y ?? bottom) - 100)),
+        top: 8,
       }}>
         <strong>{active.label}</strong>
         <span>{ui('总 Token')}<b>{format(active.totalTokens)}</b></span>
         {active.inputTokens !== undefined && <span>{ui('输入')}<b>{format(active.inputTokens)}</b></span>}
         {active.outputTokens !== undefined && <span>{ui('输出')}<b>{format(active.outputTokens)}</b></span>}
       </div>}
-    </> : <div className="cpa-usage-empty">{ui('所选时间段暂无趋势数据。')}</div>}
+    </> : <div className="usage-trend__empty"><ChartLine size={22} />{ui('所选时间段暂无趋势数据。')}</div>}
   </div>
 }

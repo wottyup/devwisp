@@ -2,6 +2,7 @@ import { Check, Copy } from './common/Icons'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { ui, useUiLanguage } from '../lib/uiLanguage'
+import './CodeBlock.css'
 
 export const CodeBlock = memo(function CodeBlock({ value, language }: { value: string; language?: string }) {
   useUiLanguage()

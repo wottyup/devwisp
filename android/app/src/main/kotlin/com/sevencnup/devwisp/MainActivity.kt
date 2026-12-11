@@ -2,6 +2,13 @@ package com.sevencnup.devwisp
 
 import com.google.zxing.client.android.Intents
 import com.google.zxing.integration.android.IntentIntegrator
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.LuminanceSource
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 
 import android.animation.ValueAnimator
 import android.Manifest
@@ -36,6 +43,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -770,6 +778,7 @@ class MainActivity : Activity() {
     private var tokenUsagePanel: TokenUsagePanel? = null
     private val handler = Handler(Looper.getMainLooper())
     private val io: ExecutorService = Executors.newFixedThreadPool(3)
+    private val sidebarIo: ExecutorService = Executors.newSingleThreadExecutor()
     private val translationIo: ExecutorService = Executors.newFixedThreadPool(3)
     private val translationSendIo: ExecutorService = Executors.newFixedThreadPool(2)
     private val socketClient = OkHttpClient.Builder()
@@ -977,6 +986,13 @@ class MainActivity : Activity() {
     private var turnLifecycleGeneration = 0L
     private var threadListRefreshScheduled = false
     private var lastThreadListRefreshAt = 0L
+    private var threadListRequestId = 0L
+    private var threadListReadInFlight = false
+    private var threadListRefreshPending = false
+    private var threadListRefreshPendingShowErrors = false
+    private var threadListCancellation: RemoteApiCancellation? = null
+    private var threadListLoading = false
+    private var threadListLoadError: String? = null
     private var activeConnectionId = ""
     @Volatile private var connectionGeneration = 0L
     @Volatile private var backgroundThreadDirty = false
@@ -1202,6 +1218,7 @@ class MainActivity : Activity() {
     private var terminalThreadId: String? = null
     @Volatile private var terminalReady = false
     private var terminalPersistent = false
+    private var terminalHandoffAvailable = false
     private var terminalImeVisible = false
     private var terminalLockedImeInset = 0
     private var terminalLockedContentBottom = 0
@@ -1340,6 +1357,8 @@ class MainActivity : Activity() {
     private lateinit var sidebarClaudeFilterButton: ImageButton
     private lateinit var sidebarAntigravityFilterButton: ImageButton
     private lateinit var sidebarDeepseekFilterButton: ImageButton
+    private lateinit var sidebarNewThreadModeHint: TextView
+    private var newThreadModePickerOpen = false
     private val sidebarActionAccentViews = mutableListOf<Pair<ImageView, TextView>>()
     private lateinit var sidebarBrandMark: ImageView
     private lateinit var sendButton: ImageView
@@ -1589,7 +1608,9 @@ class MainActivity : Activity() {
         socket = null
         closingSocket?.close(1000, "activity destroyed")
         terminalSocket?.close(1000, "terminal closed")
+        cancelThreadListRequest()
         io.shutdownNow()
+        sidebarIo.shutdownNow()
         translationIo.shutdownNow()
         translationSendIo.shutdownNow()
         super.onDestroy()
@@ -1690,6 +1711,7 @@ class MainActivity : Activity() {
         persistCurrentDraft()
         rememberCurrentConnectionSelection()
         connectionGeneration++
+        cancelThreadListRequest()
         sidebarSelectionMode = false
         selectedSidebarThreadIds.clear()
         setSendBusy(false)
@@ -1860,7 +1882,7 @@ class MainActivity : Activity() {
 
     private fun qrPairingActions(onPasteBack: (() -> Unit)? = null, beforeLaunch: () -> Unit = {}): View {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        container.addView(label("请在 Web 端设置页面连接管理中扫码连接。", 12, MUTED).apply {
+        container.addView(label("扫描 Web 端设置页面连接管理中的二维码，或从相册选择二维码图片。", 12, MUTED).apply {
             setLineSpacing(dp(2).toFloat(), 1.15f)
             setPadding(0, dp(6), 0, dp(9))
         }, widthWrap())
@@ -1870,12 +1892,17 @@ class MainActivity : Activity() {
             startQrPairingScanner()
         }.apply { background = rounded(PANEL_INSET, dp(9), BORDER, dp(1)); isFocusable = true },
             LinearLayout.LayoutParams(0, dp(46), 1f))
-        actions.addView(dialogTextButton("粘贴配对链接", TEXT) {
+        actions.addView(dialogTextButton("从相册选二维码", TEXT) {
             beforeLaunch()
-            showPairingLinkInput(onBack = onPasteBack)
+            startQrPairingImagePicker()
         }.apply { background = rounded(PANEL_INSET, dp(9), BORDER, dp(1)); isFocusable = true },
             LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(8) })
         container.addView(actions, widthWrap())
+        container.addView(dialogTextButton("粘贴配对链接", TEXT) {
+            beforeLaunch()
+            showPairingLinkInput(onBack = onPasteBack)
+        }.apply { background = rounded(PANEL_INSET, dp(9), BORDER, dp(1)); isFocusable = true },
+            LinearLayout.LayoutParams(MATCH, dp(46)).apply { topMargin = dp(8) })
         return container
     }
 
@@ -1899,6 +1926,69 @@ class MainActivity : Activity() {
             pendingQrConnectionName = ""
             showToast("无法打开相机，请粘贴配对链接。")
             showPairingLinkInput(name)
+        }
+    }
+
+    private fun startQrPairingImagePicker() {
+        if (qrPairingInProgress) { showToast("正在连接电脑，请稍候。"); return }
+        pendingQrConnectionName = ""
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { startActivityForResult(intent, REQUEST_PAIRING_QR_IMAGE) }
+        catch (_: ActivityNotFoundException) { showToast("没有可用的图片选择器。") }
+        catch (_: Exception) { showToast("无法打开图片选择器，请重试。") }
+    }
+
+    private fun decodePairingQrImage(uri: Uri): String {
+        val bitmap = decodePairingQrBitmap(uri) ?: throw IOException("二维码图片无法读取，请重试。")
+        try {
+            val pixels = IntArray(Math.multiplyExact(bitmap.width, bitmap.height))
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val hints = mapOf(
+                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                DecodeHintType.TRY_HARDER to true,
+            )
+            var source: LuminanceSource = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            repeat(4) {
+                val decoded = runCatching {
+                    MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)), hints)
+                }.getOrNull()
+                if (decoded != null) return decoded.text
+                source = source.rotateCounterClockwise()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        throw IllegalArgumentException("图片中没有可识别的二维码，请换一张清晰图片。")
+    }
+
+    private fun decodePairingQrBitmap(uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                    val sourceDimension = maxOf(info.size.width, info.size.height)
+                    val sampleSize = ((sourceDimension + QR_IMAGE_MAX_DIMENSION - 1) / QR_IMAGE_MAX_DIMENSION).coerceAtLeast(1)
+                    decoder.setTargetSampleSize(sampleSize)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull()?.let { return it }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sourceDimension = maxOf(bounds.outWidth, bounds.outHeight)
+        val targetFloor = QR_IMAGE_MAX_DIMENSION * 4 / 5
+        var sampleSize = 1
+        while (sampleSize <= 512 && sourceDimension / (sampleSize * 2) >= targetFloor) sampleSize *= 2
+        return contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            })
         }
     }
 
@@ -1998,6 +2088,7 @@ class MainActivity : Activity() {
     }
 
     private fun openChatHome() {
+        cancelThreadListRequest()
         tokenUsagePanel?.close()
         tokenUsagePanel = null
         abandonQueueEditForHome()
@@ -2013,6 +2104,8 @@ class MainActivity : Activity() {
         claudeAvailable = false
         claudeStatusMessage = "Claude Code 不可用"
         threads = JSONArray()
+        threadListLoading = token.isNotBlank()
+        threadListLoadError = null
         scheduledThreadIds.clear()
         models = JSONArray()
         queuedMessages = JSONArray()
@@ -2885,7 +2978,8 @@ class MainActivity : Activity() {
                     activeThreadId?.let { threadTitleKey(it) in pausedThreadKeys } == true -> continueInterruptedTurn()
                     else -> sendCurrentMessage()
                 }
-            }
+            },
+            onSendLongPress = ::sendCurrentMessageImmediately,
         )
         composer.addView(footer, LinearLayout.LayoutParams(MATCH, dp(footerHeight)))
         composerDock.addView(composer, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -3157,7 +3251,7 @@ class MainActivity : Activity() {
             foreground = null
             stateListAnimator = null
             setDefaultFocusHighlightEnabled(false)
-            setOnClickListener { createThread() }
+            setOnClickListener { setNewThreadModePickerOpen(!newThreadModePickerOpen) }
         }
         searchRow.addView(sidebarNewThreadButton, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dp(8) })
         drawer.addView(searchRow, LinearLayout.LayoutParams(MATCH, dp(if (retroTheme) 36 else 34)).apply { topMargin = dp(9) })
@@ -3175,6 +3269,16 @@ class MainActivity : Activity() {
         engineFilters.addView(sidebarDeepseekFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(4) })
         engineFilters.addView(sidebarAntigravityFilterButton, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(4) })
         drawer.addView(engineFilters, LinearLayout.LayoutParams(MATCH, dp(36)).apply { topMargin = dp(7) })
+        sidebarNewThreadModeHint = label("选择创建新会话的模式", 12, MUTED).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            alpha = 0f
+            contentDescription = tr("选择创建新会话的模式")
+        }
+        drawer.addView(sidebarNewThreadModeHint, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            topMargin = dp(1)
+            bottomMargin = dp(3)
+        })
         updateSidebarModeAccent()
 
         val recentHeading = LinearLayout(this).apply {
@@ -3447,6 +3551,7 @@ class MainActivity : Activity() {
             else -> foreground
         }
         sidebarNewThreadButton.imageTintList = ColorStateList.valueOf(newThreadForeground)
+        sidebarNewThreadButton.isSelected = newThreadModePickerOpen
         val actionColor = if (pixelTheme) PIXEL_TEXT else SUBTLE
         sidebarActionAccentViews.forEach { (icon, label) ->
             icon.imageTintList = retroIconTint(actionColor)
@@ -3463,9 +3568,18 @@ class MainActivity : Activity() {
         isFocusable = true
         isClickable = true
         setOnClickListener {
-            sidebarEngineFilter = if (sidebarEngineFilter == engine) null else engine
-            updateSidebarEngineFilterButtons()
-            renderSidebar(force = true)
+            if (newThreadModePickerOpen) {
+                newThreadEngineUnavailableMessage(engine)?.let { message ->
+                    showToast(message)
+                    return@setOnClickListener
+                }
+                setNewThreadModePickerOpen(false)
+                createThread(engine)
+            } else {
+                sidebarEngineFilter = if (sidebarEngineFilter == engine) null else engine
+                updateSidebarEngineFilterButtons()
+                renderSidebar(force = true)
+            }
         }
     }
 
@@ -3482,13 +3596,17 @@ class MainActivity : Activity() {
 
     private fun updateSidebarEngineFilterButtons() {
         listOf("codex" to sidebarCodexFilterButton, "claude-code" to sidebarClaudeFilterButton, ChatEngines.DEEPSEEK to sidebarDeepseekFilterButton, ChatEngines.ANTIGRAVITY to sidebarAntigravityFilterButton).forEach { (engine, button) ->
-            val active = sidebarEngineFilter == engine
+            val active = !newThreadModePickerOpen && sidebarEngineFilter == engine
             val tint = brandIconTint(engine)
-            val description = tr(sidebarEngineFilterDescription(engine, active))
+            val unavailable = if (newThreadModePickerOpen) newThreadEngineUnavailableMessage(engine) else null
+            val description = if (newThreadModePickerOpen) {
+                tr("新建 ${ChatEngines.label(engine)} 对话") + (unavailable?.let { ": ${tr(it)}" } ?: "")
+            } else tr(sidebarEngineFilterDescription(engine, active))
             button.imageTintList = if (engine == ChatEngines.ANTIGRAVITY) null else ColorStateList.valueOf(tint)
             button.contentDescription = description
             button.tooltipText = description
             button.isSelected = active
+            button.alpha = if (unavailable == null) 1f else .55f
             button.stateListAnimator = null
             button.background = when {
                 pixelTheme -> {
@@ -3729,11 +3847,23 @@ class MainActivity : Activity() {
                 alpha = .55f
             }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { bottomMargin = dp(9) })
             val emptyLabel = when {
+                threadListLoading -> "正在加载聊天记录…"
+                threadListLoadError != null -> "聊天记录暂时没有加载出来"
                 query.isNotBlank() -> "没有匹配的对话"
                 sidebarEngineFilter != null -> "该模式暂无对话"
                 else -> "暂无对话"
             }
             empty.addView(label(emptyLabel, 12, MUTED).apply { gravity = Gravity.CENTER }, widthWrap())
+            if (!threadListLoading && threadListLoadError != null) {
+                empty.addView(label(threadListLoadError.orEmpty(), 10, MUTED).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 3
+                    setPadding(0, dp(5), 0, dp(8))
+                }, LinearLayout.LayoutParams(MATCH, WRAP))
+                empty.addView(actionButton("重试加载").apply {
+                    setOnClickListener { refreshThreads(true) }
+                }, LinearLayout.LayoutParams(WRAP, dp(36)))
+            }
             drawerThreads.addView(empty, widthWrap())
         }
         val sections = linkedMapOf<String, MutableList<JSONObject>>()
@@ -3822,6 +3952,7 @@ class MainActivity : Activity() {
 
     private fun setSidebarVisible(visible: Boolean) {
         if (visible) dismissComposerPreferences()
+        if (!visible && newThreadModePickerOpen) setNewThreadModePickerOpen(false)
         if (!::drawer.isInitialized) return
         val host = sidebarHost ?: return
         if (visible && (imeInsetVisible || window.currentFocus is EditText)) {
@@ -4257,14 +4388,38 @@ class MainActivity : Activity() {
         if (token.isBlank()) return
         refreshScheduledThreadIds()
         lastThreadListRefreshAt = android.os.SystemClock.uptimeMillis()
+        if (threadListReadInFlight) {
+            threadListRefreshPending = true
+            threadListRefreshPendingShowErrors = threadListRefreshPendingShowErrors || showErrors
+            return
+        }
         val generation = connectionGeneration
-        val api = RemoteApi(endpoint, token)
-        io.execute {
-            try {
-                val result = api.getArray("/api/v1/codex/threads")
-                handler.post {
-                    if (generation != connectionGeneration) return@post
-                    threads = result
+        val requestId = ++threadListRequestId
+        val requestEndpoint = endpoint
+        val requestToken = token
+        val cancellation = RemoteApiCancellation()
+        threadListCancellation = cancellation
+        threadListReadInFlight = true
+        threadListLoadError = null
+        threadListLoading = threads.length() == 0
+        if (threadListLoading) renderSidebar(force = true)
+        sidebarIo.execute {
+            val response = runCatching {
+                RemoteApi(requestEndpoint, requestToken, cancellation).getArray("/api/v1/codex/threads")
+            }
+            handler.post {
+                if (requestId != threadListRequestId) return@post
+                threadListReadInFlight = false
+                threadListCancellation = null
+                val refreshAgain = threadListRefreshPending
+                val refreshAgainWithErrors = threadListRefreshPendingShowErrors
+                threadListRefreshPending = false
+                threadListRefreshPendingShowErrors = false
+                if (generation != connectionGeneration) return@post
+                threadListLoading = false
+                response.onSuccess { resultArray ->
+                    threadListLoadError = null
+                    threads = resultArray
                     pendingCompletionNoticeThreadId?.let { completedId ->
                         pendingCompletionNoticeThreadId = null
                         val completed = findThread(completedId)
@@ -4294,19 +4449,32 @@ class MainActivity : Activity() {
                             }
                             renderHeader()
                         }
-                    } else if (showErrors && result.length() > 0 && !restoreConnectionSelection(currentMode).explicitlyEmpty) {
-                        val first = (0 until result.length()).mapNotNull { result.optJSONObject(it) }
+                    } else if (showErrors && resultArray.length() > 0 && !restoreConnectionSelection(currentMode).explicitlyEmpty) {
+                        val first = (0 until resultArray.length()).mapNotNull { resultArray.optJSONObject(it) }
                             .filter { it.optString("engine", "codex") == currentMode }
                             .firstOrNull { it.optString("id") == prefs.getString(activeThreadStorageKey(currentMode), null) }
-                            ?: (0 until result.length()).mapNotNull { result.optJSONObject(it) }
+                            ?: (0 until resultArray.length()).mapNotNull { resultArray.optJSONObject(it) }
                                 .firstOrNull { it.optString("engine", "codex") == currentMode }
                         if (first != null) selectThread(first)
                     }
+                }.onFailure { error ->
+                    threadListLoadError = error.message ?: "读取对话列表失败"
+                    renderSidebar(force = true)
+                    if (showErrors) showStatus(threadListLoadError.orEmpty())
                 }
-            } catch (error: Exception) {
-                if (showErrors) handler.post { if (generation == connectionGeneration) showStatus(error.message ?: "读取对话列表失败") }
+                if (refreshAgain) refreshThreads(refreshAgainWithErrors)
             }
         }
+    }
+
+    private fun cancelThreadListRequest() {
+        threadListRequestId++
+        threadListCancellation?.cancel()
+        threadListCancellation = null
+        threadListReadInFlight = false
+        threadListRefreshPending = false
+        threadListRefreshPendingShowErrors = false
+        threadListLoading = false
     }
 
     private fun findThread(id: String): JSONObject? = (0 until threads.length())
@@ -5456,6 +5624,7 @@ class MainActivity : Activity() {
         val loadingActiveHistory = activeThreadId != null && historyLoadingThreadId == activeThreadId
         if (running && !loadingActiveHistory && !(messages.isEmpty() && !historyLoadError.isNullOrBlank())) {
             val activityColor = if (lightTheme) Color.rgb(80, 80, 80) else Color.rgb(180, 180, 180)
+            val activityIconColor = if (lightTheme) Color.rgb(80, 80, 80) else Color.WHITE
             val activity = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -5463,9 +5632,7 @@ class MainActivity : Activity() {
                 if (pixelTheme) background = pixelFrameBackground(R.drawable.pixel_frame_active, PANEL)
                 tag = TAG_MESSAGE_DYNAMIC
             }
-            activity.addView(ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-                isIndeterminate = true
-                indeterminateTintList = ColorStateList.valueOf(activityColor)
+            activity.addView(LevelBarsView(this, activityIconColor).apply {
                 contentDescription = "正在思考"
             }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(7) })
             val lastTurn = TurnTiming.activeTurn(turns, pendingLiveTurnIds[activeThreadId])
@@ -7796,7 +7963,7 @@ class MainActivity : Activity() {
                             .blockQuoteWidth(dp(2))
                             .codeTextColor(TEXT)
                             .codeBlockTextColor(TEXT)
-                            .codeBackgroundColor(PANEL_INSET)
+                            .codeBackgroundColor(colorWithAlpha(PANEL_INSET, .55f))
                             .codeBlockBackgroundColor(PANEL_INSET)
                             .codeBlockMargin(dp(9))
                             .headingBreakHeight(dp(4))
@@ -8458,10 +8625,7 @@ class MainActivity : Activity() {
             visibility = View.INVISIBLE
         }
         holder.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-            isIndeterminate = true
-            indeterminateTintList = ColorStateList.valueOf(MUTED)
-        }
+        val progress = LevelBarsView(this, MUTED)
         holder.addView(progress, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         container.addView(holder, LinearLayout.LayoutParams(imageWidth, dp(190)).apply { topMargin = dp(5) })
         var failureView: View? = null
@@ -8623,10 +8787,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         frame.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        val progress = ProgressBar(this).apply {
-            isIndeterminate = true
-            indeterminateTintList = ColorStateList.valueOf(TEXT)
-        }
+        val progress = LevelBarsView(this, TEXT)
         frame.addView(progress, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
         frame.addView(iconButton("close", "关闭图片") { dialog.dismiss() }.apply {
             background = rounded(PANEL_INSET, dp(18))
@@ -9757,14 +9918,14 @@ class MainActivity : Activity() {
         null
     }
 
-    private fun sendCurrentMessage(translatedText: String? = null) {
+    private fun sendCurrentMessage(translatedText: String? = null, sendImmediately: Boolean = false) {
         if (queueEditPending || sendBusy) return
         if (queueEditItem != null) { finishQueueEdit(true); return }
         android.view.inputmethod.BaseInputConnection.removeComposingSpans(composerInput.text)
         val text = composerInput.text.toString().trim()
         if (text.isBlank() && selectedFiles.isEmpty()) return
         if (!validateAntigravityDraft()) return
-        if (translatedText == null && translateDraftBeforeSubmit(text) { sendCurrentMessage(it) }) return
+        if (translatedText == null && translateDraftBeforeSubmit(text) { sendCurrentMessage(it, sendImmediately) }) return
         val threadId = activeThreadId
         val requestId = UUID.randomUUID().toString()
         val outgoingText = translatedText ?: text
@@ -9772,7 +9933,7 @@ class MainActivity : Activity() {
         if (outgoingText != text) payload.put("originalText", text)
         val outgoingFiles = selectedFiles.toList()
         val outgoingScope = draftStorageKey()
-        val expectedToQueue = threadId != null && shouldQueueMessage(threadId)
+        val expectedToQueue = threadId != null && shouldQueueMessage(threadId) && !sendImmediately
         val sendConnection = connectionGeneration
         val sendEndpoint = endpoint
         val sendToken = token
@@ -9802,7 +9963,8 @@ class MainActivity : Activity() {
                             }
                             if (draftStorageKey() == outgoingScope) selectThread(created)
                         }
-                        submitPayload(created.optString("id"), payload, outgoingFiles, createdScope, sendConnection, sendEndpoint, sendToken)
+                        submitPayload(created.optString("id"), payload, outgoingFiles, createdScope, sendConnection, sendEndpoint, sendToken,
+                            sendImmediately = sendImmediately)
                     }
                 } catch (error: Exception) {
                     handler.post {
@@ -9813,7 +9975,26 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        } else submitPayload(threadId, payload, outgoingFiles, outgoingScope, sendConnection, sendEndpoint, sendToken)
+        } else submitPayload(threadId, payload, outgoingFiles, outgoingScope, sendConnection, sendEndpoint, sendToken,
+            sendImmediately = sendImmediately)
+    }
+
+    private fun sendCurrentMessageImmediately(): Boolean {
+        if (queueEditPending || queueEditItem != null) {
+            showStatus("请先保存或取消排队消息编辑")
+            return true
+        }
+        if (sendBusy || attachRequestActive || !::composerInput.isInitialized) return true
+        if (composerInput.text.isBlank() && selectedFiles.isEmpty()) return true
+        val threadId = activeThreadId
+        val busy = running || activeThread?.let(::isThreadRunning) == true
+        if (threadId != null && shouldQueueMessage(threadId) &&
+            !AntigravityMode.supportsImmediateSend(currentMode, busy)) {
+            showStatus("Antigravity 回复中，消息会在当前回复结束后自动发送")
+            return true
+        }
+        sendCurrentMessage(sendImmediately = true)
+        return true
     }
 
     private fun shouldQueueMessage(threadId: String): Boolean =
@@ -9872,7 +10053,7 @@ class MainActivity : Activity() {
             try {
                 val api = RemoteApi(sendEndpoint, sendToken)
                 val queuePath = "/api/v1/codex/queue/${RemoteApi.encodePath(threadId)}"
-                val response = postSubmissionWithRetry(api, queuePath, payload, sendImmediately && ChatEngines.fromThreadId(threadId) != ChatEngines.ANTIGRAVITY)
+                val response = postSubmissionWithRetry(api, queuePath, payload, sendImmediately)
                 handler.post {
                     val sent = response.optBoolean("sent", false)
                     if (!sent) removePendingUserMessage(outgoingScope, payload.optString("id"))
@@ -9891,6 +10072,7 @@ class MainActivity : Activity() {
                         renderQueue()
                         refreshActiveThread(false)
                     }
+                    if (sendImmediately && !sent) showStatus("暂未立即发送，消息仍在队列中")
                     if (sent) pausedThreadKeys.remove(threadTitleKey(threadId))
                     setSendBusy(false)
                     refreshThreads(false)
@@ -9937,11 +10119,19 @@ class MainActivity : Activity() {
                                         sendImmediately: Boolean): JSONObject {
         for (attempt in 0..1) {
             try {
-                var response = api.post("$queuePath/submit", payload)
+                val response = api.post("$queuePath/submit", payload)
                 if (sendImmediately && !response.optBoolean("sent", false)) {
-                    // An explicit answer must reach an async question during
-                    // the running turn, rather than wait behind that turn.
-                    response = api.post("$queuePath/send-now", JSONObject().put("message_id", payload.optString("id")))
+                    // Explicit immediate sends first enter the queue so the
+                    // server can safely attempt them ahead of other messages.
+                    try {
+                        return api.post("$queuePath/send-now", JSONObject().put("message_id", payload.optString("id")))
+                    } catch (error: Exception) {
+                        // The original submission is already in the queue. A
+                        // known unsupported or blocked immediate action must
+                        // leave it there instead of restoring a duplicate draft.
+                        if (error is RemoteApiException && error.statusCode in setOf(404, 409)) return response
+                        throw error
+                    }
                 }
                 return response
             } catch (error: Exception) {
@@ -9971,6 +10161,10 @@ class MainActivity : Activity() {
         if (!::sendButton.isInitialized) return
         val editingQueue = queueEditItem != null
         val hasDraft = ::composerInput.isInitialized && (composerInput.text.isNotBlank() || selectedFiles.isNotEmpty())
+        val threadBusy = running || activeThread?.let(::isThreadRunning) == true
+        val queuedSendAvailable = hasDraft && !editingQueue && !queueEditPending &&
+            activeThreadId?.let(::shouldQueueMessage) == true &&
+            AntigravityMode.supportsImmediateSend(currentMode, threadBusy)
         val canContinue = activeThreadId?.let { threadTitleKey(it) in pausedThreadKeys } == true
         sendButton.isEnabled = !sendBusy
         val showReplyStopIcon = running && !sendBusy && !editingQueue && !hasDraft
@@ -9989,11 +10183,17 @@ class MainActivity : Activity() {
         })
         sendButton.contentDescription = tr(when {
             editingQueue -> "确认修改排队消息"
-            hasDraft -> if (running) "发送消息到排队" else "发送消息"
+            hasDraft -> if (queuedSendAvailable) "加入发送队列；长按插队发送" else if (running) "发送消息到排队" else "发送消息"
             running -> "暂停当前回复"
             canContinue -> "继续刚才中断的回复"
             else -> "发送消息"
         })
+        sendButton.tooltipText = when {
+            queuedSendAvailable -> tr("长按插队发送")
+            editingQueue -> tr("确认修改排队消息")
+            hasDraft -> tr("发送消息")
+            else -> null
+        }
         sendButton.imageTintList = retroIconTint(if (lightTheme) Color.WHITE else Color.rgb(35, 38, 43))
         sendButton.background = if (retroTheme) lollipopFabBackground(LOLLIPOP_PRIMARY)
             else rounded(if (lightTheme) Color.rgb(35, 38, 43) else Color.rgb(228, 230, 235), dp(17))
@@ -10312,15 +10512,99 @@ class MainActivity : Activity() {
         .put("message_id", item.optString("id"))
         .put("owner_id", "android-${UUID.randomUUID()}")
 
-    private fun createThread() {
+    private fun setNewThreadModePickerOpen(open: Boolean) {
+        if (newThreadModePickerOpen == open) return
+        if (open && (queueEditPending || queueEditItem != null)) {
+            showStatus("请先保存或取消排队消息编辑")
+            return
+        }
+        newThreadModePickerOpen = open
+        if (::sidebarNewThreadButton.isInitialized) {
+            val description = tr(if (open) "取消选择新会话模式" else "新建对话")
+            sidebarNewThreadButton.isSelected = open
+            sidebarNewThreadButton.contentDescription = description
+            sidebarNewThreadButton.tooltipText = description
+        }
+        if (::sidebarNewThreadModeHint.isInitialized) {
+            val hint = sidebarNewThreadModeHint
+            hint.animate().cancel()
+            if (open) {
+                hint.visibility = View.VISIBLE
+                hint.alpha = 0f
+                hint.translationY = -dp(4).toFloat()
+                hint.animate().alpha(1f).translationY(0f).setDuration(160).start()
+            } else {
+                hint.animate().alpha(0f).translationY(-dp(3).toFloat()).setDuration(120).withEndAction {
+                    if (!newThreadModePickerOpen) hint.visibility = View.GONE
+                }.start()
+            }
+        }
+        if (::sidebarCodexFilterButton.isInitialized && ::sidebarClaudeFilterButton.isInitialized) {
+            updateSidebarEngineFilterButtons()
+            listOf("codex" to sidebarCodexFilterButton, "claude-code" to sidebarClaudeFilterButton,
+                ChatEngines.DEEPSEEK to sidebarDeepseekFilterButton,
+                ChatEngines.ANTIGRAVITY to sidebarAntigravityFilterButton).forEachIndexed { index, (engine, button) ->
+                button.animate().cancel()
+                if (open) {
+                    button.alpha = 0f
+                    button.scaleX = .86f
+                    button.scaleY = .86f
+                    button.translationY = -dp(4).toFloat()
+                    val targetAlpha = if (newThreadEngineUnavailableMessage(engine) == null) 1f else .55f
+                    button.animate().alpha(targetAlpha).scaleX(1f).scaleY(1f).translationY(0f)
+                        .setStartDelay(index * 32L).setDuration(180).start()
+                } else {
+                    button.alpha = 1f
+                    button.scaleX = 1f
+                    button.scaleY = 1f
+                    button.translationY = 0f
+                }
+            }
+        }
+    }
+
+    private fun newThreadEngineUnavailableMessage(engine: String): String? {
+        if (engine == "codex") return null
+        val status = when (engine) {
+            "claude-code" -> claudeStatus
+            ChatEngines.DEEPSEEK -> deepseekStatus
+            ChatEngines.ANTIGRAVITY -> antigravityStatus
+            else -> return null
+        }
+        if (status.length() == 0) return null
+        val readiness = EngineStatus.readiness(engine, runtime, claudeStatus, deepseekStatus, antigravityStatus)
+        if (readiness.ready) return null
+        return if (engine == ChatEngines.DEEPSEEK && !status.optBoolean("available") && readiness.message == "正在检查 DeepSeek…") {
+            "DeepSeek 不可用"
+        } else readiness.message
+    }
+
+    private fun newThreadPreference(engine: String, key: String): String? {
+        val activeEngine = activeThread?.optString("engine", currentMode) ?: currentMode
+        val scope = connectionScopedKey(if (activeThreadId != null && activeEngine == engine) "$PREF_THREAD_PREFIX$activeThreadId" else PREF_DEFAULT)
+        val value = prefs.getString("$scope:$key", null)
+        return value?.takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    private fun createThread(targetMode: String = currentMode) {
         if (queueEditPending || queueEditItem != null) { showStatus("请先保存或取消排队消息编辑"); return }
+        if (targetMode !in ChatEngines.all) return
+        newThreadEngineUnavailableMessage(targetMode)?.let { message ->
+            showToast(message)
+            when (targetMode) {
+                "claude-code" -> refreshClaudeStatus()
+                ChatEngines.DEEPSEEK -> refreshDeepseekStatus()
+                ChatEngines.ANTIGRAVITY -> refreshAntigravityStatus()
+            }
+            return
+        }
         val requestConnection = connectionGeneration
         val requestSelection = historySelectionGeneration
         val api = RemoteApi(endpoint, token)
         val requestId = UUID.randomUUID().toString()
-        val body = JSONObject().put("engine", currentMode).put("request_id", requestId)
-            .putOpt("model", preference(ChatEngines.modelKey(currentMode)))
-        if (currentMode == "codex") body.put("approval_policy", preference("approvalPolicy") ?: "on-request")
+        val body = JSONObject().put("engine", targetMode).put("request_id", requestId)
+            .putOpt("model", newThreadPreference(targetMode, ChatEngines.modelKey(targetMode)))
+        if (targetMode == "codex") body.put("approval_policy", newThreadPreference(targetMode, "approvalPolicy") ?: "on-request")
         io.execute {
             try {
                 val thread = api.post("/api/v1/codex/threads", body)
@@ -11866,12 +12150,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(17), dp(20), dp(17))
             background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
-            addView(ProgressBar(this@MainActivity).apply {
-                isIndeterminate = true
+            addView(LevelBarsView(this@MainActivity, ACCENT).apply {
                 contentDescription = tr(message)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    indeterminateTintList = ColorStateList.valueOf(ACCENT)
-                }
             }, LinearLayout.LayoutParams(dp(22), dp(22)))
             addView(label(message, 13, TEXT, true), LinearLayout.LayoutParams(WRAP, WRAP).apply {
                 leftMargin = dp(12)
@@ -14018,6 +14298,7 @@ class MainActivity : Activity() {
         val cachedTerminal = terminalScreenKey?.let(terminalScreenCache::remove)
         terminalScreen = cachedTerminal?.first ?: TerminalScreenBuffer(88, 26)
         terminalPersistent = cachedTerminal?.second ?: false
+        terminalHandoffAvailable = false
         terminalScreen.prepareForReconnect()
         terminalColumns = terminalScreen.columnCount
         terminalRows = terminalScreen.rowCount
@@ -14157,6 +14438,7 @@ class MainActivity : Activity() {
         }
         terminalContent.addView(terminalInputSink, FrameLayout.LayoutParams(MATCH, dp(36), Gravity.BOTTOM))
         terminalReady = false
+        terminalHandoffAvailable = false
         terminalImeVisible = false
         terminalLockedImeInset = 0
         terminalLockedContentBottom = 0
@@ -14290,7 +14572,8 @@ class MainActivity : Activity() {
             }
             text = tr(caption)
             contentDescription = tr(caption)
-            isEnabled = terminalHandoffLoaded && !terminalHandoffBusy
+            isEnabled = terminalHandoffLoaded && !terminalHandoffBusy &&
+                (terminalHandoffEnabled || terminalHandoffAvailable || !terminalHandoffSupported)
             alpha = if (isEnabled) 1f else 0.6f
             setTextColor(if (terminalHandoffEnabled) ACCENT else SUBTLE)
         }
@@ -14321,8 +14604,8 @@ class MainActivity : Activity() {
             showToast(terminalHandoffReason.ifBlank { "当前服务不支持终端交给 AI" })
             return
         }
-        if (!terminalHandoffEnabled && (!terminalReady || !terminalPersistent)) {
-            showToast(if (!terminalReady) "终端连接中，请稍等" else "请先打开当前聊天的持久终端")
+        if (!terminalHandoffEnabled && (!terminalReady || !terminalHandoffAvailable)) {
+            showToast(if (!terminalReady) "终端连接中，请稍等" else "当前终端不支持交给 AI")
             return
         }
         val generation = terminalHandoffGeneration
@@ -14544,6 +14827,7 @@ class MainActivity : Activity() {
         composerDock.visibility = View.VISIBLE
         terminalReady = false
         terminalPersistent = false
+        terminalHandoffAvailable = false
         terminalShellName = null
         pendingTerminalDirectory = null
         pendingTerminalRun = null
@@ -14581,6 +14865,7 @@ class MainActivity : Activity() {
         val previous = terminalSocket
         terminalSocket = null
         terminalReady = false
+        terminalHandoffAvailable = false
         previous?.cancel()
         terminalScreen.prepareForReconnect()
         connectTerminal()
@@ -14598,6 +14883,7 @@ class MainActivity : Activity() {
         if (terminalOverlay == null || terminalConnecting) return
         terminalConnecting = true
         terminalReady = false
+        terminalHandoffAvailable = false
         terminalConnectionError = false
         terminalRestartButton?.apply { text = tr("连接中…"); isEnabled = false; alpha = .5f }
         renderTerminalHandoffControl()
@@ -14612,6 +14898,7 @@ class MainActivity : Activity() {
                 updateTerminalStatus("连接成功，正在恢复终端会话…", MUTED, webSocket)
                 val sent = webSocket.send(JSONObject().put("type", "terminal.connect").put("token", token)
                     .putOpt("threadId", thread).putOpt("cwd", cwd.takeIf { it.isNotBlank() })
+                    .put("clientType", "android-app")
                     .put("compactPrompt", true)
                     .put("columns", terminalColumns).put("rows", terminalRows).toString())
                 if (!sent) {
@@ -14632,6 +14919,7 @@ class MainActivity : Activity() {
                             finishTerminalConnectionAttempt()
                             terminalShellName = shellName
                             terminalPersistent = event.optBoolean("persistent")
+                            terminalHandoffAvailable = event.optBoolean("handoffAvailable", terminalPersistent)
                             renderTerminalHandoffControl()
                             refreshTerminalHandoffStatus()
                             updateTerminalDimensions(forceSend = true)
@@ -14651,6 +14939,7 @@ class MainActivity : Activity() {
                         }
                         "error" -> {
                             terminalReady = false
+                            terminalHandoffAvailable = false
                             terminalConnectionError = true
                             finishTerminalConnectionAttempt()
                             val message = event.optString("message", "终端连接失败")
@@ -14659,6 +14948,7 @@ class MainActivity : Activity() {
                         }
                         "exit" -> {
                             terminalReady = false
+                            terminalHandoffAvailable = false
                             terminalConnectionError = true
                             finishTerminalConnectionAttempt()
                             updateTerminalStatus("终端会话已结束", WARNING, webSocket)
@@ -14673,6 +14963,7 @@ class MainActivity : Activity() {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { handler.post {
                 if (terminalSocket !== webSocket) return@post
                 terminalReady = false
+                terminalHandoffAvailable = false
                 finishTerminalConnectionAttempt()
                 if (!terminalConnectionError) {
                     terminalConnectionError = true
@@ -14687,6 +14978,7 @@ class MainActivity : Activity() {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { handler.post {
                 if (terminalSocket !== webSocket) return@post
                 terminalReady = false
+                terminalHandoffAvailable = false
                 finishTerminalConnectionAttempt()
                 if (terminalOverlay != null && !terminalConnectionError) {
                     updateTerminalStatus("连接已关闭（$code）", WARNING, webSocket)
@@ -14698,6 +14990,7 @@ class MainActivity : Activity() {
         terminalConnectTimeout = Runnable {
             if (terminalSocket !== socket || !terminalConnecting) return@Runnable
             terminalReady = false
+            terminalHandoffAvailable = false
             terminalConnectionError = true
             finishTerminalConnectionAttempt()
             updateTerminalStatus("终端连接超时，请点重启重试。", ERROR, socket)
@@ -14843,6 +15136,29 @@ class MainActivity : Activity() {
             if (resultCode == RESULT_OK && !value.isNullOrBlank()) confirmQrPairing(value, name)
             else if (data?.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false) == true) {
                 showToast("未获得相机权限，可粘贴配对链接连接。")
+            }
+            return
+        }
+        if (requestCode == REQUEST_PAIRING_QR_IMAGE) {
+            val name = pendingQrConnectionName
+            pendingQrConnectionName = ""
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: data?.clipData?.getItemAt(0)?.uri
+            if (uri == null) {
+                showToast("二维码图片无法读取，请重试。")
+                return
+            }
+            showToast("正在读取二维码…")
+            io.execute {
+                val result = runCatching { decodePairingQrImage(uri) }
+                handler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    result.onSuccess { confirmQrPairing(it, name) }
+                        .onFailure { error ->
+                            val message = if (error is IllegalArgumentException) error.message else "二维码图片无法读取，请重试。"
+                            showToast(message ?: "二维码图片无法读取，请重试。")
+                        }
+                }
             }
             return
         }
@@ -15160,7 +15476,8 @@ class MainActivity : Activity() {
             if (threadId == activeThreadId) scheduleActiveThreadRefresh()
             return
         }
-        tokenUsagePanel?.observe(method, params)
+        val speedTurnId = turnId ?: liveActivityTurnId.takeIf { method != "turn/started" && threadId == activeThreadId }
+        tokenUsagePanel?.observe(method, params, threadId, speedTurnId)
         when (method) {
             "deepseek/turn/telemetry" -> {
                 if (currentMode == ChatEngines.DEEPSEEK && targetsActiveThread(params)) scheduleActiveThreadRefresh()
@@ -15966,6 +16283,7 @@ class MainActivity : Activity() {
         textSize = adjustedTextSize(size)
         setTag(R.id.base_text_size, size.toFloat())
         setTextColor(color)
+        setHighlightColor(colorWithAlpha(ACCENT, if (lightTheme) .34f else .42f))
         if (retroTheme) typeface = themedTypeface(bold) else if (bold) setTypeface(typeface, Typeface.BOLD)
         gravity = Gravity.CENTER_VERTICAL
     }
@@ -16613,6 +16931,8 @@ class MainActivity : Activity() {
         private const val REQUEST_WORKSPACE_UPLOAD = 4106
         private const val REQUEST_BROWSER_FILE = 4107
         private const val REQUEST_PAIRING_QR = 4108
+        private const val REQUEST_PAIRING_QR_IMAGE = 4109
+        private const val QR_IMAGE_MAX_DIMENSION = 2048
         private const val MAX_WORKSPACE_UPLOAD_BYTES = 512L * 1024 * 1024
         private const val CHANNEL_ID = "devwisp_native"
         private const val EXTRA_THREAD_ID = "notification_thread_id"

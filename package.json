@@ -1,6 +1,6 @@
 {
   "name": "devwisp",
-  "version": "0.182.1-dev.1",
+  "version": "0.184.2-dev.1",
   "private": true,
   "type": "module",
   "scripts": {

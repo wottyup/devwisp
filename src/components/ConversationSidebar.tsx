@@ -1,6 +1,6 @@
 import { BookOpen, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, ListFilter, LoaderCircle, MoreHorizontal, Pin, Search, Settings2, Trash2, X } from './common/Icons'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
-import { Fragment, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import type { DevWispController } from '../hooks/useDevWisp'
 import { threadIsRunning, type SelectThreadOptions } from '../hooks/useDevWisp'
 import { type CodexThread } from '../lib/devwispClient'
@@ -25,6 +25,8 @@ export interface ConversationSidebarProps {
   clearThreadLongPress: () => void
 
   createThread: (engine?: ChatEngine) => Promise<void>
+  createThreadDisabled: boolean
+  createThreadUnavailable: Partial<Record<ChatEngine, string>>
   claudeCodeAvailable: boolean | null
   finishSidebarResize: (event: ReactPointerEvent<HTMLDivElement>) => void
 
@@ -110,6 +112,8 @@ export function ConversationSidebar({
   attentionEngineStatus,
   clearThreadLongPress,
   createThread,
+  createThreadDisabled,
+  createThreadUnavailable,
   claudeCodeAvailable,
   finishSidebarResize,
   groupedSidebarThreads,
@@ -181,7 +185,28 @@ export function ConversationSidebar({
   usageStatsOpen,
   visibleSidebarThreads,
 }: ConversationSidebarProps) {
+  const [newChatModePickerOpen, setNewChatModePickerOpen] = useState(false)
+  const [newChatModePickerCreating, setNewChatModePickerCreating] = useState(false)
+  const newChatModePickerPending = useRef(false)
+  const newChatModePickerId = 'sidebar-new-chat-engine-options'
   const tooltipEnabled = sidebarCollapsed && !mobileSinglePane && themePreferences.theme !== 'retro' && !threadContextMenu
+
+  useEffect(() => {
+    if (sidebarCollapsed || mobileSinglePane && !sidebarOpen) setNewChatModePickerOpen(false)
+  }, [mobileSinglePane, sidebarCollapsed, sidebarOpen])
+
+  async function selectNewChatEngine(engine: ChatEngine) {
+    if (newChatModePickerPending.current || createThreadDisabled || createThreadUnavailable[engine]) return
+    newChatModePickerPending.current = true
+    setNewChatModePickerCreating(true)
+    setNewChatModePickerOpen(false)
+    try { await createThread(engine) }
+    finally {
+      newChatModePickerPending.current = false
+      setNewChatModePickerCreating(false)
+    }
+  }
+
   return (
     <aside ref={sidebarPanel} className={'remote-sidebar' + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onKeyDown={handleSidebarSelectionKeyDown} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
       <div className="remote-sidebar__heading">
@@ -223,20 +248,35 @@ export function ConversationSidebar({
             {sidebarHasFilter ? <span className="sidebar-filter-toggle__dot" aria-hidden="true" /> : null}
           </button>
         ) : null}
-        <NewChatMenu onCreate={createThread} disabled={activeRemote.handedOff || activeRemote.connection !== 'connected' || activeRemote.loadingHistory}
-          claudeCodeAvailable={claudeCodeAvailable} themePreferences={themePreferences}
-            />
+        <NewChatMenu open={newChatModePickerOpen} onOpenChange={setNewChatModePickerOpen}
+          disabled={createThreadDisabled || newChatModePickerCreating} controlsId={newChatModePickerId} />
       </div>
-      {(sidebarFiltersExpanded || themePreferences.theme === 'retro') ? (
-        <div className="new-thread-control">
-
-          <div className="sidebar-engine-filters" role="group" aria-label={ui('按引擎筛选')}>
+      {(sidebarFiltersExpanded || themePreferences.theme === 'retro' || newChatModePickerOpen) ? (
+        <div className={`new-thread-control${newChatModePickerOpen ? ' new-thread-control--new-chat' : ''}`}>
+          <div id={newChatModePickerId} className={`sidebar-engine-filters${newChatModePickerOpen ? ' sidebar-engine-filters--new-chat' : ''}`}
+            role="group" aria-label={ui(newChatModePickerOpen ? '选择创建新会话的模式' : '按引擎筛选')}
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || !newChatModePickerOpen) return
+              event.preventDefault()
+              event.stopPropagation()
+              setNewChatModePickerOpen(false)
+            }}>
             {(['codex', 'claude-code', 'deepseek-harness', 'antigravity'] as const).map((engine) => {
               const engineLabel = engine === 'antigravity' ? 'Antigravity' : engine === 'deepseek-harness' ? 'DeepSeek' : engine === 'claude-code' ? 'Claude' : 'Codex'
-              const active = sidebarEngineFilter === engine
-              return <button className={`sidebar-engine-filter sidebar-engine-filter--${engine}`} type="button" key={engine} onClick={() => toggleSidebarEngineFilter(engine)} aria-label={uiFormat('按引擎筛选：{0}', engineLabel)} aria-pressed={active} data-tooltip={active ? uiFormat('按引擎筛选：{0}（再次点击取消）', engineLabel) : uiFormat('按引擎筛选：{0}', engineLabel)}><EngineBrandIcon engine={engine} size={16} /></button>
+              const active = !newChatModePickerOpen && sidebarEngineFilter === engine
+              const unavailable = newChatModePickerOpen ? createThreadUnavailable[engine] : undefined
+              const createLabel = uiFormat('新建{0}对话', ` ${engineLabel}`)
+              const filterLabel = active ? uiFormat('按引擎筛选：{0}（再次点击取消）', engineLabel) : uiFormat('按引擎筛选：{0}', engineLabel)
+              return <button className={`sidebar-engine-filter sidebar-engine-filter--${engine}${newChatModePickerOpen ? ' sidebar-engine-filter--new-chat' : ''}`}
+                type="button" key={engine} disabled={newChatModePickerOpen && (createThreadDisabled || newChatModePickerCreating || Boolean(unavailable))}
+                onClick={() => newChatModePickerOpen ? void selectNewChatEngine(engine) : toggleSidebarEngineFilter(engine)}
+                aria-label={newChatModePickerOpen ? createLabel : filterLabel} aria-description={newChatModePickerOpen ? unavailable : undefined}
+                aria-pressed={active} data-tooltip={newChatModePickerOpen ? unavailable || createLabel : filterLabel}>
+                <EngineBrandIcon engine={engine} size={16} />
+              </button>
             })}
           </div>
+          {newChatModePickerOpen ? <small className="sidebar-engine-picker-hint" role="status" aria-live="polite">{ui('选择创建新会话的模式')}</small> : null}
         </div>
       ) : null}
       {sidebarSelectionMode ? <div className="sidebar-selection-bar">

@@ -8,6 +8,7 @@ import { eventTimestamp } from './turnTiming'
 import { parseStructuredAssistantQuestions, type MessageChoiceGroup } from './messageChoices'
 import { readWorkspaceOperation, type WorkspaceOperationProgress } from './workspaceOperationStream'
 import { readHistoryDownload } from './historyDownload'
+import type { WebSource } from './webActivity'
 
 export interface CodexThread {
   /** Read-only search context; never a complete history cache. */
@@ -24,6 +25,7 @@ export interface CodexThread {
   status?: { type?: string }
   canInterrupt?: boolean
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   deepseekAgentPresetLocked?: boolean
 }
 
@@ -290,6 +292,7 @@ export interface DeepSeekStatus {
   profile: string
   protocol: NativeEngineProtocol
   agentPresets?: DeepSeekAgentPreset[]
+  agentTeams?: boolean
   reasoningEffortsByModel?: Record<string, string[]>
 }
 
@@ -360,6 +363,7 @@ export interface CodexMessageDocument extends CodexDocumentAttachment {
 
 export interface CodexMessage {
   harness?: HarnessTelemetry
+  sources?: WebSource[]
   id: string
   sourceItemId?: string
   role: 'user' | 'assistant'
@@ -404,6 +408,7 @@ export interface CodexQueuedMessage {
   model?: string
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   approvalPolicy?: CodexApprovalPolicy
   claudeModel?: string
   claudeEffort?: string
@@ -1718,6 +1723,7 @@ export const devwispClient = {
     claudeModel?: string
     claudeEffort?: string
     deepseekAgentPreset?: DeepSeekAgentPreset
+    deepseekTeamEnabled?: boolean
     deepseekPermissionMode?: DeepSeekPermissionMode
     claudePermissionMode?: ClaudeCodePermissionMode
     webTools?: { search: boolean; fetch: boolean }
@@ -1737,6 +1743,7 @@ export const devwispClient = {
         claude_effort: input.claudeEffort,
         claude_permission_mode: input.claudePermissionMode,
         deepseek_agent_preset: input.deepseekAgentPreset,
+        deepseek_team_enabled: input.deepseekTeamEnabled,
         deepseek_permission_mode: input.deepseekPermissionMode,
         web_tools: input.webTools,
         request_id: input.requestId,
@@ -1759,6 +1766,7 @@ export const devwispClient = {
     claudeModel?: string
     claudeEffort?: string
     deepseekAgentPreset?: DeepSeekAgentPreset
+    deepseekTeamEnabled?: boolean
     deepseekPermissionMode?: DeepSeekPermissionMode
     model?: string
     effort?: string
@@ -1781,6 +1789,7 @@ export const devwispClient = {
         claude_permission_mode: input.claudePermissionMode,
         web_tools: input.webTools,
         deepseek_agent_preset: input.deepseekAgentPreset,
+        deepseek_team_enabled: input.deepseekTeamEnabled,
         deepseek_permission_mode: input.deepseekPermissionMode,
         images: input.images.map((image) => ({
           name: image.name,

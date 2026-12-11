@@ -76,7 +76,7 @@ internal class TokenUsagePanel(
         }, 200, 200, TimeUnit.MILLISECONDS)
     }
     private fun newSpeedSession() = LiveTokenSpeed { text ->
-        val encoder = tokenizer ?: NativeBpeCounter(activity.assets.open("tokenizer/o200k_base.bin.gz")).also { tokenizer = it }
+        val encoder = tokenizer ?: NativeBpeCounter(activity.assets.open(NativeBpeCounter.ASSET_PATH)).also { tokenizer = it }
         encoder.count(text)
     }
     private fun resetSpeed() { session = newSpeedSession(); reading = TokenSpeedReading(); renderSpeed() }
@@ -240,7 +240,7 @@ internal class TokenUsagePanel(
             }
         }
     }
-    fun observe(method: String, params: JSONObject) {
+    fun observe(method: String, params: JSONObject, routedThreadId: String? = null, routedTurnId: String? = null) {
         val current = context ?: return
         if (!resumed || closed) return
         if (method == "usage/local/updated") {
@@ -259,12 +259,23 @@ internal class TokenUsagePanel(
         if (method == "turn/started" || method == "turn/completed") {
             if (!handler.hasCallbacks(refreshPush)) handler.postDelayed(refreshPush, 500)
         }
-        val thread = params.optString("threadId").ifBlank { params.optJSONObject("turn")?.optString("threadId").orEmpty() }
-        if (thread != current.thread) return
+        val turn = params.optJSONObject("turn")
+        val explicitThreadId = params.optString("threadId").takeIf { it.isNotBlank() && it != "null" }
+            ?: turn?.optString("threadId")?.takeIf { it.isNotBlank() && it != "null" }
+        val thread = explicitThreadId ?: routedThreadId
+        if (thread.isNullOrBlank() || thread != current.thread) return
+        val explicitTurnId = params.optString("turnId").takeIf { it.isNotBlank() && it != "null" }
+            ?: turn?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+        val turnId = explicitTurnId ?: routedTurnId
+        if (turnId.isNullOrBlank()) return
         if (method !in SPEED_METHODS) return
         val target = session
         val at = SystemClock.elapsedRealtime()
-        speedWorker.executeIfRunning { target.observe(method, params, at) }
+        val speedParams = if (explicitThreadId != null && explicitTurnId != null) params else JSONObject(params.toString()).apply {
+            if (explicitThreadId == null) put("threadId", thread)
+            if (explicitTurnId == null) put("turnId", turnId)
+        }
+        speedWorker.executeIfRunning { target.observe(method, speedParams, at) }
     }
     private fun openDetails(scope: UsageScope) {
         details?.dismiss(); detailsScope = scope

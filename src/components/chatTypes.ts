@@ -20,6 +20,7 @@ export interface ComposerPreferences {
   model?: string
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   deepseekPermissionMode?: DeepSeekPermissionMode
   approvalPolicy?: CodexApprovalPolicy
   claudeModel?: string
@@ -57,6 +58,7 @@ export interface ComposerSendInput {
   model?: string
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   deepseekPermissionMode?: DeepSeekPermissionMode
   approvalPolicy?: CodexApprovalPolicy
   claudeModel?: string
@@ -121,6 +123,9 @@ export interface MessageComposerProps {
   selectedDeepseekAgentPreset: DeepSeekAgentPreset
   deepseekAgentPresetLocked: boolean
   deepseekAgentPresetsAvailable: boolean
+  selectedDeepseekTeamEnabled: boolean
+  deepseekTeamsAvailable: boolean
+  onDeepseekTeamEnabledChange: (enabled: boolean) => void
   selectedDeepseekPermissionMode: DeepSeekPermissionMode
   selectedApprovalPolicy: CodexApprovalPolicy
   selectedClaudePermissionMode: ClaudeCodePermissionMode

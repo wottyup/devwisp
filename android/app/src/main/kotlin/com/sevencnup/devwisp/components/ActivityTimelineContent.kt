@@ -1,6 +1,5 @@
 package com.sevencnup.devwisp
 
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
@@ -8,7 +7,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 
 /** Tool activity display, pagination and output scrolling shared by every engine. */
@@ -117,16 +115,12 @@ internal class ActivityTimelineContent(
                     else -> Color.rgb(119, 174, 132)
                 }
             }
-            val statusIcon: View = if (retroTheme && status == "running") {
-                ProgressBar(ui.context, null, android.R.attr.progressBarStyleSmall).apply {
-                    isIndeterminate = true
-                    indeterminateTintList = ColorStateList.valueOf(statusTint)
-                }
+            val statusIcon: View = if (status == "running") {
+                LevelBarsView(ui.context, statusTint)
             } else {
                 ImageView(ui.context).apply {
                     setPixelAwareImageResource(when (status) {
                         "failed" -> iconResource("alert")
-                        "running" -> R.drawable.ic_progress
                         "stopped" -> iconResource("stop")
                         else -> iconResource("check")
                     })

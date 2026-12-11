@@ -2,8 +2,10 @@ package com.sevencnup.devwisp
 
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.StaticLayout
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextDirectionHeuristics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -15,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.noties.markwon.Markwon
 import kotlin.math.abs
+import kotlin.math.ceil
 
 /** Native text, tables and code used by replies, translations and activity text. */
 internal class MessageContent(
@@ -23,6 +26,11 @@ internal class MessageContent(
     private val bindLinks: (TextView) -> Unit,
     private val copyActionButton: (String, String, String) -> View,
 ) : NativeChatUi by ui {
+    private val labeledSshAddress = Regex(
+        """((?:SSH[\s\p{Zs}]*(?:地址|address))[\s\p{Zs}]*[：:][\s\p{Zs}]*)(`{1,2})?(ssh://[^\s\p{Zs}<>()`]+)(`{1,2})?""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun addAssistantMarkdown(container: LinearLayout, text: String, maximumWidth: Int, claudeFormatting: Boolean) {
         MessageMarkdown.splitAssistantMarkdown(text).forEach { part ->
             if (part.code != null) {
@@ -36,9 +44,14 @@ internal class MessageContent(
             }
             val markdown = MessageMarkdown.normalizedMarkdown(part.markdown.orEmpty(), claudeFormatting)
             if (markdown.isBlank()) return@forEach
-            addSelectableMarkdown(container, markdown, maximumWidth)
+            addSelectableMarkdown(container, placeLabeledSshAddressOnOwnLine(markdown), maximumWidth)
         }
     }
+
+    private fun placeLabeledSshAddressOnOwnLine(markdown: String): String =
+        labeledSshAddress.replace(markdown) { match ->
+            "${match.groupValues[1].trimEnd()}  \n${match.groupValues[2]}${match.groupValues[3]}${match.groupValues[4]}"
+        }
 
     fun selectableMarkdownText(maximumWidth: Int): TextView =
         label("", 14, TEXT, translateUi = false).apply {
@@ -60,7 +73,8 @@ internal class MessageContent(
             val content = selectableMarkdownText(maximumWidth)
             assistantMarkdown.setParsedMarkdown(content, assistantMarkdown.render(pending))
             bindLinks(content)
-            container.addView(content, LinearLayout.LayoutParams(WRAP, WRAP))
+            val contentWidth = naturalContentWidth(content, maximumWidth)
+            container.addView(content, LinearLayout.LayoutParams(contentWidth, WRAP))
             pending = org.commonmark.node.Document()
         }
         var node = document.firstChild
@@ -79,6 +93,19 @@ internal class MessageContent(
             node = next
         }
         flush()
+    }
+
+    private fun naturalContentWidth(textView: TextView, maximumWidth: Int): Int {
+        val text = textView.text ?: return dp(1).coerceAtMost(maximumWidth)
+        if (text.isEmpty()) return dp(1).coerceAtMost(maximumWidth)
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, textView.paint, maximumWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+            .build()
+        val widestLine = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+        return ceil(widestLine.toDouble()).toInt().coerceIn(dp(1), maximumWidth)
     }
 
     private fun selectableTable(table: org.commonmark.ext.gfm.tables.TableBlock, maximumWidth: Int): View {

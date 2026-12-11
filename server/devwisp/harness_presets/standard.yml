@@ -134,6 +134,8 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: tool-agent-team
+            name: '@deepseek-ai/dsh-tool-agent-team'
           - id: delegation
             name: cordis:group
             group: true

@@ -438,10 +438,12 @@ class _ModelEndpoint(BaseHTTPRequestHandler):
                 for block in (message.get('content', []) if isinstance(message.get('content'), list) else []))
             calls = []
             if hasattr(self.server, 'tool_batches'):
+                choose_batches = getattr(self.server, 'tool_batches_for_request', None)
+                batches = choose_batches(body) if choose_batches else self.server.tool_batches
                 completed = {block.get('tool_use_id') for message in body.get('messages', [])
                     for block in (message.get('content', []) if isinstance(message.get('content'), list) else [])
                     if isinstance(block, dict) and block.get('type') == 'tool_result'}
-                for batch_index, batch in enumerate(self.server.tool_batches):
+                for batch_index, batch in enumerate(batches):
                     calls = [(f'{self.server.tool_batch_tag}-{batch_index}-{index}', name, args)
                              for index, (name, args) in enumerate(batch)]
                     if not all(call_id in completed for call_id, _, _ in calls):
@@ -1121,6 +1123,34 @@ class HarnessApiTests(unittest.IsolatedAsyncioTestCase):
         await self.endpoint('/api/v1/codex/queue/{thread_id}/send-now')(thread['id'], QueueMessageIdRequest(message_id=payload['id']))
         self.assertEqual(self.harness.start_turn.call_args.kwargs['deepseek_permission_mode'], 'plan')
         self.assertEqual(self.harness.start_turn.call_args.kwargs['deepseek_agent_preset'], 'cordis')
+
+    async def test_team_selection_forwarding_direct_steer_and_queued_send(self):
+        from devwisp.app import TurnRequest, SteerRequest, QueuedMessageRequest, QueueMessageIdRequest
+        from pydantic import ValidationError
+        from test_shared_queue import message
+        thread = await self.harness.create_thread()
+        self.harness.start_turn = AsyncMock(return_value='turn-team')
+        self.harness.steer_turn = AsyncMock(return_value='turn-team')
+        for enabled in (True, False):
+            await self.endpoint('/api/v1/codex/threads/{thread_id}/turns')(
+                thread['id'], TurnRequest(prompt='Direct', deepseek_team_enabled=enabled))
+            self.assertIs(self.harness.start_turn.call_args.kwargs['deepseek_team_enabled'], enabled)
+            await self.endpoint('/api/v1/codex/threads/{thread_id}/steer')(
+                thread['id'], SteerRequest(prompt='Live', deepseek_team_enabled=enabled))
+            self.assertIs(self.harness.steer_turn.call_args.kwargs['deepseek_team_enabled'], enabled)
+            payload = message('queued-team-' + str(enabled), 'Team queued')
+            payload['deepseekTeamEnabled'] = enabled
+            saved = QueuedMessageRequest.model_validate(payload).model_dump(exclude_none=True)
+            self.assertIs(saved['deepseekTeamEnabled'], enabled)
+            self.app.state.shared_state.enqueue(thread['id'], saved)
+            await self.endpoint('/api/v1/codex/queue/{thread_id}/send-now')(
+                thread['id'], QueueMessageIdRequest(message_id=payload['id']))
+            self.assertIs(self.harness.start_turn.call_args.kwargs['deepseek_team_enabled'], enabled)
+        for value in ('false', 0, [], {}):
+            with self.assertRaises(ValidationError):
+                TurnRequest(prompt='Invalid', deepseek_team_enabled=value)
+            with self.assertRaises(ValidationError):
+                QueuedMessageRequest.model_validate({**message('invalid-team', 'Invalid'), 'deepseekTeamEnabled': value})
 
     async def test_api_protocol_setting_persists_without_returning_key(self):
         from devwisp.app import DeepSeekSettingsRequest

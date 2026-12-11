@@ -127,13 +127,14 @@ export function WebSources({ sources }: { sources: WebSource[] }) {
       if (side) {
         x = rightSpace >= width ? rect.right + gap : rect.left - gap - width
         y = rect.top - 16
-      } else if (!coarse) {
-        const above = rect.top - top - gap
-        const below = bottom - rect.bottom - gap
-        maxHeight = Math.max(above, below, 100)
-        y = above >= below ? rect.top - gap - Math.min(panel.scrollHeight + 2, maxHeight) : rect.bottom + gap
       } else {
-        y = rect.bottom + gap
+        const above = Math.max(0, rect.top - top - gap)
+        const below = Math.max(0, bottom - rect.bottom - gap)
+        const openAbove = above >= below
+        maxHeight = openAbove ? above : below
+        y = openAbove
+          ? rect.top - gap - Math.min(panel.scrollHeight + 2, maxHeight)
+          : rect.bottom + gap
       }
       maxHeight = Math.min(maxHeight, bottom - top)
       const height = Math.min(panel.scrollHeight + 2, maxHeight)

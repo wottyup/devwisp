@@ -185,6 +185,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         self._native_import_lock = asyncio.Lock()
         columns = {r['name'] for r in self._connection.execute('PRAGMA table_info(claude_threads)')}
         with self._connection:
+            if 'team_enabled' not in columns:
+                self._connection.execute('ALTER TABLE claude_threads ADD COLUMN team_enabled INTEGER NOT NULL DEFAULT 0')
             if 'agent_preset' not in columns:
                 self._connection.execute('ALTER TABLE claude_threads ADD COLUMN agent_preset TEXT')
                 # An old SDK session must retain its original global composition.
@@ -505,7 +507,8 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 "home": str(self.home), "profile": "sdk",
                 "reasoningEffortsByModel": {model: list(reasoning_efforts(model, settings.get('protocol')))
                     for model in (entry['model'] for entry in models)},
-                "agentPresets": list(HARNESS_AGENT_PRESETS) if available else []}
+                "agentPresets": list(HARNESS_AGENT_PRESETS) if available else [],
+                "agentTeams": available}
 
     @staticmethod
     def _validated_settings(model: str, base_url: str, api_key: str | None, clear_key: bool,
@@ -563,17 +566,18 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         pass
 
     def _queue_snapshot_extra_fields(self) -> str:
-        return "agent_preset, "
+        return "agent_preset, team_enabled, "
 
     @classmethod
     def _summary(cls, row: Any) -> dict[str, Any]:
         return {**super()._summary(row), 'deepseekAgentPreset': row['agent_preset'] or 'standard',
-                'deepseekAgentPresetLocked': bool(row['agent_preset'])}
+                'deepseekAgentPresetLocked': bool(row['agent_preset']),
+                'deepseekTeamEnabled': bool(row['team_enabled'])}
 
     def list_threads(self) -> list[dict[str, Any]]:
         rows = self._connection.execute(
             'SELECT thread_id, name, preview, cwd, created_at, updated_at, running_turn_id, '
-            'native_source, native_mtime_ns, agent_preset FROM claude_threads ORDER BY updated_at DESC').fetchall()
+            'native_source, native_mtime_ns, agent_preset, team_enabled FROM claude_threads ORDER BY updated_at DESC').fetchall()
         return [self._summary(row) for row in rows]
 
     def _row(self, thread_id: str, *, include_messages: bool = True) -> Any:
@@ -582,7 +586,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             raise ClaudeThreadNotFoundError('DeepSeek 对话编号无效。')
         fields = '*' if include_messages else (
             'thread_id, name, preview, cwd, created_at, updated_at, running_turn_id, '
-            'native_source, native_mtime_ns, agent_preset')
+            'native_source, native_mtime_ns, agent_preset, team_enabled')
         row = self._connection.execute(f'SELECT {fields} FROM claude_threads WHERE thread_id = ?', (thread_id,)).fetchone()
         if row is None:
             raise ClaudeThreadNotFoundError('找不到这条 DeepSeek 对话。')
@@ -603,11 +607,16 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
         if self.bridge_status(thread_id)['handedOff']:
             raise ClaudeCodeError('这条会话已交还 Harness，请先点击网页接管。')
         self._validate_agent_preset(thread_id, kwargs.get('deepseek_agent_preset'))
+        team_enabled = kwargs.get('deepseek_team_enabled')
+        if team_enabled is not None and type(team_enabled) is not bool:
+            raise ClaudeCodeError('DeepSeek 团队协作设置必须为开或关。')
         if not prompt.strip() and not kwargs.get('image_paths') and not kwargs.get('attachment_paths'):
             raise ClaudeCodeError('请填写消息或附加文件。')
         turn_input = self._turn_inputs.get(thread_id)
         inherited_policy = None
         if turn_input and self._row(thread_id)['running_turn_id'] == turn_input.turn_id:
+            if team_enabled is not None and team_enabled != bool(self._row(thread_id)['team_enabled']):
+                raise ClaudeThreadBusyError('当前回复的团队协作设置不能在追加消息时更改，请等待回复结束。')
             inherited_policy = dict(turn_input.web_tools)
             if kwargs.get('web_tools') is not None and policy_snapshot(kwargs['web_tools']) != inherited_policy:
                 raise ClaudeThreadBusyError('当前回复的网页工具策略不能在追加消息时更改。')
@@ -665,6 +674,9 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
 
     async def start_turn(self, thread_id: str, prompt: str, **kwargs: Any) -> str:
         selected = kwargs.pop('deepseek_agent_preset', None)
+        team_enabled = kwargs.pop('deepseek_team_enabled', None)
+        if team_enabled is not None and type(team_enabled) is not bool:
+            raise ClaudeCodeError('DeepSeek 团队协作设置必须为开或关。')
         mode = kwargs.pop('deepseek_permission_mode', None) or ('danger-full-access' if kwargs.get('permission_mode') == 'bypassPermissions' else 'workspace-write')
         if mode not in HARNESS_PERMISSION_MODES:
             raise ClaudeCodeError('DeepSeek 权限模式无效。')
@@ -689,18 +701,22 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
                 # must not have its callbacks or terminal context cleared by it.
                 await asyncio.shield(previous_task)
             preset = self._validate_agent_preset(thread_id, selected)
+            previous_team = bool(self._row(thread_id)['team_enabled'])
+            team_enabled = previous_team if team_enabled is None else team_enabled
+            if team_enabled and preset == 'minimal':
+                raise ClaudeCodeError('Minimal Agent 不提供团队协作，请关闭团队协作或新建其他 Agent 对话。')
             if enabled(kwargs.get('web_tools')) and (reason := self.web_tools_restriction(thread_id, preset)):
                 raise HarnessWebToolsUnsupported(reason)
             if preset == 'minimal' and mode == 'plan':
                 raise ClaudeCodeError('Minimal Agent 不提供计划模式，请选择其他授权模式或新建其他 Agent 对话。')
             previous = self._row(thread_id)['agent_preset']
             with self._connection:
-                self._connection.execute('UPDATE claude_threads SET agent_preset = ? WHERE thread_id = ?', (preset, thread_id))
+                self._connection.execute('UPDATE claude_threads SET agent_preset = ?, team_enabled = ? WHERE thread_id = ?', (preset, int(team_enabled), thread_id))
             try:
                 result = await super().start_turn(thread_id, prompt, **kwargs)
             except BaseException:
                 with self._connection:
-                    self._connection.execute('UPDATE claude_threads SET agent_preset = ? WHERE thread_id = ?', (previous, thread_id))
+                    self._connection.execute('UPDATE claude_threads SET agent_preset = ?, team_enabled = ? WHERE thread_id = ?', (previous, int(previous_team), thread_id))
                 raise
             self._permission_modes[thread_id] = mode
         await self._notify_threads_changed()
@@ -828,6 +844,9 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             'full-access-ask': {'sandbox': 'danger-full-access', 'approval': 'ask'},
             'danger-full-access': {'sandbox': 'danger-full-access', 'approval': 'never'},
         }, 'defaultPreset': 'workspace-write'}})
+        patches.append({'insert': [{'id': 'devwisp-agent-team',
+            'name': str(Path(__file__).with_name('harness_team.cjs')),
+            'config': {'sessionId': session_id, 'enabled': bool(row['team_enabled'])}}]})
         if self._permission_modes.get(thread_id) == 'plan':
             patches.append({'insert': [{'id': 'devwisp-plan-guard',
                 'name': str(Path(__file__).with_name('harness_plan_guard.cjs')),
@@ -905,6 +924,7 @@ class DeepSeekHarnessServer(ClaudeCodeServer):
             'executable': self.setup.executable(),
             'settings': settings, 'model': selected_model, 'effort': native_effort,
             'mode': self._permission_modes.get(thread_id), 'agent': agent_preset,
+            'teamEnabled': bool(row['team_enabled']),
             'cwd': row['cwd'], 'home': str(self.home), 'mcp': mcp_servers,
             'sshProfiles': getattr(self._ssh_mcp_settings, 'list_profiles', lambda: [])(),
             'sshCredentialRevision': self._ssh_mcp_settings.credentials_path.stat().st_mtime_ns

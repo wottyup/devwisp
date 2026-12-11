@@ -1,4 +1,4 @@
-"""Project one native turn without changing full-history sync or native state."""
+"""Reconcile observed turn lifecycle and activity without retaining chat bodies."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -12,6 +12,7 @@ class LiveThreadActivity:
     """Bounded, body-free snapshots of notifications already received by this server."""
     def __init__(self):
         self.threads = OrderedDict()
+        self.finished = OrderedDict()
 
     def observe(self, event: dict, active_turn_id: str | None) -> None:
         if event.get('type') != 'notification':
@@ -24,6 +25,17 @@ class LiveThreadActivity:
         turn_id = turn.get('id') or params.get('turnId')
         if not thread_id or not turn_id:
             return
+        if method == 'turn/completed':
+            # The active-turn map is already cleared when completion is emitted.
+            # Keep its lifecycle fact even if we never observed this turn's start.
+            key = (thread_id, turn_id)
+            self.finished[key] = {'status': turn.get('status') or 'completed',
+                                  'completedAt': turn.get('completedAt') or time.time()}
+            if turn.get('durationMs') is not None:
+                self.finished[key]['durationMs'] = turn['durationMs']
+            self.finished.move_to_end(key)
+            while len(self.finished) > 2048:
+                self.finished.popitem(last=False)
         record = self.threads.get(thread_id)
         if record is None or record['id'] != turn_id:
             if method != 'turn/started' and active_turn_id != turn_id:
@@ -58,12 +70,43 @@ class LiveThreadActivity:
         while len(record['items']) > 80:
             record['items'].popitem(last=False)
 
-    def overlay(self, thread: dict) -> dict:
+    def reconcile(self, thread: dict, active_turn_id: str | None = None) -> dict:
+        """Apply observed completion to lagging history without retaining bodies."""
+        turns = thread.get('turns')
+        if not isinstance(turns, list):
+            return thread
+        changed = False
+        reconciled = []
+        for turn in turns:
+            if not isinstance(turn, dict):
+                reconciled.append(turn)
+                continue
+            finished = self.finished.get((thread.get('id'), turn.get('id')))
+            if finished and turn.get('status') not in {'completed', 'failed', 'interrupted', 'cancelled', 'canceled'}:
+                turn = {**turn, **finished}
+                changed = True
+            reconciled.append(turn)
+        if not changed:
+            return thread
+        result = {**thread, 'turns': reconciled}
+        latest = reconciled[-1] if reconciled and isinstance(reconciled[-1], dict) else {}
+        if not active_turn_id or active_turn_id == latest.get('id'):
+            running = latest.get('status') in {'active', 'inProgress', 'running', 'started'}
+            result['status'] = {'type': 'active' if running else 'idle'}
+        return result
+
+    def forget(self, thread_id: str) -> None:
+        self.threads.pop(thread_id, None)
+        for key in [key for key in self.finished if key[0] == thread_id]:
+            self.finished.pop(key)
+
+    def overlay(self, thread: dict, active_turn_id: str | None = None) -> dict:
+        thread = self.reconcile(thread, active_turn_id)
         record = self.threads.get(thread.get('id'))
         if not record:
             return thread
         turns = list(thread.get('turns') or [])
-        index = next((i for i, turn in enumerate(turns) if turn.get('id') == record['id']), None)
+        index = next((i for i, turn in enumerate(turns) if isinstance(turn, dict) and turn.get('id') == record['id']), None)
         if index is None:
             if record['status'] != 'inProgress':
                 return thread
@@ -81,9 +124,12 @@ class LiveThreadActivity:
             current = items.pop(activity['id'])
             items[activity['id']] = current
         native_status = turns[index].get('status')
-        status = native_status if native_status in {'completed', 'failed', 'interrupted', 'cancelled'} else record['status']
+        status = native_status if native_status in {'completed', 'failed', 'interrupted', 'cancelled', 'canceled'} else record['status']
         turns[index] = {**turns[index], 'status': status, 'items': list(items.values())}
-        return {**thread, 'turns': turns, 'status': {'type': 'active' if status == 'inProgress' else 'idle'}}
+        result = {**thread, 'turns': turns}
+        if index == len(turns) - 1 and (not active_turn_id or active_turn_id == record['id']):
+            result['status'] = {'type': 'active' if status == 'inProgress' else 'idle'}
+        return result
 
 
 def thread_activity(thread: dict, turn_id: str | None = None) -> dict:

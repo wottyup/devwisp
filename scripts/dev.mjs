@@ -59,6 +59,7 @@ let viteRestartAttempts = 0
 let engineRestartTimer = null
 let engineStableTimer = null
 let engineRestartAttempts = 0
+let existingEngineTimer = null
 
 function sleep(milliseconds) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds))
@@ -120,7 +121,7 @@ function stopProcess(child) {
 async function waitForEngine() {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (await engineReady()) return
-    if (engine?.exitCode !== null) {
+    if (engine && engine.exitCode !== null) {
       throw new Error('DevWisp 后端启动失败，请检查上面的 Python/Codex 错误。')
     }
     await sleep(100)
@@ -139,6 +140,8 @@ async function shutdown(exitCode = 0) {
   if (engineStableTimer) clearTimeout(engineStableTimer)
   engineRestartTimer = null
   engineStableTimer = null
+  if (existingEngineTimer) clearTimeout(existingEngineTimer)
+  existingEngineTimer = null
   await stopProcess(vite)
   if (ownsEngine) await stopProcess(engine)
   process.exitCode = exitCode
@@ -195,11 +198,33 @@ function scheduleEngineRestart(reason) {
   console.error(`${reason} 将在 ${Math.ceil(delay / 1000)} 秒后重启；网页服务继续运行。`)
   engineRestartTimer = setTimeout(() => {
     engineRestartTimer = null
-    startEngine()
+    void startEngine()
   }, delay)
 }
 
-function startEngine() {
+function watchExistingEngine() {
+  if (shuttingDown || existingEngineTimer) return
+  existingEngineTimer = setTimeout(async () => {
+    existingEngineTimer = null
+    if (shuttingDown) return
+    if (await engineReady()) {
+      watchExistingEngine()
+    } else {
+      scheduleEngineRestart('已复用的 Python 后端暂不可用。')
+    }
+  }, 5_000)
+}
+
+async function startEngine() {
+  if (shuttingDown) return
+  // Another launcher may have recovered the backend while we were backing off.
+  if (await engineReady()) {
+    if (shuttingDown) return
+    ownsEngine = false
+    console.log('复用已运行的本机 Codex 引擎。')
+    watchExistingEngine()
+    return
+  }
   if (shuttingDown) return
   ownsEngine = true
   const child = spawn(python, ['-m', 'devwisp.main'], {
@@ -252,11 +277,14 @@ async function main() {
   const existingEngineReady = await engineReady()
   if (existingEngineReady && await webReady()) {
     console.log('DevWisp 网页和后端已在运行，跳过重复启动。')
+    // Keep installed Restart=always services alive without a restart loop.
+    watchExistingEngine()
     return
   }
 
   if (existingEngineReady) {
     console.log('复用已运行的本机 Codex 引擎。')
+    watchExistingEngine()
   } else {
     if (isWindows) {
       // Optional feature setup cannot stop the main web application starting.
@@ -269,7 +297,7 @@ async function main() {
         setup.once('exit', resolveSetup)
       })
     }
-    startEngine()
+    await startEngine()
     await waitForEngine()
   }
 

@@ -1,44 +1,10 @@
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
 import { memo, useId, useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp, Pencil, Table2, X } from './common/Icons'
-import { parseMarkdownTableBlock, type MarkdownTableBlock } from '../lib/markdownTableParser.mjs'
+import { readPastedTables, serializePastedTables, type PastedTableBlock } from '../lib/pastedTable'
 
 const maxPreviewRows = 200
 const maxPreviewCells = 2_000
-
-function readTables(content: string): MarkdownTableBlock[] | null {
-  const lines = content.replace(/\r\n?/g, '\n').trim().split('\n')
-  const tables: MarkdownTableBlock[] = []
-  let index = 0
-  while (index < lines.length) {
-    if (!lines[index].trim()) {
-      index += 1
-      continue
-    }
-    const table = parseMarkdownTableBlock(lines, index)
-    if (!table) return null
-    tables.push(table)
-    index = table.nextLine
-  }
-  return tables.length > 0 ? tables : null
-}
-
-function escapeMarkdownCell(value: string) {
-  return value
-    .replace(/\\/g, '\\\\')
-    .replace(/\|/g, '\\|')
-    .replace(/[\r\n\t\u00a0]+/g, ' ')
-    .trim()
-}
-
-function serializeTables(tables: MarkdownTableBlock[]) {
-  return tables.map((table) => {
-    const header = `| ${table.headers.map(escapeMarkdownCell).join(' | ')} |`
-    const separator = `| ${table.alignments.map((alignment) => alignment === 'center' ? ':---:' : alignment === 'right' ? '---:' : '---').join(' | ')} |`
-    const rows = table.rows.map((row) => `| ${row.map(escapeMarkdownCell).join(' | ')} |`)
-    return [header, separator, ...rows].join('\n')
-  }).join('\n\n')
-}
 
 interface PastedTablePreviewProps {
   content: string
@@ -55,7 +21,7 @@ export const PastedTablePreview = memo(function PastedTablePreview({ content, on
   const [expanded, setExpanded] = useState(false)
   const [editing, setEditing] = useState(false)
   const visible = !collapsible || expanded
-  const tables = useMemo(() => readTables(content), [content])
+  const tables = useMemo(() => readPastedTables(content), [content])
   const rowCount = tables?.reduce((total, table) => total + table.rows.length, 0) ?? 0
   const columnCount = tables?.reduce((maximum, table) => Math.max(maximum, table.headers.length), 0) ?? 0
   const previewRowLimit = Math.min(maxRows, Math.max(1, Math.floor(maxPreviewCells / Math.max(1, columnCount))))
@@ -75,7 +41,35 @@ export const PastedTablePreview = memo(function PastedTablePreview({ content, on
           : row),
       }
     })
-    onChange(serializeTables(nextTables))
+    onChange(serializePastedTables(nextTables))
+  }
+
+  const renderTable = (table: PastedTableBlock, tableIndex: number, rows: string[][], editable = false) => {
+    // A rowspan cannot cross a thead/tbody boundary. Keep such headers in the
+    // same row group as the cells beneath them, and don't make them sticky.
+    const spansHeader = table.spans?.[0]?.some((span) => span && span.rowSpan > 1)
+    const renderRow = (row: string[], rowIndex: number) => <tr key={rowIndex} style={table.spans ? { height: 'calc(1.5em + 15px)' } : undefined}>{row.map((cell, columnIndex) => {
+      const span = table.spans?.[rowIndex]?.[columnIndex]
+      if (span === null) return null
+      const Cell = rowIndex === 0 ? 'th' : 'td'
+      return <Cell key={columnIndex} scope={rowIndex === 0 ? (span && span.colSpan > 1 ? 'colgroup' : 'col') : undefined}
+        rowSpan={span ? Math.min(span.rowSpan, rows.length + 1 - rowIndex) : undefined} colSpan={span?.colSpan}
+        className={editable ? 'pasted-table-preview__edit-cell' : undefined}
+        style={{ textAlign: table.alignments[columnIndex],
+          borderRight: columnIndex + (span?.colSpan ?? 1) < table.headers.length ? '1px solid var(--pasted-table-border)' : 0,
+          ...(rowIndex === 0 && spansHeader ? { position: 'static' } : {}) }}>
+        {editable ? <input className={`pasted-table-preview__cell-input${rowIndex === 0 ? ' pasted-table-preview__cell-input--header' : ''}`} type="text" value={cell}
+          onChange={(event) => updateCell(tableIndex, rowIndex - 1, columnIndex, event.currentTarget.value)}
+          aria-label={rowIndex === 0 ? uiFormat('第 {0} 张表第 {1} 列标题', tableIndex + 1, columnIndex + 1) : uiFormat('第 {0} 张表第 {1} 行第 {2} 列', tableIndex + 1, rowIndex, columnIndex + 1)} spellCheck={false} /> : cell}
+      </Cell>
+    })}</tr>
+    return <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
+      <colgroup>{table.headers.map((_, column) => <col key={column} style={{ width: `${100 / table.headers.length}%` }} />)}</colgroup>
+      {spansHeader ? <tbody>{renderRow(table.headers, 0)}{rows.map((row, index) => renderRow(row, index + 1))}</tbody> : <>
+        <thead>{renderRow(table.headers, 0)}</thead>
+        <tbody>{rows.map((row, index) => renderRow(row, index + 1))}</tbody>
+      </>}
+    </table>
   }
 
   return <section className="pasted-table-preview" aria-label={ui("粘贴表格")}>
@@ -104,14 +98,7 @@ export const PastedTablePreview = memo(function PastedTablePreview({ content, on
               setEditing(false)
             }
           }}>
-            {tables.map((table, tableIndex) => <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
-              <thead><tr>{table.headers.map((cell, columnIndex) => <th className="pasted-table-preview__edit-cell" key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>
-                <input className="pasted-table-preview__cell-input pasted-table-preview__cell-input--header" type="text" value={cell} onChange={(event) => updateCell(tableIndex, -1, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 列标题", tableIndex + 1, columnIndex + 1)} spellCheck={false} />
-              </th>)}</tr></thead>
-              <tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td className="pasted-table-preview__edit-cell" key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>
-                <input className="pasted-table-preview__cell-input" type="text" value={cell} onChange={(event) => updateCell(tableIndex, rowIndex, columnIndex, event.currentTarget.value)} aria-label={uiFormat("第 {0} 张表第 {1} 行第 {2} 列", tableIndex + 1, rowIndex + 1, columnIndex + 1)} spellCheck={false} />
-              </td>)}</tr>)}</tbody>
-            </table>)}
+            {tables.map((table, tableIndex) => renderTable(table, tableIndex, table.rows, true))}
           </div>
           : <textarea className="pasted-table-preview__source" autoFocus value={content} onChange={(event) => onChange(event.currentTarget.value)} onKeyDownCapture={(event) => {
             if (event.key === 'Escape') {
@@ -126,10 +113,7 @@ export const PastedTablePreview = memo(function PastedTablePreview({ content, on
               const rows = table.rows.slice(0, remaining)
               visibleRows += rows.length
               if (tableIndex > 0 && remaining === 0) return null
-              return <table className="pasted-table-preview__table" key={tableIndex} style={{ width: `max(100%, ${table.headers.length * 210}px)` }}>
-                <thead><tr>{table.headers.map((cell, columnIndex) => <th key={columnIndex} scope="col" style={{ textAlign: table.alignments[columnIndex] }}>{cell}</th>)}</tr></thead>
-                <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, columnIndex) => <td key={columnIndex} style={{ textAlign: table.alignments[columnIndex] }}>{cell}</td>)}</tr>)}</tbody>
-              </table>
+              return renderTable(table, tableIndex, rows)
             })}
           </div>
           : <pre className="pasted-table-preview__fallback">{content}</pre>)}

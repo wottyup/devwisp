@@ -26,7 +26,7 @@ function Fixture() {
   }, [])
   return <div className={`remote-shell remote-shell--theme-${theme}`} data-theme={theme} style={{ ...custom, display: 'block', padding: 32, fontFamily: 'monospace' } as CSSProperties}>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 20 }}>
-      <Tooltip content="复制完整说明" description="Ctrl+C"><button id="copy" style={{ position: 'fixed', top: 350, left: 100 }} aria-label="复制" aria-describedby="existing" onClick={() => setClicks(value => value + 1)}><span>复制</span></button></Tooltip>
+      <Tooltip content="复制完整说明" description="Ctrl+C"><button id="copy" style={{ position: 'fixed', zIndex: 2, top: 350, left: 100 }} aria-label="复制" aria-describedby="existing" onClick={() => setClicks(value => value + 1)}><span>复制</span></button></Tooltip>
       <button id="adjacent" style={{ position: 'fixed', top: 390, left: 100 }} onClick={() => setAdjacentClicks(value => value + 1)}>邻近操作</button><output id="adjacent-clicks">{adjacentClicks}</output>
       <span id="existing" hidden>已有说明</span><output id="clicks">{clicks}</output>
       <button id="disabled" disabled data-tooltip="暂不可用的原因">禁用按钮</button>

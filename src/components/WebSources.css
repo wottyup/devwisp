@@ -54,6 +54,11 @@
   font-size: var(--chat-font-size, calc(14px + var(--mobile-font-offset, 0px)));
   line-height: 1.5;
 }
+.composer-portal-theme:is(.remote-shell--theme-dark, .remote-shell--theme-light, .remote-shell--theme-warm, .remote-shell--theme-custom) .composer-menu__popover.web-sources__popover {
+  background: var(--panel, #15171c);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .web-sources__heading {
   display: flex;
   flex: 0 0 auto;

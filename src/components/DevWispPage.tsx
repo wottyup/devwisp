@@ -38,6 +38,7 @@ import { ConversationSidebar } from './ConversationSidebar'
 import { ConcurrentChatTabs } from './ConcurrentChatTabs'
 import { ProjectAddressesPanel } from './ProjectAddressesPanel'
 import { GlobalRequests } from './GlobalRequests'
+import { HarnessBridge } from './HarnessBridge'
 
 import { useInlineQuestionHosts } from './InlineQuestionHost'
 import { MessageComposer } from './MessageComposer'
@@ -304,6 +305,7 @@ function composerPreferencesFrom(value: unknown): ComposerPreferences {
   if (typeof parsed.effort === 'string' && parsed.effort) preferences.effort = parsed.effort
   if (deepSeekAgentPresets.includes(parsed.deepseekAgentPreset as DeepSeekAgentPreset)) preferences.deepseekAgentPreset = parsed.deepseekAgentPreset as DeepSeekAgentPreset
   if (deepSeekPermissionModes.includes(parsed.deepseekPermissionMode as DeepSeekPermissionMode)) preferences.deepseekPermissionMode = parsed.deepseekPermissionMode as DeepSeekPermissionMode
+  if (typeof parsed.deepseekTeamEnabled === 'boolean') preferences.deepseekTeamEnabled = parsed.deepseekTeamEnabled
   const approvalPolicy = approvalPolicyOf(parsed.approvalPolicy)
   if (approvalPolicy) preferences.approvalPolicy = approvalPolicy
   if (typeof parsed.claudeModel === 'string' && parsed.claudeModel) preferences.claudeModel = parsed.claudeModel
@@ -324,6 +326,7 @@ function resolvedComposerPreferences(defaults: ComposerPreferences, threadPrefer
     effort: threadPreferences?.effort ?? defaults.effort,
     approvalPolicy: threadPreferences?.approvalPolicy ?? defaults.approvalPolicy,
     deepseekAgentPreset: threadPreferences?.deepseekAgentPreset ?? defaults.deepseekAgentPreset,
+    deepseekTeamEnabled: threadPreferences?.deepseekTeamEnabled,
     deepseekPermissionMode: threadPreferences?.deepseekPermissionMode ?? defaults.deepseekPermissionMode,
     claudeModel: threadPreferences?.claudeModel ?? defaults.claudeModel,
     claudeEffort: threadPreferences?.claudeEffort ?? defaults.claudeEffort,
@@ -566,6 +569,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const [deepseekModelCatalog, setDeepseekModelCatalog] = useState<CodexModel[]>([])
   const [deepseekConfigLoaded, setDeepseekConfigLoaded] = useState(false)
   const [deepseekAgentPresetsAvailable, setDeepseekAgentPresetsAvailable] = useState(false)
+  const [deepseekTeamsAvailable, setDeepseekTeamsAvailable] = useState(false)
   const [deepseekAvailability, setDeepseekAvailability] = useState<'checking' | 'available' | 'unconfigured' | 'unavailable' | 'error'>('checking')
   useEffect(() => {
     return watchRemoteRead(() => devwispClient.deepseekStatus(token), {
@@ -574,6 +578,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         setDeepseekDefaultModel(status.model); setDeepseekConfigLoaded(true)
         setDeepseekModelCatalog(deepSeekModels(status))
         setDeepseekAgentPresetsAvailable(deepSeekAgentPresets.every((preset) => status.agentPresets?.includes(preset)))
+        setDeepseekTeamsAvailable(status.agentTeams === true)
       },
       onError: () => setDeepseekAvailability('error'),
       events: ['devwisp:deepseek-config-changed'],
@@ -787,6 +792,9 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const lastCompletionToastAt = useRef(0)
   const [paneNotice, setPaneNotice] = useState<string | null>(null)
   const [threadContextMenu, setThreadContextMenu] = useState<{ thread: CodexThread; x: number; y: number } | null>(null)
+  const [harnessBridgeThreadId, setHarnessBridgeThreadId] = useState<string | null>(null)
+  const harnessBridgeRemote = harnessBridgeThreadId ? remotes.find((remote) => remote.activeThread?.id === harnessBridgeThreadId) : undefined
+  const harnessBridgeRunning = harnessBridgeRemote?.isRunning ?? (remote0.threads.find((thread) => thread.id === harnessBridgeThreadId)?.status?.type === 'active')
   const threadContextMenuElement = useRef<HTMLDivElement>(null)
   useContextMenuShortcuts(threadContextMenuElement, threadContextMenu)
   const [pinnedThreadIds, setPinnedThreadIds] = useState<Set<string>>(readPinnedThreadIds)
@@ -1441,6 +1449,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const selectedDeepseekAgentPreset = activeRemote.activeThread?.deepseekAgentPresetLocked
     ? activeRemote.activeThread.deepseekAgentPreset ?? 'legacy'
     : activeComposerPreferences.deepseekAgentPreset ?? 'standard'
+  const selectedDeepseekTeamEnabled = selectedDeepseekAgentPreset !== 'minimal'
+    && (activeComposerPreferences.deepseekTeamEnabled ?? activeRemote.activeThread?.deepseekTeamEnabled ?? (!activeThreadId ? defaultComposerPreferences.deepseekTeamEnabled ?? false : false))
   const selectedClaudePermissionMode = activeComposerPreferences.claudePermissionMode ?? 'default'
   const availableModels = useMemo<CodexModel[]>(() => {
     if (isAntigravityThread) {
@@ -1526,8 +1536,9 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const changeEffort = useCallback((effort: string) => updateComposerPreferences(isClaudeCodeThread ? { claudeEffort: effort } : { effort }), [isClaudeCodeThread, updateComposerPreferences])
   const changeClaudePermissionMode = useCallback((claudePermissionMode: ClaudeCodePermissionMode) => updateComposerPreferences({ claudePermissionMode }), [updateComposerPreferences])
   const changeDeepseekAgentPreset = useCallback((deepseekAgentPreset: DeepSeekAgentPreset) => {
-    updateComposerPreferences({ deepseekAgentPreset, ...(deepseekAgentPreset === 'minimal' && selectedDeepseekPermissionMode === 'plan' ? { deepseekPermissionMode: 'workspace-write' } : {}) })
+    updateComposerPreferences({ deepseekAgentPreset, ...(deepseekAgentPreset === 'minimal' ? { deepseekTeamEnabled: false } : {}), ...(deepseekAgentPreset === 'minimal' && selectedDeepseekPermissionMode === 'plan' ? { deepseekPermissionMode: 'workspace-write' } : {}) })
   }, [updateComposerPreferences, selectedDeepseekPermissionMode])
+  const changeDeepseekTeamEnabled = useCallback((deepseekTeamEnabled: boolean) => updateComposerPreferences({ deepseekTeamEnabled }), [updateComposerPreferences])
   const changeDeepseekPermissionMode = useCallback((deepseekPermissionMode: DeepSeekPermissionMode) => updateComposerPreferences({ deepseekPermissionMode }), [updateComposerPreferences])
   const changeApprovalPolicy = useCallback((approvalPolicy: CodexApprovalPolicy) => {
     updateComposerPreferences({ approvalPolicy })
@@ -1612,6 +1623,10 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         if (selectMenu.previousElementSibling instanceof HTMLElement) selectMenu.previousElementSibling.focus({ preventScroll: true })
         return true
       }
+      if (harnessBridgeThreadId) {
+        setHarnessBridgeThreadId(null)
+        return true
+      }
       if (globalPanelOpen || projectAddressesOpen) {
         closeSettingsPanel()
         return true
@@ -1649,14 +1664,14 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     return () => {
       if (window.DevWispHandleBack === handleBack) delete window.DevWispHandleBack
     }
-  }, [visible, closeSettingsPanel, settingsOpen, sidebarOpen, threadContextMenu, threadDeleteSaving, threadDeleteTargets, threadRenameTarget, usageStatsOpen, workspaceOpen, threadRenameSaving, projectAddressesOpen])
+  }, [visible, closeSettingsPanel, settingsOpen, sidebarOpen, threadContextMenu, threadDeleteSaving, threadDeleteTargets, threadRenameTarget, usageStatsOpen, workspaceOpen, threadRenameSaving, projectAddressesOpen, harnessBridgeThreadId])
 
   useEffect(() => {
     const interruptOnEscape = (event: globalThis.KeyboardEvent) => {
       if (!visible || false || false) return
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (document.querySelector('dialog[open]')) return
-      if (threadRenameTarget || threadDeleteTargets || null) return
+      if (threadRenameTarget || threadDeleteTargets || harnessBridgeThreadId) return
       if (workspacePreviewModeRef.current !== null) {
         event.preventDefault()
         workspacePreviewCloseRef.current?.()
@@ -1688,7 +1703,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     }
     document.addEventListener('keydown', interruptOnEscape)
     return () => document.removeEventListener('keydown', interruptOnEscape)
-  }, [visible, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation])
+  }, [visible, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation, harnessBridgeThreadId])
 
   useEffect(() => {
     if (isClaudeCodeThread || availableModels.length === 0) return
@@ -1950,20 +1965,23 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     return openPaneIndexes.find((index) => remotes[index]?.activeThread?.id === threadId)
   }
 
-  async function createThreadForPane(paneIndex = selectedPaneIndex, cwd?: string, engine?: ChatEngine) {
+  async function createThreadForPane(paneIndex = selectedPaneIndex, cwd?: string, engine?: ChatEngine, preferencePaneIndex = paneIndex) {
     const target = remotes[paneIndex] ?? remote0
-    const selectedEngine = engine ?? sidebarEngineFilter ?? target.activeEngine
+    const preferenceSource = remotes[preferencePaneIndex] ?? target
+    const selectedEngine = engine ?? sidebarEngineFilter ?? preferenceSource.activeEngine
     if (selectedEngine === 'claude-code' && claudeCodeAvailable === false) {
       showPaneNotice('Claude Code 不可用')
       return null
     }
     const targetThreadId = target.activeThread?.id
-    const targetPreferences = targetThreadId
-      ? resolvedComposerPreferences(defaultComposerPreferences, threadComposerPreferences[targetThreadId])
+    const preferenceThreadId = preferenceSource.activeThread?.id
+    const targetPreferences = preferenceThreadId
+      ? resolvedComposerPreferences(defaultComposerPreferences, threadComposerPreferences[preferenceThreadId])
       : savedComposerPreferences
-    const sameEngine = selectedEngine === target.activeEngine
+    const sameEngine = selectedEngine === preferenceSource.activeEngine
+    const samePane = preferencePaneIndex === paneIndex
     const draftPolicyKey = `${paneIndex}:${selectedEngine}`
-    const draftPolicy = !targetThreadId && sameEngine ? { ...(newDraftWebToolsByScope[draftPolicyKey] ?? WEB_TOOLS_DEFAULT) } : { ...WEB_TOOLS_DEFAULT }
+    const draftPolicy = samePane && !targetThreadId && sameEngine ? { ...(newDraftWebToolsByScope[draftPolicyKey] ?? WEB_TOOLS_DEFAULT) } : { ...WEB_TOOLS_DEFAULT }
     const originalSubmissionTarget = submissionTargetRef.current
     const targetModel = sameEngine ? targetPreferences.model : selectedEngine === 'deepseek-harness' ? deepseekDefaultModel : undefined
     const thread = await target.createThread(
@@ -1979,10 +1997,11 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       ? { model: 'default', effort: 'default', approvalPolicy: 'on-request' }
       : selectedEngine === 'deepseek-harness'
       ? {
-          model: target.activeEngine === 'deepseek-harness' ? targetPreferences.model ?? deepseekDefaultModel : deepseekDefaultModel,
-          effort: target.activeEngine === 'deepseek-harness' ? targetPreferences.effort ?? 'default' : 'default',
+          model: preferenceSource.activeEngine === 'deepseek-harness' ? targetPreferences.model ?? deepseekDefaultModel : deepseekDefaultModel,
+          effort: preferenceSource.activeEngine === 'deepseek-harness' ? targetPreferences.effort ?? 'default' : 'default',
           approvalPolicy: targetPreferences.approvalPolicy,
           deepseekAgentPreset: targetPreferences.deepseekAgentPreset,
+          deepseekTeamEnabled: samePane && !targetThreadId && sameEngine ? targetPreferences.deepseekTeamEnabled : false,
           deepseekPermissionMode: targetPreferences.deepseekPermissionMode,
         }
       : selectedEngine === 'codex'
@@ -1997,7 +2016,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
           claudePermissionMode: targetPreferences.claudePermissionMode ?? 'default',
         }
     rememberThreadComposerPreferences(thread.id, { ...newPreferences, webTools: draftPolicy })
-    if (!targetThreadId && sameEngine) setNewDraftWebToolsByScope((current) => {
+    if (samePane && !targetThreadId && sameEngine) setNewDraftWebToolsByScope((current) => {
       if (!sameWebToolsPolicy(current[draftPolicyKey], draftPolicy)) return current
       const next = { ...current }
       delete next[draftPolicyKey]
@@ -2035,15 +2054,29 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     return createThreadForPane(paneIndex, cwd, engine)
   }
 
-  async function createThread(engine?: ChatEngine) {
+  async function createThread(engine?: ChatEngine, sourcePaneIndex = selectedPaneIndex) {
     setSidebarOpen(false)
+    const source = remotes[sourcePaneIndex] ?? activeRemote
+    const addWindow = multiPaneActive && !isSinglePaneLayout()
+    const paneLimit = concurrentPaneLimit()
+    if (addWindow && workspacePanes.length >= paneLimit) {
+      showPaneNotice(`最多同时打开 ${paneLimit} 个对话窗口`)
+      return
+    }
     if (engine) {
       setSidebarEngineFilter((current) => current && current !== engine ? null : current)
-
     }
-    const targetIndex = (selectedPaneIndex)
-    activateWorkspacePane({ kind: 'chat', index: targetIndex })
-    await createThreadForPane(targetIndex, undefined, engine)
+    const targetIndex = addWindow ? availableChatSlot() : sourcePaneIndex
+    const pane: WorkspacePane = { kind: 'chat', index: targetIndex }
+    // Reserve the slot before creating so another new chat cannot replace it.
+    if (addWindow) setWorkspacePanes((current) => [...current, pane])
+    activateWorkspacePane(pane)
+    await createThreadForPane(
+      targetIndex,
+      addWindow ? source.activeThread?.cwd ?? source.runtime.workspace ?? undefined : undefined,
+      engine ?? sidebarEngineFilter ?? source.activeEngine,
+      sourcePaneIndex,
+    )
   }
 
   async function selectThread(thread: CodexThread, options?: SelectThreadOptions, focusComposer = true) {
@@ -2251,7 +2284,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const paneActions = useMemo(() => Array.from({ length: maxConcurrentPaneCount }, (_, paneIndex) => ({
     onActivate: () => currentPaneActions.current.activatePane(paneIndex),
     onClose: () => currentPaneActions.current.closePane(paneIndex),
-    onCreateThread: () => { void currentPaneActions.current.createThreadForPane(paneIndex) },
+    onCreateThread: () => { void currentPaneActions.current.createThread(undefined, paneIndex) },
     onSwitchEngine: (engine: ChatEngine) => currentPaneActions.current.switchEngineForPane(paneIndex, engine),
     onOpenWorkspaceFile: (path: string, cwd?: string, diff?: string) => {
       currentPaneActions.current.activatePane(paneIndex)
@@ -2286,6 +2319,29 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const addWorkspaceDocument = useCallback((document: CodexDocumentAttachment, focus = true) => {
     composerHandle.current?.addDocumentAttachment(document, focus)
   }, [])
+
+  // Background chat updates must not invalidate the memoized file browser's
+  // callbacks and rebuild every file row while its native scroll is in progress.
+  const workspaceActionsRef = useRef({ remote: activeRemote, paneIndex: selectedPaneIndex, showPaneNotice })
+  useLayoutEffect(() => {
+    workspaceActionsRef.current = { remote: activeRemote, paneIndex: selectedPaneIndex, showPaneNotice }
+  })
+  const bindWorkspaceDirectory = useCallback(async (cwd: string) => {
+    const remote = workspaceActionsRef.current.remote
+    const threadId = remote.activeThread?.id
+    if (!threadId) return false
+    await remote.bindThreadWorkspace(threadId, cwd)
+    workspaceActionsRef.current.showPaneNotice('当前聊天已绑定；下一轮使用此目录')
+    return true
+  }, [])
+  const requestWorkspaceTerminal = useCallback((path: string, action: 'directory' | 'run') => {
+    workspaceTerminalRequestSequence.current += 1
+    setWorkspaceTerminalRequest({ id: workspaceTerminalRequestSequence.current, paneIndex: workspaceActionsRef.current.paneIndex, path, action })
+    if (isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)) setWorkspaceOpen(false)
+  }, [])
+  const addWorkspacePathToTerminal = useCallback((path: string) => requestWorkspaceTerminal(path, 'directory'), [requestWorkspaceTerminal])
+  const runWorkspacePathInTerminal = useCallback((path: string) => requestWorkspaceTerminal(path, 'run'), [requestWorkspaceTerminal])
+  const closeMobileWorkspace = useCallback(() => setWorkspaceOpen(false), [])
 
   function setWorkspaceExplorerWidthValue(value: number, persist = false) {
     const width = clampWorkspaceExplorerWidth(value)
@@ -2636,6 +2692,13 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
 
   const sidebarBackdropVisible = sidebarOpen || sidebarDragging
 
+  const createThreadDisabled = activeRemote.handedOff || activeRemote.connection !== 'connected' || activeRemote.loadingHistory
+  const createThreadUnavailable = {
+    ...(claudeCodeAvailable === false ? { 'claude-code': ui('Claude Code 不可用') } : {}),
+    ...(deepseekAvailability === 'unavailable' ? { 'deepseek-harness': ui('DeepSeek 不可用') } : deepseekAvailability === 'unconfigured' ? { 'deepseek-harness': ui('DeepSeek 未配置 API') } : {}),
+    ...(antigravityStatus && (!antigravityStatus.available || !antigravityStatus.authenticated) ? { antigravity: ui(antigravityStatus.available ? 'Antigravity 待登录' : 'Antigravity 不可用') } : {}),
+  }
+
   const sharedComposerProps: MessageComposerProps = {
     token: token,
     threadId: activeRemote.activeThread?.id,
@@ -2685,6 +2748,9 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     selectedDeepseekAgentPreset: selectedDeepseekAgentPreset,
     deepseekAgentPresetLocked: deepseekAgentPresetLocked,
     deepseekAgentPresetsAvailable: deepseekAgentPresetsAvailable,
+    selectedDeepseekTeamEnabled,
+    deepseekTeamsAvailable,
+    onDeepseekTeamEnabledChange: changeDeepseekTeamEnabled,
     onDeepseekAgentPresetChange: changeDeepseekAgentPreset,
     selectedDeepseekPermissionMode: selectedDeepseekPermissionMode,
     onDeepseekPermissionModeChange: changeDeepseekPermissionMode,
@@ -2711,12 +2777,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     acceptedWebToolsContext,
     onRefresh: activeRemote.refreshActiveThread,
     onCreateThread: createComposerThread,
-    createThreadDisabled: activeRemote.handedOff || activeRemote.connection !== 'connected' || activeRemote.loadingHistory,
-    createThreadUnavailable: {
-      ...(claudeCodeAvailable === false ? { 'claude-code': ui('Claude Code 不可用') } : {}),
-      ...(deepseekAvailability === 'unavailable' ? { 'deepseek-harness': ui('DeepSeek 不可用') } : deepseekAvailability === 'unconfigured' ? { 'deepseek-harness': ui('DeepSeek 未配置 API') } : {}),
-      ...(antigravityStatus && (!antigravityStatus.available || !antigravityStatus.authenticated) ? { antigravity: ui(antigravityStatus.available ? 'Antigravity 待登录' : 'Antigravity 不可用') } : {}),
-    },
+    createThreadDisabled,
+    createThreadUnavailable,
     createThreadTitle: ui('选择新对话模式'),
   }
 
@@ -2784,6 +2846,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         clearThreadLongPress,
         completedThreadIds,
         createThread,
+        createThreadDisabled,
+        createThreadUnavailable,
         claudeCodeAvailable,
         finishSidebarResize,
         groupedSidebarThreads,
@@ -2865,6 +2929,11 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
           <ShortcutContextMenuButton shortcut={mobileSinglePane ? 2 : 3} disabled={threadContextAction !== null} onClick={() => void exportThread(threadContextMenu.thread)}>{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'export' ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'export' ? ui('导出中…') : ui('导出')}</ShortcutContextMenuButton>
           <ShortcutContextMenuButton shortcut={mobileSinglePane ? 3 : 4} disabled={threadContextAction !== null} onClick={() => void quoteThread(threadContextMenu.thread)}>{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'quote' ? <LoaderCircle className="spin" size={14} /> : <Quote size={14} />}{threadContextAction?.threadId === threadContextMenu.thread.id && threadContextAction.type === 'quote' ? ui('引用中…') : ui('引用')}</ShortcutContextMenuButton>
           <ShortcutContextMenuButton shortcut={mobileSinglePane ? 4 : 5} onClick={() => startThreadRename(threadContextMenu.thread)}><Pencil size={14} />{ui("重命名")}</ShortcutContextMenuButton>
+          {threadContextMenu.thread.engine === 'deepseek-harness' ? <ShortcutContextMenuButton shortcut={mobileSinglePane ? 5 : 6} onClick={() => {
+            setHarnessBridgeThreadId(threadContextMenu.thread.id)
+            setThreadContextMenu(null)
+            setSidebarOpen(false)
+          }}><MessagesSquare size={14} />{ui('本机 Harness 会话')}</ShortcutContextMenuButton> : null}
           <ShortcutContextMenuButton shortcut="Del" className="thread-context-menu__danger" disabled={threadContextAction !== null} onClick={() => startThreadDelete(threadContextMenu.thread)}><Trash2 size={14} />{ui("删除聊天")}</ShortcutContextMenuButton>
 
           </>)}
@@ -2873,6 +2942,13 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       ) : null}
 
       {null}
+
+      {harnessBridgeThreadId ? <HarnessBridge key={harnessBridgeThreadId} token={token} threadId={harnessBridgeThreadId} running={harnessBridgeRunning}
+        onClose={() => setHarnessBridgeThreadId(null)}
+        onRefresh={() => {
+          for (const remote of remotes) if (remote.activeThread?.id === harnessBridgeThreadId) void remote.refreshActiveThread()
+          void remote0.refreshThreads(true)
+        }} /> : null}
 
       {threadRenameTarget ? (
         <div className="thread-rename-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) closeThreadRename() }}>
@@ -3024,38 +3100,19 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
             conversationKey={(activeRemote.activeThread?.id)}
             canBindThreadWorkspace={(activeRemote.connection === 'connected' && !activeRemote.loadingHistory && !activeRemote.handedOff && Boolean(activeRemote.activeThread?.id))}
             bindDirectoryDisabledReason={(undefined)}
-            onBindDirectory={async (cwd) => {
-
-              const threadId = activeRemote.activeThread?.id
-              if (!threadId) return false
-              await activeRemote.bindThreadWorkspace(threadId, cwd)
-              showPaneNotice('当前聊天已绑定；下一轮使用此目录')
-              return true
-            }}
+            onBindDirectory={bindWorkspaceDirectory}
             previewRequest={workspacePreviewRequest}
             previewContainerRef={paneGrid}
             onPreviewStateChange={handleWorkspacePreviewStateChange}
             draft={(activeWorkspaceDraft)}
-            onInsertPath={(path, focus) => {
-              insertWorkspacePath(path, focus)
-            }}
-            onAddToTerminal={(path) => {
-
-              workspaceTerminalRequestSequence.current += 1
-              setWorkspaceTerminalRequest({ id: workspaceTerminalRequestSequence.current, paneIndex: selectedPaneIndex, path, action: 'directory' })
-              if (isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)) setWorkspaceOpen(false)
-            }}
-            onRunInTerminal={(path) => {
-
-              workspaceTerminalRequestSequence.current += 1
-              setWorkspaceTerminalRequest({ id: workspaceTerminalRequestSequence.current, paneIndex: selectedPaneIndex, path, action: 'run' })
-              if (isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)) setWorkspaceOpen(false)
-            }}
+            onInsertPath={insertWorkspacePath}
+            onAddToTerminal={addWorkspacePathToTerminal}
+            onRunInTerminal={runWorkspacePathInTerminal}
             onAddDocument={addWorkspaceDocument}
             mobileOpen={workspaceOpen}
             mobileDragging={workspaceDragging}
             onOpenMobile={openWorkspacePanel}
-            onCloseMobile={() => setWorkspaceOpen(false)}
+            onCloseMobile={closeMobileWorkspace}
             panelRef={workspacePanel}
           />
         </>

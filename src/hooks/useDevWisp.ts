@@ -31,12 +31,13 @@ import {
   type TranslationStyle,
 } from '../lib/devwispClient'
 import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
-import { parseWebSources, type WebSource } from '../lib/webActivity'
+import { parseWebSources, sourcesFromOperations, type WebSource } from '../lib/webActivity'
 import { collapseAssistantMessagesForTurn, completedAssistantText, reconcileAssistantStreamSnapshot, streamingAssistantText, type AssistantStreamSnapshotItem } from '../lib/assistantTextStream'
 import { deliveredQueuedMessageIdsFromHistory, historyMissingCurrentUserMessages, insertDeliveredLocalMessage, insertRemoteUserMessage, legacyDuplicateQueuedMessageId, mergeObservedUserMessages, mightBeLegacyDuplicateQueuedMessage, preserveLocalQueuedMessages, preserveUserMessageImages, queuedRequestText, reconcileDeliveredLocalMessage, sameMessageDocuments, sameMessageImages, sameQueuedMessageHistoryContent, startsNewAssistantStreamSegment } from '../lib/threadMessageMerge'
 import { canUseCachedThreadHistory, threadHistoryVersionChanged } from '../lib/threadHistoryPolicy'
 import { ThreadLiveHistory } from '../lib/threadLiveHistory'
 import { watchRemoteRead } from '../lib/watchRemoteRead'
+import { isOverlayInteracting, subscribeToOverlayInteraction } from '../lib/overlayInteraction'
 import { historyMemoryCharacters } from '../lib/historyMemory'
 import { deleteThreadHistoryCache, readThreadHistoryCache, serializedCacheSizeBytes, threadHistoryCacheMaxBytes, threadHistoryCacheMaxEntries, writeThreadHistoryCache } from '../lib/threadHistoryStorage'
 import { eventTimestamp, latestTurnState, resolveTurnStartedAt } from '../lib/turnTiming'
@@ -120,6 +121,7 @@ export interface QueuedTurnMessage {
   model?: string
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   claudeModel?: string
   claudeEffort?: string
   webTools?: WebToolsPolicy
@@ -164,6 +166,7 @@ interface SendMessageInput {
   model?: string
   effort?: string
   deepseekAgentPreset?: DeepSeekAgentPreset
+  deepseekTeamEnabled?: boolean
   deepseekPermissionMode?: DeepSeekPermissionMode
   approvalPolicy?: CodexApprovalPolicy
   claudeModel?: string
@@ -358,6 +361,7 @@ function readPersistedActiveThreadCache(threadId: string | null): PersistedActiv
       if (!value || typeof value !== 'object') return []
       const message = value as Record<string, unknown>
       if (typeof message.id !== 'string' || (message.role !== 'user' && message.role !== 'assistant') || typeof message.text !== 'string' || typeof message.createdAt !== 'string') return []
+      const sources = parseWebSources({ sources: message.sources })
       return [{
         id: message.id,
         ...(typeof message.sourceItemId === 'string' ? { sourceItemId: message.sourceItemId } : {}),
@@ -382,6 +386,7 @@ function readPersistedActiveThreadCache(threadId: string | null): PersistedActiv
         ...(typeof message.choiceItemId === 'string' ? { choiceItemId: message.choiceItemId } : {}),
         ...(typeof message.choicePromptText === 'string' ? { choicePromptText: message.choicePromptText } : {}),
         ...(typeof message.choiceDelivery === 'string' ? { choiceDelivery: message.choiceDelivery } : {}),
+        ...(sources?.length ? { sources } : {}),
       } as CodexMessage]
     })
     return { threadId, thread: thread as unknown as CodexThread, messages }
@@ -406,14 +411,32 @@ function compactThread(thread: CodexThread): CodexThread {
   }
 }
 
-function persistActiveThreadCache(thread: CodexThread, messages: CodexMessage[]) {
+function persistActiveThreadCache(
+  thread: CodexThread,
+  messages: CodexMessage[],
+  operationsByTurn?: OperationsByTurn,
+) {
   try {
     const cachedMessages: CodexMessage[] = []
     let cachedCharacters = 0
+    const latestAssistantByTurn = new Map<string, string>()
+    for (const message of messages) {
+      if (message.role === 'assistant' && message.turnId) latestAssistantByTurn.set(message.turnId, message.id)
+    }
+    const cachedSourceTurns = new Set([...latestAssistantByTurn.keys()].slice(-8))
     for (const message of [...messages].reverse()) {
       const text = message.text.length > maxCachedMessageCharacters
         ? `${message.text.slice(0, maxCachedMessageCharacters - 1)}…`
         : message.text
+      const isLatestAssistantForTurn = message.role === 'assistant' && message.turnId
+        && latestAssistantByTurn.get(message.turnId) === message.id && cachedSourceTurns.has(message.turnId)
+      const operationSources = isLatestAssistantForTurn && operationsByTurn && message.turnId
+        ? sourcesFromOperations(operationsByTurn[message.turnId] ?? [])
+        : []
+      const turnSources = isLatestAssistantForTurn
+        ? (operationSources.length ? operationSources : message.sources ?? []).slice(0, 16)
+          .map((source) => ({ ...source, ...(source.snippet ? { snippet: source.snippet.slice(0, 800) } : {}) }))
+        : []
       const compactMessage = {
         id: message.id,
         ...(message.sourceItemId ? { sourceItemId: message.sourceItemId } : {}),
@@ -435,6 +458,7 @@ function persistActiveThreadCache(thread: CodexThread, messages: CodexMessage[])
         ...(message.choiceItemId ? { choiceItemId: message.choiceItemId } : {}),
         ...(message.choicePromptText ? { choicePromptText: message.choicePromptText } : {}),
         ...(message.choiceDelivery ? { choiceDelivery: message.choiceDelivery } : {}),
+        ...(turnSources.length > 0 ? { sources: turnSources } : {}),
       } as CodexMessage
       const messageCharacters = text.length + (message.originalText?.length ?? 0) + 128
       if (cachedMessages.length > 0 && cachedCharacters + messageCharacters > maxCachedHistoryCharacters) break
@@ -568,6 +592,7 @@ function queuedPayloadFromInput(input: SendMessageInput): QueuedTurnPayload {
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.deepseekAgentPreset ? { deepseekAgentPreset: input.deepseekAgentPreset } : {}),
+    ...(typeof input.deepseekTeamEnabled === 'boolean' ? { deepseekTeamEnabled: input.deepseekTeamEnabled } : {}),
     ...(input.deepseekPermissionMode ? { deepseekPermissionMode: input.deepseekPermissionMode } : {}),
     ...(input.approvalPolicy ? { approvalPolicy: input.approvalPolicy } : {}),
     ...(input.claudeModel ? { claudeModel: input.claudeModel } : {}),
@@ -696,6 +721,7 @@ function persistedQueuedPayload(value: unknown): QueuedTurnPayload | null {
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...([...deepSeekAgentPresets, 'legacy'].includes(payload.deepseekAgentPreset as DeepSeekAgentPreset) ? { deepseekAgentPreset: payload.deepseekAgentPreset as DeepSeekAgentPreset } : {}),
+    ...(typeof payload.deepseekTeamEnabled === 'boolean' ? { deepseekTeamEnabled: payload.deepseekTeamEnabled } : {}),
     ...(deepSeekPermissionModes.includes(payload.deepseekPermissionMode as DeepSeekPermissionMode) ? { deepseekPermissionMode: payload.deepseekPermissionMode as DeepSeekPermissionMode } : {}),
     ...(approvalPolicy ? { approvalPolicy } : {}),
     ...(claudeModel ? { claudeModel } : {}),
@@ -908,6 +934,7 @@ function sameActiveThread(left: CodexThread | null, right: CodexThread) {
     && left.continuationTurnId === right.continuationTurnId
     && left.deepseekAgentPreset === right.deepseekAgentPreset
     && left.deepseekAgentPresetLocked === right.deepseekAgentPresetLocked
+    && left.deepseekTeamEnabled === right.deepseekTeamEnabled
 }
 
 function sameActivity(left: CodexActivity | null, right: CodexActivity | null) {
@@ -1705,6 +1732,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const turnDisplayPreferences = useRef(new Map<string, TurnDisplayPreferences>())
   const observedUserItems = useRef(new Map<string, CodexMessage>())
   const streamingRenderTimer = useRef<number | undefined>(undefined)
+  const streamingRenderPending = useRef(false)
   const streamingRenderGeneration = useRef(0)
   const turnStartedAtById = useRef(new Map<string, number>())
   const writerConflictRef = useRef(false)
@@ -1978,6 +2006,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
 
   const resetStreamingAssistant = useCallback((keepRetiredItems = false) => {
     streamingRenderGeneration.current += 1
+    streamingRenderPending.current = false
     if (streamingRenderTimer.current !== undefined) {
       window.clearTimeout(streamingRenderTimer.current)
       streamingRenderTimer.current = undefined
@@ -2012,6 +2041,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       window.clearTimeout(streamingRenderTimer.current)
       streamingRenderTimer.current = undefined
     }
+    // Retain incoming deltas in the stream buffer while native scrolling owns
+    // the frame budget. Deferring only the text animation still rerenders the
+    // workbench and runs chat auto-scroll for every received fragment.
+    if (!synchronous && isOverlayInteracting()) {
+      streamingRenderPending.current = true
+      return
+    }
+    streamingRenderPending.current = false
     const messageId = streamingAssistantMessageId.current
     const text = streamingAssistantText(streamingAssistantParts.current)
     const completedText = completedAssistantText(streamingAssistantParts.current, streamingCompletedItems.current)
@@ -2036,6 +2073,10 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     if (synchronous) update()
     else startTransition(update)
   }, [])
+
+  useEffect(() => subscribeToOverlayInteraction(() => {
+    if (!isOverlayInteracting() && streamingRenderPending.current) flushStreamingAssistant()
+  }), [flushStreamingAssistant])
 
   const finalizeVisibleStreamingTurn = useCallback((
     turnId: string | null,
@@ -2778,7 +2819,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           : threadHistoryCache.current.get(thread.id)?.activityTimelineByTurn ?? {},
         preserveRunningTurnId ?? snapshotTurnState.turnId ?? activeTurnId.current,
       )
-      if (persistActiveThread) persistActiveThreadCache(thread, messagesWithLocalTiming)
+      if (persistActiveThread) persistActiveThreadCache(thread, messagesWithLocalTiming, historicalOperationsByTurn)
       const historyTurnState = snapshotTurnState
       const preserveStartedTurn = preserveRunningTurnId !== null && activeTurnId.current === preserveRunningTurnId
       const running = historyTurnState.running || (!historyTurnState.hasTurn && threadIsRunning(thread)) || preserveStartedTurn
@@ -3032,7 +3073,8 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       operationsByTurn: operationsByTurnRef.current,
       activityTimelineByTurn: activityTimelineByTurnRef.current,
     })
-  }, [cacheThreadSnapshot])
+    if (persistActiveThread) persistActiveThreadCache(activeThread, messages, operationsByTurnRef.current)
+  }, [cacheThreadSnapshot, persistActiveThread])
 
   useEffect(() => {
     // Keep the in-memory/IndexedDB snapshot complete at idle. While a reply
@@ -3164,6 +3206,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       effort: payload.effort,
       approvalPolicy: payload.approvalPolicy,
       deepseekAgentPreset: payload.deepseekAgentPreset,
+      deepseekTeamEnabled: payload.deepseekTeamEnabled,
       deepseekPermissionMode: payload.deepseekPermissionMode,
       claudeModel: payload.claudeModel,
       claudeEffort: payload.claudeEffort,
@@ -3466,6 +3509,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
         documents: payload.documents,
         requestId: payload.id,
         deepseekAgentPreset: payload.deepseekAgentPreset,
+        deepseekTeamEnabled: payload.deepseekTeamEnabled,
         deepseekPermissionMode: payload.deepseekPermissionMode,
         model: payload.model,
         effort: payload.effort,
@@ -5053,6 +5097,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           claudeEffort: payload.claudeEffort,
           claudePermissionMode: payload.claudePermissionMode,
           deepseekAgentPreset: payload.deepseekAgentPreset,
+          deepseekTeamEnabled: payload.deepseekTeamEnabled,
           deepseekPermissionMode: payload.deepseekPermissionMode,
           model: payload.model,
           effort: payload.effort,

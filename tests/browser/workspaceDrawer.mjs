@@ -37,6 +37,32 @@ async function alignedButtons(page, label) {
   }, label + ': opener and close button have the same rectangle')
   return boxes.open
 }
+async function gridLayout(page, label) {
+  const grid = page.locator('.workspace-explorer__grid')
+  await grid.locator('.workspace-explorer__grid-group[data-measured]').first().waitFor()
+  await until(() => grid.evaluate(element => {
+    const group = element.firstElementChild
+    return getComputedStyle(group).gridTemplateColumns.split(/\s+/).length
+      === getComputedStyle(element).gridTemplateColumns.split(/\s+/).length
+  }), label + ': file groups adopt the current grid columns')
+  const layout = await grid.evaluate(element => {
+    const group = element.firstElementChild
+    const rect = node => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    return {
+      width: element.clientWidth, overflow: element.scrollWidth > element.clientWidth + 1,
+      columns: getComputedStyle(element).gridTemplateColumns,
+      groupColumns: getComputedStyle(group).gridTemplateColumns,
+      first: rect(group.children[0]), second: rect(group.children[1]),
+    }
+  })
+  assert(!layout.overflow && Math.abs(layout.first.y - layout.second.y) < 1
+    && layout.second.x >= layout.first.x + layout.first.width - 1,
+  label + ': file tiles share a row without overflow: ' + JSON.stringify(layout))
+  return layout.columns.split(/\s+/).length
+}
 try {
   const project = join(temp, 'project'); await mkdir(project)
   api = await startAnnotationApiMock()
@@ -85,6 +111,7 @@ try {
   }
   const { page, context } = await open()
   const explorer = page.locator('#workspace-explorer-panel'), drawer = page.getByRole('dialog', { name: '文件浏览器', exact: true })
+  const trigger = page.getByRole('button', { name: '打开文件浮窗', exact: true })
   await explorer.getByRole('button', { name: 'docs', exact: true }).waitFor()
   assert.equal(await drawer.count(), 0, 'docked sidebar is not a dialog')
   assert.equal(await page.getByRole('button', { name: '开发工具', exact: true }).count(), 0)
@@ -95,10 +122,13 @@ try {
   await explorer.getByRole('button', { name: 'example-1.ts', exact: true }).click({ modifiers: ['Control'] })
   await explorer.getByRole('button', { name: '在浮窗中打开文件区', exact: true }).click()
   await drawer.waitFor()
+  assert.equal(await explorer.getByRole('button', { name: '固定到右侧栏', exact: true }).count(), 0)
+  assert.equal(await explorer.getByRole('button', { name: '在浮窗中打开文件区', exact: true }).count(), 0)
   await until(async () => Math.abs(1440 - (await drawer.boundingBox()).x - (await drawer.boundingBox()).width - 8) < 1, 'drawer entered from right')
   assert((await page.locator('.remote-workspace').boundingBox()).width > chatWidth, 'floating drawer frees sidebar width')
   assert.equal(await explorer.locator('.workspace-explorer__entry--selected').count(), 1)
   assert.equal(await explorer.getByRole('button', { name: '网格布局', exact: true }).getAttribute('aria-pressed'), 'true')
+  const initialColumns = await gridLayout(page, 'Floating grid')
   const resize = drawer.getByRole('separator', { name: '调整文件浏览器宽度', exact: true })
   const initialWidth = (await drawer.boundingBox()).width
   const edge = await resize.boundingBox()
@@ -114,12 +144,15 @@ try {
   await explorer.getByRole('button', { name: '在浮窗中打开文件区', exact: true }).click(); await drawer.waitFor()
   assert(Math.abs((await drawer.boundingBox()).width - savedWidth) < 2, 'saved width survives reload')
   await resize.press('Home'); assert.equal(Math.round((await drawer.boundingBox()).width), 320)
+  const narrowColumns = await gridLayout(page, 'Minimum-width grid')
   await resize.press('End'); assert.equal(Math.round((await drawer.boundingBox()).width), 1100)
+  assert(await gridLayout(page, 'Maximum-width grid') > narrowColumns, 'widening the drawer adds grid columns')
   await page.setViewportSize({ width: 900, height: 1000 })
   await until(async () => (await drawer.boundingBox()).width <= 884, 'viewport width clamp')
   await page.setViewportSize({ width: 1440, height: 1000 })
   await until(async () => Math.abs((await drawer.boundingBox()).width - 1100) < 2, 'preferred width returns on a larger viewport')
   await resize.dblclick(); assert.equal(Math.round((await drawer.boundingBox()).width), 560)
+  assert.equal(await gridLayout(page, 'Reset-width grid'), initialColumns)
   assert.equal(await page.evaluate(() => localStorage.getItem('devwisp.workspace-drawer-width.v1')), null)
   assert.equal(await drawer.getAttribute('data-resizing'), null)
   await alignedButtons(page, 'After pointer, keyboard and viewport resizing')
@@ -128,11 +161,11 @@ try {
   await explorer.getByRole('button', { name: '在目录中查找', exact: true }).click()
   const search = explorer.getByRole('textbox', { name: '目录查找内容', exact: true })
   await search.fill('keep search')
-  await explorer.getByRole('button', { name: '固定到右侧栏', exact: true }).click()
+  await drawer.getByRole('button', { name: '关闭文件浏览器', exact: true }).click()
+  await drawer.waitFor({ state: 'hidden' })
+  await trigger.click(); await drawer.waitFor()
   assert.equal(await search.inputValue(), 'keep search')
-  await explorer.getByRole('button', { name: '在浮窗中打开文件区', exact: true }).click()
-  assert.equal(await search.inputValue(), 'keep search')
-  assert(await firstTree.evaluate(element => element === document.querySelector('.workspace-explorer__tree')), 'layout switching preserves DOM and component state')
+  assert(await firstTree.evaluate(element => element === document.querySelector('.workspace-explorer__tree')), 'reopening preserves DOM and component state')
   await page.keyboard.press('Escape')
   await search.waitFor({ state: 'hidden' }); assert(await drawer.isVisible(), 'Escape closes search first')
   await explorer.getByRole('button', { name: 'example-1.ts', exact: true }).click({ button: 'right' })
@@ -141,7 +174,6 @@ try {
   await explorer.locator('.workspace-explorer__tree').evaluate(element => { element.scrollTop = 200 })
   await drawer.getByRole('button', { name: '关闭文件浏览器', exact: true }).click()
   await drawer.waitFor({ state: 'hidden' })
-  const trigger = page.getByRole('button', { name: '打开文件浮窗', exact: true })
   await trigger.click(); await drawer.waitFor()
   assert.equal(await explorer.locator('.workspace-explorer__tree').evaluate(element => element.scrollTop), 200)
   await drawer.getByRole('button', { name: '关闭文件浏览器', exact: true }).click()
@@ -151,9 +183,11 @@ try {
   await explorer.getByRole('button', { name: 'example-2.ts', exact: true }).click()
   const editor = page.getByRole('textbox', { name: '编辑文件 example-2.ts', exact: true })
   await editor.fill('unsaved contents')
-  await explorer.getByRole('button', { name: '固定到右侧栏', exact: true }).evaluate(button => button.click())
+  // The editor is in front; use the toolbar toggle to preserve its unsaved draft.
+  await page.getByRole('button', { name: '收起文件浮窗', exact: true }).evaluate(button => button.click())
+  await drawer.waitFor({ state: 'hidden' })
   assert.equal(await editor.inputValue(), 'unsaved contents')
-  await explorer.getByRole('button', { name: '在浮窗中打开文件区', exact: true }).evaluate(button => button.click())
+  await trigger.evaluate(button => button.click()); await drawer.waitFor()
   assert.equal(await editor.inputValue(), 'unsaved contents')
   page.on('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '关闭工作区文件预览', exact: true }).click()
@@ -165,12 +199,15 @@ try {
   await page.mouse.move(header.x + 30, header.y + 10); await page.mouse.down()
   await page.mouse.move(header.x + 350, header.y + 10, { steps: 12 }); await page.mouse.up()
   await drawer.waitFor({ state: 'hidden' })
-  results.push('Desktop: docking, state/DOM preservation, layered Escape, focus return, unsaved preview, backdrop and swipe dismissal')
+  results.push('Desktop: no pin control, state/DOM preservation on reopen, layered Escape, focus return, unsaved preview, backdrop and swipe dismissal')
   await context.close()
   for (const theme of ['light', 'dark', 'warm', 'pixel', 'retro', 'chinese-retro', 'custom']) {
     const { page, context } = await open({ theme, floating: true })
     const drawer = page.getByRole('dialog', { name: '文件浏览器', exact: true })
     await drawer.waitFor(); await page.locator('#workspace-explorer-panel').getByRole('button', { name: 'docs', exact: true }).waitFor()
+    assert.equal(await drawer.getByRole('button', { name: '固定到右侧栏', exact: true }).count(), 0, theme + ' has no pin control')
+    await drawer.getByRole('button', { name: '网格布局', exact: true }).click()
+    await gridLayout(page, theme + ' grid')
     assert(await drawer.evaluate(element => element.scrollWidth <= element.clientWidth + 1), theme + ' overflow')
     assert(await page.locator('.workspace-explorer__tree').evaluate(element => element.clientHeight > 200), theme + ' tree height')
     if (process.env.DEVWISP_QA_OUTPUT && ['dark', 'light'].includes(theme)) {
@@ -183,6 +220,7 @@ try {
     await alignedButtons(page, theme + ' reopened at the same click position')
     await page.setViewportSize({ width: 1000, height: 900 })
     await alignedButtons(page, theme + ' narrower viewport')
+    await gridLayout(page, theme + ' narrower grid')
     await page.locator('.workspace-panel-toggle').evaluate(button => { button.style.width = '37px'; button.style.height = '37px' })
     await alignedButtons(page, theme + ' changed header button size')
     await page.keyboard.press('Escape'); await drawer.waitFor({ state: 'hidden' })
@@ -193,8 +231,11 @@ try {
     const drawer = page.getByRole('dialog', { name: '文件浏览器', exact: true })
     await drawer.waitFor()
     await page.locator('.workspace-pane-toolbar .workspace-panel-toggle').waitFor()
+    await drawer.getByRole('button', { name: '网格布局', exact: true }).click()
+    await gridLayout(page, 'Concurrent grid')
     await alignedButtons(page, 'Concurrent workspace toolbar')
     await drawer.getByRole('separator', { name: '调整文件浏览器宽度', exact: true }).press('Home')
+    await gridLayout(page, 'Concurrent minimum-width grid')
     await alignedButtons(page, 'Concurrent minimum drawer width')
     results.push('Concurrent: toolbar opener and close button remain aligned at minimum width')
     await context.close()
@@ -214,6 +255,7 @@ try {
     const explorer = page.locator('#workspace-explorer-panel'); await explorer.getByRole('button', { name: 'docs', exact: true }).waitFor()
     assert.equal(await page.getByRole('dialog', { name: '文件浏览器', exact: true }).count(), 0)
     await explorer.getByRole('button', { name: '网格布局', exact: true }).click()
+    await gridLayout(page, 'Mobile grid')
     await explorer.getByRole('button', { name: 'docs', exact: true }).click()
     await explorer.getByRole('button', { name: 'readme.md', exact: true }).waitFor()
     await explorer.getByRole('button', { name: '关闭文件窗口', exact: true }).click()

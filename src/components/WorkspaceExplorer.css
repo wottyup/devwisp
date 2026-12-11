@@ -1,3 +1,13 @@
 .workspace-explorer:has(> .workspace-explorer__header) { --workspace-header-height: max-content; }
 .workspace-browser-panel__content, .workspace-browser-panel__content > div { display: contents; }
 .remote-shell .workspace-browser-drawer .workspace-explorer { position: relative; display: grid; grid-column: 1; grid-row: 1; width: 100%; height: 100%; min-width: 0; border: 0; border-radius: 0; transform: none; }
+.workspace-explorer__tree { overscroll-behavior: contain; }
+/* A file row is one pointer target. Its decorative SVGs and labels must not
+   create extra enter/leave events or expensive SVG hit tests while sweeping. */
+.workspace-explorer__entry > * { pointer-events: none; }
+/* Measured groups use content-visibility, whose layout containment disables
+   subgrid. Each group gets the parent's measured column count explicitly. */
+.workspace-explorer__grid-group { display: grid; grid-column: 1 / -1; gap: inherit; }
+/* SVG bar animation causes document layout even behind the file drawer. Keep
+   the current frame during native scrolling and resume as soon as it settles. */
+body:has(.workspace-explorer__tree[data-scrolling]) .app-level-bars__bar { animation-play-state: paused !important; }

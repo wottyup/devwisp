@@ -242,6 +242,78 @@ class SharedQueueServiceTests(unittest.IsolatedAsyncioTestCase):
         self.send.assert_not_awaited()
         self.assertEqual([item["id"] for item in self.store.queue("thread")], ["queued-next"])
 
+    async def test_observed_completion_advances_once_even_when_native_turn_snapshot_lags(self) -> None:
+        codex = CodexAppServer("codex", Path(self.directory.name))
+        codex._initialized = True
+        codex._process = Mock(returncode=None)
+        stale = {"id": "thread", "status": {"type": "idle"}, "turns": [
+            {"id": "original", "status": "inProgress", "items": []},
+        ]}
+        codex._history.read_thread = Mock(return_value=stale)
+        codex.request = AsyncMock(return_value={"thread": stale})
+        self.store.enqueue("thread", message("queued-next", "send after confirmed completion"))
+        self.store.set_barrier("thread", "original")
+        service = SharedQueueService(self.store, codex, self.send)
+        await codex._handle_message({"method": "turn/completed", "params": {
+            "threadId": "thread", "turn": {"id": "original", "status": "completed"},
+        }})
+
+        await service.advance("thread")
+        await service.advance("thread")
+
+        self.send.assert_awaited_once_with("thread", message("queued-next", "send after confirmed completion"), False)
+        self.assertEqual(self.store.queue("thread"), [])
+
+    async def test_completion_notification_wakes_queue_without_a_browser_or_manual_retry(self) -> None:
+        codex = CodexAppServer("codex", Path(self.directory.name))
+        codex._initialized = True
+        codex._process = Mock(returncode=None)
+        stale = {"id": "thread", "status": {"type": "idle"}, "turns": [
+            {"id": "original", "status": "inProgress", "items": []},
+        ]}
+        codex._history.read_thread = Mock(return_value=stale)
+        codex.request = AsyncMock(return_value={"thread": stale})
+        self.store.enqueue("thread", message("queued-next", "automatic follow-up"))
+        self.store.enqueue("thread", message("queued-later", "wait for the follow-up"))
+        self.store.set_barrier("thread", "original")
+        delivered = asyncio.Event()
+
+        async def send(thread_id, payload, steer):
+            self.assertEqual((thread_id, payload["id"], steer), ("thread", "queued-next", False))
+            codex._active_turn_ids[thread_id] = "next"
+            delivered.set()
+            return "next"
+
+        async def runtime_read(_method, _params):
+            if codex._active_turn_ids.get("thread") == "next":
+                return {"thread": {"id": "thread", "status": {"type": "active"}}}
+            return {"thread": stale}
+
+        codex.request.side_effect = runtime_read
+
+        sender = AsyncMock(side_effect=send)
+        service = SharedQueueService(self.store, codex, sender)
+        service.start()
+        try:
+            async def settled():
+                while not codex._subscribers or not codex.request.await_count or service._advance_tasks:
+                    await asyncio.sleep(0.005)
+            await asyncio.wait_for(settled(), timeout=1)
+            sender.assert_not_awaited()
+            event = {"method": "turn/completed", "params": {
+                "threadId": "thread", "turn": {"id": "original", "status": "completed"},
+            }}
+            await codex._handle_message(event)
+            await asyncio.wait_for(delivered.wait(), timeout=1)
+            await codex._handle_message(event)
+            await service.advance("thread")
+            sender.assert_awaited_once()
+            self.assertEqual([item["id"] for item in self.store.queue("thread")], ["queued-later"])
+            self.assertEqual(self.store.barrier("thread"), "next")
+            self.assertEqual(await codex._active_turn_id("thread"), "next")
+        finally:
+            await service.close()
+
     async def test_runtime_turn_read_failure_does_not_fall_back_to_disk_completion(self) -> None:
         codex = CodexAppServer("codex", Path(self.directory.name))
         codex._initialized = True

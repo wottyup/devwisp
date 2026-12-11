@@ -1,5 +1,5 @@
 import { Check, Columns3, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from './common/Icons'
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useProjectAddresses } from '../hooks/useProjectAddresses'
 import { createId } from '../lib/createId'
 import { projectAddressTextParts } from '../lib/projectAddresses'
@@ -10,14 +10,36 @@ import './ProjectAddressesPanel.css'
 type Editing = { kind: 'cell'; rowId: string; columnId: string; initial: string }
   | { kind: 'column'; columnId: string; initial: string }
 
-export function ProjectAddressesPanel({ token, visible, onClose }: { token: string; visible: boolean; onClose: () => void }) {
+export const ProjectAddressesPanel = memo(function ProjectAddressesPanel({ token, visible, onClose }: { token: string; visible: boolean; onClose: () => void }) {
   useUiLanguage()
   const [composing, setComposing] = useState(false)
   const address = useProjectAddresses(token, visible, composing)
   const { book, change } = address
   const [editing, setEditing] = useState<Editing | null>(null)
   const editor = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const skipEditorBlur = useRef(false)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const gridScroll = useRef<HTMLDivElement>(null)
+  const hasBook = Boolean(book)
+
+  useEffect(() => {
+    const grid = gridScroll.current
+    if (!visible || !grid) return
+    const scrollHorizontally = (event: WheelEvent) => {
+      if (!event.shiftKey || event.ctrlKey || event.metaKey || event.defaultPrevented || !event.cancelable) return
+      if (grid.scrollWidth <= grid.clientWidth) return
+      const delta = event.deltaX || event.deltaY
+      if (!delta) return
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(grid).lineHeight) || 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? grid.clientWidth : 1
+      // Handle Shift+wheel immediately instead of the browser's delayed wheel scroll.
+      // React delegates wheel events passively, so cancellation requires a native listener.
+      event.preventDefault()
+      grid.scrollBy({ left: delta * unit, behavior: 'instant' })
+    }
+    grid.addEventListener('wheel', scrollHorizontally, { passive: false })
+    return () => grid.removeEventListener('wheel', scrollHorizontally)
+  }, [visible, hasBook])
 
   useLayoutEffect(() => {
     if (!visible) return
@@ -50,22 +72,24 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
     const expectedName = book?.columns.find(column => column.id === columnId)?.name ?? ''
     if (name !== expectedName) change({ type: 'column.rename', columnId, name, expectedName })
   }
-  function cancelEdit() {
-    if (!editing) return
-    if (editing.kind === 'cell') updateCell(editing.rowId, editing.columnId, editing.initial)
-    else renameColumn(editing.columnId, editing.initial)
-    const cell = editor.current?.closest<HTMLElement>('td, th')
-    setEditing(null); setComposing(false)
+  function closeEditor(element: HTMLElement | null, commit: boolean, value = '') {
+    if (commit && editing?.kind === 'cell') updateCell(editing.rowId, editing.columnId, value)
+    else if (commit && editing?.kind === 'column') renameColumn(editing.columnId, value)
+    const cell = element?.closest<HTMLElement>('td, th')
+    skipEditorBlur.current = true
+    setEditing(null)
+    setComposing(false)
     cell?.focus({ preventScroll: true })
+    window.setTimeout(() => { skipEditorBlur.current = false }, 0)
+  }
+  function cancelEdit() {
+    if (editing) closeEditor(editor.current, false)
   }
   function finishEdit(event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || composing || event.keyCode === 229) return
     if (event.key !== 'Escape' && !(event.key === 'Enter' && !event.shiftKey)) return
     event.preventDefault(); event.stopPropagation()
-    if (event.key === 'Escape') cancelEdit()
-    const cell = event.currentTarget.closest<HTMLElement>('td, th')
-    setEditing(null); setComposing(false)
-    cell?.focus({ preventScroll: true })
+    closeEditor(event.currentTarget, event.key !== 'Escape', event.currentTarget.value)
   }
   function addRow() {
     if (!book) return
@@ -108,17 +132,21 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
           <button className="project-addresses-panel__refresh" type="button" data-tooltip={ui('刷新项目地址')} aria-label={ui('刷新项目地址')}
             disabled={address.loading || address.saving} onClick={address.retry}><RefreshCw size={15} /></button></div>
       </div>
-      {book ? <div className="project-addresses-grid-scroll" tabIndex={0} role="region" aria-label={ui('项目地址表格')}>
+      {book ? <div ref={gridScroll} className="project-addresses-grid-scroll" tabIndex={0} role="region" aria-label={ui('项目地址表格')}>
         <table className="project-addresses-grid" style={{ minWidth: 78 + 220 * book.columns.length }}>
           <colgroup><col className="project-addresses-grid__index-column" />{book.columns.map((column, index) => <col key={column.id} className={index === 0 ? 'project-addresses-grid__name-column' : undefined} />)}<col className="project-addresses-grid__action-column" /></colgroup>
           <thead><tr><th scope="col" className="project-addresses-grid__index"><span aria-hidden="true">#</span><span className="sr-only">{ui('行号')}</span></th>
             {book.columns.map(column => <th key={column.id} scope="col" tabIndex={-1} data-column-id={column.id}>
               <div className="project-addresses-grid__column-heading">
                 {editing?.kind === 'column' && editing.columnId === column.id ? <input
-                  ref={node => { editor.current = node }} data-project-address-editor value={column.name} maxLength={512}
-                  aria-label={ui('编辑列名')} onChange={event => renameColumn(column.id, event.target.value)}
+                  ref={node => { editor.current = node }} data-project-address-editor defaultValue={column.name} maxLength={512}
+                  aria-label={ui('编辑列名')}
                   onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-                  onKeyDown={finishEdit} onBlur={() => { setEditing(null); setComposing(false) }} />
+                  onKeyDown={finishEdit} onBlur={event => {
+                    if (skipEditorBlur.current) return
+                    renameColumn(column.id, event.currentTarget.value)
+                    setEditing(null); setComposing(false)
+                  }} />
                   : <button className="project-addresses-grid__column-name" type="button" data-tooltip={ui('修改列名')} disabled={!address.ready}
                     onClick={() => setEditing({ kind: 'column', columnId: column.id, initial: column.name })}>
                     <span>{column.name || ui('未命名列')}</span><Pencil size={12} aria-hidden="true" />
@@ -144,12 +172,19 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
                   className={active ? 'project-addresses-grid__cell project-addresses-grid__cell--editing' : 'project-addresses-grid__cell'}
                   onClick={event => { if (!(event.target as Element).closest('a, button, textarea')) editCell(row.id, column.id) }}
                   onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === 'F2')) { event.preventDefault(); editCell(row.id, column.id) } }}>
-                  {active ? <textarea ref={node => { editor.current = node }} data-project-address-editor value={value}
+                  {active ? <textarea ref={node => { editor.current = node }} data-project-address-editor defaultValue={value}
                     rows={Math.max(1, value.split('\n').length)} maxLength={100_000}
                     aria-label={uiFormat('编辑第 {0} 行，{1}', index + 1, column.name || ui('未命名列'))}
-                    onChange={event => updateCell(row.id, column.id, event.target.value)}
+                    onInput={event => {
+                      const rows = Math.max(1, event.currentTarget.value.split('\n').length)
+                      if (event.currentTarget.rows !== rows) event.currentTarget.rows = rows
+                    }}
                     onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-                    onKeyDown={finishEdit} onBlur={() => { setEditing(null); setComposing(false) }} />
+                    onKeyDown={finishEdit} onBlur={event => {
+                      if (skipEditorBlur.current) return
+                      updateCell(row.id, column.id, event.currentTarget.value)
+                      setEditing(null); setComposing(false)
+                    }} />
                     : <div className="project-addresses-grid__cell-content">{projectAddressTextParts(value).map((part, partIndex) => part.href
                       ? <a key={partIndex} href={part.href} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()}>{part.text}</a>
                       : <span key={partIndex}>{part.text}</span>)}{!value && <span className="project-addresses-grid__placeholder">{ui('点击填写')}</span>}</div>}
@@ -165,4 +200,4 @@ export function ProjectAddressesPanel({ token, visible, onClose }: { token: stri
       </div> : <div className="project-addresses-panel__loading">{address.loading ? <><LoaderCircle size={18} className="spin" />{ui('读取项目地址…')}</> : ui('项目地址暂时无法读取。')}</div>}
     </div>
   </ChatOverlayPanel>
-}
+})

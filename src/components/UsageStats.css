@@ -1,0 +1,255 @@
+/* Usage analytics owns its surfaces; all themes share the same hierarchy. */
+.remote-shell .theme-settings-panel.usage-stats {
+  --usage-bg: #141619;
+  --usage-surface: #1b1e22;
+  --usage-inset: #17191d;
+  --usage-text: #eceef1;
+  --usage-muted: #a1a7b1;
+  --usage-border: #34383f;
+  --usage-rule: #2b2f35;
+  --usage-accent: #a9b9eb;
+  --usage-input: #92bfae;
+  --usage-output: #dbb784;
+  --usage-success: #9bc4a9;
+  --usage-warning: #dbb784;
+  --usage-danger: #efa8ac;
+  --usage-radius: 12px;
+  --usage-small-radius: 7px;
+  --usage-font: calc(13px + var(--mobile-font-offset));
+  --usage-caption: calc(12px + var(--mobile-font-offset));
+  --usage-gutter: clamp(16px, 3vw, 40px);
+  container: usage-page / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--usage-bg);
+  color: var(--usage-text);
+  font-size: var(--usage-font);
+  line-height: 1.55;
+}
+.remote-shell--theme-light .theme-settings-panel.usage-stats {
+  --usage-bg: #f7f8f9; --usage-surface: #fff; --usage-inset: #f0f2f4;
+  --usage-text: #24282f; --usage-muted: #626a76; --usage-border: #dce0e5; --usage-rule: #e8ebef;
+  --usage-accent: #405d9c; --usage-input: #2f7464; --usage-output: #966125;
+  --usage-success: #37734c; --usage-warning: #936025; --usage-danger: #af404c;
+  color-scheme: light;
+}
+.remote-shell--theme-warm .theme-settings-panel.usage-stats {
+  --usage-bg: #f6f1e9; --usage-surface: #fffaf3; --usage-inset: #f1e9dc;
+  --usage-text: #493a2d; --usage-muted: #7d6957; --usage-border: #dacdbb; --usage-rule: #e9dfd1;
+  --usage-accent: #87613a; --usage-input: #48725a; --usage-output: #966125;
+  --usage-success: #48725a; --usage-warning: #94622e; --usage-danger: #a04848;
+  color-scheme: light;
+}
+.remote-shell--theme-retro .theme-settings-panel.usage-stats {
+  --usage-bg: #ecf0f3; --usage-surface: #fff; --usage-inset: #e4ebf1;
+  --usage-text: #263744; --usage-muted: #596b79; --usage-border: #a8b7c4; --usage-rule: #d6dfe6;
+  --usage-accent: #315e83; --usage-input: #366f63; --usage-output: #936025;
+  --usage-success: #32683f; --usage-warning: #936025; --usage-danger: #9c3e45;
+  --usage-radius: 2px; --usage-small-radius: 2px;
+  color-scheme: light;
+}
+.remote-shell--theme-pixel .theme-settings-panel.usage-stats {
+  --usage-bg: var(--pixel-panel); --usage-surface: var(--pixel-panel-inset); --usage-inset: #0b1522;
+  --usage-text: var(--pixel-text); --usage-muted: #b3bfcd; --usage-border: var(--pixel-border-shadow); --usage-rule: #354355;
+  --usage-accent: #c8d1ff; --usage-input: #a9d9b5; --usage-output: #e4c58d;
+  --usage-radius: 0px; --usage-small-radius: 0px;
+}
+.remote-shell--theme-chinese-retro .theme-settings-panel.usage-stats {
+  --usage-bg: #e8f1f1; --usage-surface: #f5faf9; --usage-inset: #dfeceb;
+  --usage-text: #293c39; --usage-muted: #546f6a; --usage-border: #9ebfbd; --usage-rule: #d3e3df;
+  --usage-accent: #246367; --usage-input: #33725b; --usage-output: #966125;
+  --usage-success: #33725b; --usage-warning: #936025; --usage-danger: #a23f47;
+  --usage-radius: 5px; --usage-small-radius: 3px;
+  color-scheme: light;
+}
+.remote-shell--theme-custom .theme-settings-panel.usage-stats {
+  --usage-bg: var(--custom-theme-surface); --usage-surface: var(--custom-theme-sticky-surface, var(--custom-theme-module-color));
+  --usage-inset: var(--custom-theme-control); --usage-text: var(--custom-theme-text-color);
+  --usage-muted: color-mix(in srgb, var(--custom-theme-text-color) 76%, var(--custom-theme-module-color));
+  --usage-border: var(--custom-theme-border); --usage-rule: color-mix(in srgb, var(--custom-theme-text-color) 17%, transparent);
+  --usage-accent: var(--custom-theme-text-color); --usage-input: var(--custom-theme-text-color); --usage-output: var(--custom-theme-text-color);
+  --usage-success: var(--custom-theme-text-color); --usage-warning: var(--custom-theme-text-color); --usage-danger: var(--custom-theme-text-color);
+  color-scheme: var(--custom-theme-native-color-scheme);
+}
+/* Legacy themes assign a foreground to every text element. Restore inheritance
+   here so secondary copy and status colors retain their meaning. */
+.remote-shell .theme-settings-panel.usage-stats :not(svg, svg *) { color: inherit; }
+.remote-shell .theme-settings-panel.usage-stats :where(button, select) { font: inherit; }
+.remote-shell .theme-settings-panel.usage-stats :where(button, select):disabled { cursor: not-allowed; opacity: .45; }
+.remote-shell .theme-settings-panel.usage-stats :where(button, select, [tabindex="0"]):focus-visible { outline: 2px solid var(--usage-accent); outline-offset: 3px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__header {
+  gap: 16px; min-width: 0; padding: 22px max(var(--usage-gutter), calc((100% - 1160px) / 2));
+  border-color: var(--usage-border); background: var(--usage-bg); box-shadow: none;
+}
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__identity { display: flex; min-width: 0; align-items: center; gap: 13px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__identity > div { min-width: 0; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__page-icon { flex: 0 0 auto; color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__header h1 { margin: 0; color: var(--usage-text); font-size: calc(21px + var(--mobile-font-offset)); font-weight: 650; line-height: 1.4; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__header p { margin: 5px 0 0; color: var(--usage-muted); font-size: var(--usage-caption); overflow-wrap: anywhere; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 7px; padding: 6px 11px; border: 1px solid var(--usage-border); border-radius: var(--usage-small-radius); background: var(--usage-surface); color: var(--usage-text); cursor: pointer; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__button:hover:not(:disabled) { background: var(--usage-inset); border-color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__button--icon { width: 34px; padding: 6px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__content { width: 100%; max-width: none; min-height: 0; margin: 0; padding: 0 max(var(--usage-gutter), calc((100% - 1160px) / 2)) 40px; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__content::-webkit-scrollbar { display: none; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav { display: flex; min-width: 0; gap: 26px; margin-bottom: 24px; border-bottom: 1px solid var(--usage-border); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button { position: relative; display: flex; min-height: 36px; align-items: center; gap: 8px; margin-block: 10px; padding: 0 10px; border: 0; border-radius: var(--usage-small-radius); background: transparent; color: var(--usage-muted); cursor: pointer; font-weight: 550; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button[aria-pressed="true"] { color: var(--usage-text); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button[aria-pressed="true"]::after { position: absolute; right: 0; bottom: -11px; left: 0; height: 2px; background: var(--usage-accent); content: ''; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button:hover { color: var(--usage-text); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button > svg { color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button[aria-pressed="true"] > svg { color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__toolbar { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 22px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__filters { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 10px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range { display: flex; min-width: 0; align-items: center; gap: 10px; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range > svg { flex: 0 0 auto; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range > div { display: flex; min-width: 0; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--usage-border); border-radius: var(--usage-small-radius); background: var(--usage-inset); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range button { min-height: 30px; padding: 4px 11px; border: 1px solid transparent; border-radius: max(0px, calc(var(--usage-small-radius) - 3px)); background: transparent; color: var(--usage-muted); cursor: pointer; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range button[aria-pressed="true"] { border-color: var(--usage-border); background: var(--usage-surface); color: var(--usage-text); box-shadow: 0 1px 3px #00000008; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__range button:hover:not([aria-pressed="true"]) { color: var(--usage-text); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__updated { display: inline-flex; align-items: center; gap: 6px; color: var(--usage-muted); font-size: var(--usage-caption); font-variant-numeric: tabular-nums; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__select { display: inline-flex; width: auto; min-width: 0; max-width: 100%; min-height: 38px; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--usage-border); border-radius: var(--usage-small-radius); background: var(--usage-surface); color: var(--usage-text); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__select > span { flex: 0 0 auto; margin: 0; color: var(--usage-muted); font-size: inherit; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__select .translation-select__trigger { width: auto; min-width: 50px; max-width: min(210px, 40vw); min-height: 36px; gap: 7px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--usage-text); box-shadow: none; font: inherit; }
+.remote-shell .theme-settings-panel.usage-stats .translation-select__menu, .remote-shell .theme-settings-panel.usage-stats .translation-select__option { font-size: var(--usage-font); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__filter-status { color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__filter-status--error { color: var(--usage-danger); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__sources { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 20px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__sources > span { display: inline-flex; align-items: center; gap: 7px; margin-right: 4px; color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__sources > button { min-height: 34px; padding: 5px 12px; border: 1px solid var(--usage-border); border-radius: var(--usage-small-radius); background: transparent; color: var(--usage-muted); cursor: pointer; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__sources > button[aria-pressed="true"] { background: var(--usage-surface); color: var(--usage-text); border-color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__coverage { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0 0 14px; color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__coverage > span { display: inline-flex; align-items: center; gap: 6px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__coverage b { color: var(--usage-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__overview { margin-bottom: 24px; overflow: hidden; border: 1px solid var(--usage-border); border-radius: var(--usage-radius); background: var(--usage-surface); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics--platform { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric { display: grid; min-width: 0; align-content: start; gap: 9px; padding: 22px 24px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric + .usage-metric { border-left: 1px solid var(--usage-rule); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric__label { display: flex; align-items: center; gap: 7px; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric__label > svg { flex: 0 0 auto; color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--input .usage-metric__label > svg { color: var(--usage-input); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--output .usage-metric__label > svg { color: var(--usage-output); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--cost .usage-metric__label > svg { color: var(--usage-success); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric__value { color: var(--usage-text); font-size: calc(clamp(23px, 2.5vw, 30px) + var(--mobile-font-offset)); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: calc(-.035em + var(--user-letter-spacing-delta, 0em)); line-height: 1.3; overflow-wrap: anywhere; }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--total { background: color-mix(in srgb, var(--usage-accent) 4%, transparent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric__hint { color: var(--usage-muted); font-size: var(--usage-caption); line-height: 1.5; overflow-wrap: anywhere; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); border-top: 1px solid var(--usage-rule); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--compact { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 5px 10px; padding: 17px 24px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__label { font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__label > svg { width: 13px; height: 13px; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__value { font-size: calc(17px + var(--mobile-font-offset)); letter-spacing: var(--user-letter-spacing-delta, 0em); }
+.remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__hint { grid-column: 1 / -1; }
+.remote-shell .theme-settings-panel.usage-stats .usage-section { min-width: 0; margin-bottom: 24px; overflow: hidden; border: 1px solid var(--usage-border); border-radius: var(--usage-radius); background: var(--usage-surface); }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__heading { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 19px 22px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__heading > div { min-width: 0; }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__heading h2 { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--usage-text); font-size: calc(14px + var(--mobile-font-offset)); font-weight: 600; line-height: 1.5; }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__heading h2 > svg { flex: 0 0 auto; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__heading p { margin: 5px 0 0; color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-section__meta { flex: 0 0 auto; color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__chart { padding: 0 18px 14px 8px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__legend { display: inline-flex; align-items: center; gap: 6px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__legend::before { width: 15px; height: 2px; background: var(--usage-accent); content: ''; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__breakdowns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__breakdowns--single { grid-template-columns: minmax(0, 1fr); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table-wrap { max-width: 100%; overflow: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--usage-border) transparent; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table { width: 100%; border-collapse: collapse; font-size: var(--usage-caption); text-align: left; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table th, .remote-shell .theme-settings-panel.usage-stats .usage-stats__table td { padding: 12px 20px; border-top: 1px solid var(--usage-rule); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table th { background: color-mix(in srgb, var(--usage-inset) 65%, transparent); color: var(--usage-muted); font-weight: 500; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table td { color: var(--usage-text); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table :is(th, td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table td:first-child > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table td small { display: block; overflow: hidden; color: var(--usage-muted); font-size: var(--usage-caption); text-overflow: ellipsis; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table td strong { font-weight: 600; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table tbody tr:hover { background: color-mix(in srgb, var(--usage-accent) 4%, transparent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__table .usage-stats__total { font-weight: 600; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__share { display: block; width: 78px; max-width: 100%; height: 3px; margin-top: 7px; overflow: hidden; border-radius: var(--usage-small-radius); background: var(--usage-rule); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__share > i { display: block; height: 100%; background: var(--usage-accent); opacity: .65; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__thread { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: var(--usage-text); cursor: pointer; text-align: left; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__thread > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__thread > svg { flex: 0 0 auto; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__thread:hover { color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge { display: inline-flex; align-items: center; gap: 6px; color: var(--usage-muted); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge::before { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: currentColor; content: ''; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge--success { color: var(--usage-success); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge--active { color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge--warning { color: var(--usage-warning); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__badge--danger { color: var(--usage-danger); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--usage-rule); color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__pagination > span { margin-right: auto; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__state { display: flex; min-height: 180px; flex-direction: column; align-items: center; justify-content: center; gap: 15px; padding: 32px 24px; color: var(--usage-muted); text-align: center; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__state > svg { flex: 0 0 auto; color: var(--usage-accent); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__state h2 { margin: 0 0 6px; color: var(--usage-text); font-size: calc(16px + var(--mobile-font-offset)); font-weight: 600; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__state p { max-width: 52ch; margin: 0; font-size: var(--usage-font); line-height: 1.7; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__state--loading { min-height: 240px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__connect { margin-top: 28px; padding: 34px 20px; border: 1px solid var(--usage-border); border-radius: var(--usage-radius); background: var(--usage-surface); text-align: center; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__connect .usage-stats__state { min-height: 0; padding: 0 0 22px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__error { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--usage-danger) 45%, var(--usage-border)); border-radius: var(--usage-small-radius); background: color-mix(in srgb, var(--usage-danger) 6%, var(--usage-surface)); color: var(--usage-danger); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__error > svg { flex: 0 0 auto; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__error > div { display: grid; min-width: 0; flex: 1; gap: 2px; overflow-wrap: anywhere; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__error strong { font-weight: 600; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__error span { font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__note { display: flex; align-items: flex-start; gap: 9px; color: var(--usage-muted); font-size: var(--usage-caption); }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__note > svg { flex: 0 0 auto; margin-top: 2px; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__note p { margin: 0; line-height: 1.8; overflow-wrap: anywhere; }
+.remote-shell .theme-settings-panel.usage-stats .usage-stats__key-summary { margin: 0; padding: 0 22px 16px; color: var(--usage-muted); font-size: var(--usage-caption); }
+
+@container usage-page (max-width: 950px) {
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__toolbar { align-items: flex-start; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :first-child { grid-column: 1 / -1; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :nth-child(2) { border-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :nth-child(n + 2) { border-top: 1px solid var(--usage-rule); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics--platform { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics--platform > :nth-child(odd) { border-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics--platform > :nth-child(n + 3) { border-top: 1px solid var(--usage-rule); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__details { grid-template-columns: minmax(0, 1fr); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--compact { grid-template-columns: minmax(0, .7fr) auto minmax(0, 1fr); padding: 12px 22px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--compact + .usage-metric--compact { border-top: 1px solid var(--usage-rule); border-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__hint { grid-column: auto; text-align: right; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__breakdowns { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+@container usage-page (max-width: 560px) {
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__header { gap: 10px; padding-block: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__identity { gap: 9px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__page-icon { width: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__header h1 { font-size: calc(18px + var(--mobile-font-offset)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__actions { gap: 6px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__actions .usage-stats__button { width: 36px; min-height: 36px; padding: 6px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__actions .usage-stats__button > span { display: none; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__nav { gap: 24px; margin-bottom: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button { min-height: 36px; margin-block: 8px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__nav button[aria-pressed="true"]::after { bottom: -9px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__toolbar { gap: 10px; margin-bottom: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__filters { width: 100%; gap: 9px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__range { width: 100%; gap: 8px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__range > div { flex: 1; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__range button { flex: 1; padding-inline: 6px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__select { flex: 1; max-width: 100%; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__select .translation-select__trigger { max-width: 25vw; flex: 1; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(144px + 9 * var(--mobile-font-offset))), 1fr)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics > .usage-metric { border-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics > :nth-child(n + 2) { border-top: 1px solid var(--usage-rule); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :first-child { grid-column: 1 / -1; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :nth-child(2) { border-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__metrics:not(.usage-stats__metrics--platform) > :nth-child(n + 2) { border-top: 1px solid var(--usage-rule); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric { gap: 7px; padding: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric__value { font-size: calc(24px + var(--mobile-font-offset)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--total .usage-metric__value { font-size: calc(30px + var(--mobile-font-offset)); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--compact { grid-template-columns: minmax(0, 1fr) auto; padding: 13px 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-metric--compact .usage-metric__hint { grid-column: 1 / -1; text-align: left; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__overview, .remote-shell .theme-settings-panel.usage-stats .usage-section { margin-bottom: 18px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-section__heading { gap: 10px; padding: 17px 16px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__table th, .remote-shell .theme-settings-panel.usage-stats .usage-stats__table td { padding: 11px 16px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__table td:first-child { max-width: 190px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__chart { padding-right: 10px; padding-left: 0; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__pagination { padding: 12px 16px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__pagination .usage-stats__button { min-height: 38px; width: 38px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__sources { gap: 6px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__sources > span { width: 100%; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__sources > button { padding: 6px 9px; font-size: var(--usage-caption); }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__error { gap: 9px; padding: 12px; }
+  .remote-shell .theme-settings-panel.usage-stats .usage-stats__key-summary { padding-inline: 16px; }
+}

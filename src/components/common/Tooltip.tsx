@@ -157,14 +157,22 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   const pointerPosition = useRef({ x: -1, y: -1 })
   const cancelOpen = useCallback(() => { if (openTimer.current !== null) clearTimeout(openTimer.current); openTimer.current = null; pending.current = null }, [])
   const cancelClose = useCallback(() => { if (closeTimer.current !== null) clearTimeout(closeTimer.current); closeTimer.current = null }, [])
-  const close = useCallback(() => { cancelOpen(); cancelClose(); current.current = null; setActive(null) }, [cancelOpen, cancelClose])
+  const close = useCallback(() => {
+    cancelOpen(); cancelClose()
+    if (!current.current) return
+    current.current = null
+    setActive(null)
+  }, [cancelOpen, cancelClose])
   const show = useCallback((next: ActiveTooltip) => { cancelOpen(); cancelClose(); current.current = next; setActive(next) }, [cancelOpen, cancelClose])
   const scheduleOpen = useCallback((next: ActiveTooltip) => {
     cancelClose()
     if (current.current?.anchor === next.anchor && current.current.content === next.content) return
     if (pending.current?.anchor === next.anchor && pending.current.content === next.content) return
     cancelOpen()
-    current.current = null; setActive(null)
+    if (current.current) {
+      current.current = null
+      setActive(null)
+    }
     pending.current = next
     openTimer.current = setTimeout(() => {
       const latest = tooltipFor(next.describedElement, next.trigger === 'keyboard')

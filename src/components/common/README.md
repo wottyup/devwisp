@@ -80,7 +80,9 @@ Use `placement="anchor"` with `anchorRef` for compact composer utilities. The
 popover opens above its opener when space permits, otherwise below, and clamps
 to the visual viewport with an 8px margin. `defaultWidth` controls its width;
 `anchorComposerWidthRatio` optionally uses a fraction of the surrounding
-`.composer-dock` width on mobile. Scroll, resize and content size changes update
+message composer width on mobile. Set `anchorAlignToComposerEnd` to align the
+popover's right edge with the message composer and cap its width to that input.
+Scroll, resize and content size changes update
 its position. Anchored popovers have no backdrop, resizing or maximize controls;
 outside pointer interaction closes the top popover without consuming the click.
 Set `returnFocusRef` to the opener for Escape/close focus restoration. Placement

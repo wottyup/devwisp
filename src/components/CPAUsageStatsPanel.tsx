@@ -1,7 +1,9 @@
 import { UsageTrendChart } from './UsageTrendChart'
 import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Activity, ChartLine, Database, DollarSign, Filter, RefreshCw, Settings2, X } from './common/Icons'
+import { Activity, ArrowDown, ArrowUp, BookOpen, ChartLine, ChartNoAxesColumnIncreasing, CircleX, DollarSign, Globe, ImagePlus, KeyRound, RotateCcw, Settings2, UsersRound } from './common/Icons'
+import { TranslationSelect } from './TranslationSelect'
+import { UsageError, UsageMetric, UsageNote, UsagePage, UsageRangeTabs, UsageSection, UsageState } from './UsageStatsPrimitives'
 import {
   fetchCodexProxyUsageAnalytics,
   fetchCodexProxyClientKeys,
@@ -10,7 +12,6 @@ import {
   type CPAUsageAccountStat,
   type CPAUsageAnalyticsSummary,
   type CPAUsageAnalyticsResponse,
-  type CPAUsageModelStat,
   type CPAUsageRange,
   type CPAUsageSettings,
   type CPAUsageSource,
@@ -209,124 +210,109 @@ export function CPAUsageStatsPanel({
     ? [selectedApiKeyHash, ...apiKeyHashes]
     : apiKeyHashes
 
-  return (
-    <main className="theme-settings-panel cpa-usage-panel" aria-label={ui("Token 用量统计")}>
-      <header className="theme-settings-panel__header">
-        <div>
-          <span className="theme-settings-panel__eyebrow">TOKEN USAGE</span>
-          <h1>{ui("Token 用量统计")}</h1>
-          <p>{ui("数据来自你在设置中选择的")} {sourceName}。</p>
+  return <UsagePage description={uiFormat('数据来自 {0}。', sourceName)} navigation={navigation}
+    loading={loading || clientKeysLoading} refreshDisabled={!configured}
+    onRefresh={() => setRefreshKey((value) => value + 1)} onClose={onClose}>
+    <div className="usage-stats__sources" role="group" aria-label={ui('Token 用量数据源')}>
+      <span><Globe size={14} />{ui('数据源')}</span>
+      <button type="button" aria-pressed={isCPAMP} onClick={() => onSourceChange('cpamp')}>CPA-Manager-Plus</button>
+      <button type="button" aria-pressed={isCodexProxy} onClick={() => onSourceChange('codex-proxy')}>Codex Proxy</button>
+      <button type="button" aria-pressed={isNewAPI} onClick={() => onSourceChange('new-api')}>New API</button>
+    </div>
+    {!configured ? <section className="usage-stats__connect">
+      <UsageState title={uiFormat('先连接 {0}', isCPAMP ? 'Manager Server' : sourceName)}>
+        {ui('在设置中填写服务地址和')}{isCodexProxy ? ui('控制面板登录密码') : isNewAPI ? ui('面板访问令牌（旧版还需用户 ID）') : ui('Manager 密钥')}{ui('后，这里会显示记录到的 Token 用量。')}
+      </UsageState>
+      <button className="usage-stats__button" type="button" onClick={onOpenSettings}><Settings2 size={15} />{ui('前往设置')}</button>
+    </section> : <>
+      <section className="usage-stats__toolbar" aria-label={ui('筛选')}>
+        <div className="usage-stats__filters">
+          <UsageRangeTabs value={range} ranges={[
+            ['today', '今天'], ['yesterday', '昨天'], ['7d', '近 7 天'], ['30d', '近 30 天'],
+          ]} onChange={setRange} />
+          {isCPAMP ? <TranslationSelect label={ui('调用方密钥')} value={selectedApiKeyHash} className="usage-stats__select" menuWidth={260}
+            options={[{ value: '', label: ui('全部调用方密钥') }, ...visibleApiKeyHashes.map((hash) => ({ value: hash, label: `${ui('密钥 ·')} ${hash.slice(0, 8)}` }))]}
+            onChange={setSelectedApiKeyHash} /> : null}
+          {isCPAMP && filterLoading && !apiKeyHashes.length ? <span className="usage-stats__filter-status">{ui('正在读取密钥…')}</span> : null}
+          {isCPAMP && filterError ? <span className="usage-stats__filter-status usage-stats__filter-status--error" data-tooltip={uiMessage(filterError)}>{ui('密钥筛选项加载失败')}</span> : null}
         </div>
-        <div className="cpa-usage-panel__header-actions">
-          <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui("刷新统计")} data-tooltip={ui("刷新统计")} disabled={!configured || loading || clientKeysLoading} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={16} className={loading || clientKeysLoading ? 'spin' : undefined} /></button>
-          <button className="icon-button theme-settings-panel__close" type="button" aria-label={ui("返回对话")} onClick={onClose}><X size={18} /></button>
-        </div>
-      </header>
-      <div className="theme-settings-panel__content cpa-usage-panel__content">
-        {navigation}
-        <div className="cpa-usage-range-tabs cpa-usage-source-tabs cpa-usage-panel__sources" role="group" aria-label={ui("Token 用量数据源")}>
-          <button type="button" className={isCPAMP ? 'cpa-usage-range-tabs__active' : ''} aria-pressed={isCPAMP} onClick={() => onSourceChange('cpamp')}>CPA-Manager-Plus</button>
-          <button type="button" className={isCodexProxy ? 'cpa-usage-range-tabs__active' : ''} aria-pressed={isCodexProxy} onClick={() => onSourceChange('codex-proxy')}>Codex Proxy</button>
-          <button type="button" className={isNewAPI ? 'cpa-usage-range-tabs__active' : ''} aria-pressed={isNewAPI} onClick={() => onSourceChange('new-api')}>New API</button>
-        </div>
-        {!configured ? (
-          <section className="theme-settings-card cpa-usage-connect-prompt">
-            <Database size={25} />
-            <h2>{ui("先连接你的")} {isCPAMP ? 'Manager Server' : sourceName}</h2>
-            <p>{ui("在设置中填写服务地址和")}{isCodexProxy ? ui('控制面板登录密码') : isNewAPI ? ui('面板访问令牌（旧版还需用户 ID）') : ui('Manager 密钥')}{ui("后，这里会显示记录到的 Token 用量。")}</p>
-            <button className="theme-notification-toggle theme-notification-toggle--enabled" type="button" onClick={onOpenSettings}><Settings2 size={14} />{ui("前往设置")}</button>
-          </section>
-        ) : (
-          <>
-            <section className="cpa-usage-toolbar">
-              <div className="cpa-usage-toolbar__controls">
-                <div className="cpa-usage-range-tabs" role="group" aria-label={ui("统计时间范围")}>
-                  {([
-                    ['today', '今天'],
-                    ['yesterday', '昨天'],
-                    ['7d', '近 7 天'],
-                    ['30d', '近 30 天'],
-                  ] as const).map(([value, label]) => (
-                    <button className={range === value ? 'cpa-usage-range-tabs__active' : ''} key={value} type="button" aria-pressed={range === value} onClick={() => setRange(value)}>{ui(label)}</button>
-                  ))}
-                </div>
-                {isCPAMP ? <label className="cpa-usage-key-filter">
-                  <Filter size={14} aria-hidden="true" />
-                  <span>{ui("调用方密钥")}</span>
-                  <select value={selectedApiKeyHash} aria-label={ui("按调用方密钥筛选")} onChange={(event) => setSelectedApiKeyHash(event.target.value)}>
-                    <option value="">{ui("全部调用方密钥")}</option>
-                    {visibleApiKeyHashes.map((hash) => <option value={hash} key={hash}>{ui("密钥 ·")} {hash.slice(0, 8)}</option>)}
-                  </select>
-                </label> : null}
-                {isCPAMP && filterLoading && !apiKeyHashes.length ? <span className="cpa-usage-filter-status">{ui("正在读取密钥…")}</span> : null}
-                {isCPAMP && filterError ? <span className="cpa-usage-filter-status cpa-usage-filter-status--error" data-tooltip={uiMessage(filterError)}>{ui("密钥筛选项加载失败")}</span> : null}
-              </div>
-              {data?.generated_at_ms ? <span>{ui("更新于")} {dateTimeFormatters[getUiLanguage()].format(new Date(data.generated_at_ms))}</span> : null}
-            </section>
-            {error ? <div className="cpa-usage-error" role="alert"><strong>{ui("读取失败")}</strong><span>{uiMessage(error)}</span><button type="button" onClick={() => setRefreshKey((value) => value + 1)}>{ui("重试")}</button></div> : null}
-            {loading && !data ? <div className="cpa-usage-loading"><RefreshCw size={16} className="spin" />{ui("正在读取统计…")}</div> : null}
-            {!error && !loading && !hasStats ? <div className="cpa-usage-empty">{isCodexProxy ? ui('这个时间段还没有历史用量。Codex Proxy 只能统计启用快照记录后的请求。') : isNewAPI ? ui('这个时间段还没有用量。New API 按小时汇总，当前小时可能延后写入。') : ui('这个时间段还没有统计数据。确认 CPAMP Full Mode 已开启 usage collector，并且已有请求经过 CLIProxyAPI。')}</div> : null}
-            {summary ? (
-              <>
-                <section className="cpa-usage-summary-grid" aria-label={ui("Token 用量概览")}>
-                  <article className="theme-settings-card cpa-usage-summary-card cpa-usage-summary-card--primary"><span><Activity size={14} />{isCodexProxy ? ui('总 Token（含图片）') : ui('总 Token')}</span><strong>{count(summary.total_tokens)}</strong><small>{count(summary.total_calls)} {ui("次请求")}</small></article>
-                  <article className="theme-settings-card cpa-usage-summary-card cpa-usage-summary-card--cost"><span><DollarSign size={14} />{isCodexProxy ? ui('估算金额') : ui('金额')}</span><strong>{moneyFormatter.format(Number.isFinite(summary.total_cost) ? summary.total_cost : 0)}</strong><small>{isCodexProxy ? ui('Codex Proxy 估算值') : isNewAPI ? ui('按 New API 额度换算') : ui('已配置单价模型')}</small></article>
-                  {isNewAPI ? <article className="theme-settings-card cpa-usage-summary-card"><span>{ui("请求数")}</span><strong>{count(summary.total_calls)}</strong><small>{ui("New API 记录的调用次数")}</small></article> : <>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{isCodexProxy ? ui('文本输入') : ui('输入')}</span><strong>{count(summary.input_tokens)}</strong><small>input tokens</small></article>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{isCodexProxy ? ui('文本输出') : ui('输出')}</span><strong>{count(summary.output_tokens)}</strong><small>output tokens</small></article>
-                  </>}
-                  <article className="theme-settings-card cpa-usage-summary-card">
-                    <span>{ui("缓存")}</span>
-                    <strong>{isNewAPI && !hasNewAPICacheBreakdown ? '—' : count(cachedTokenTotal(summary))}</strong>
-                    <small>
-                      {typeof summary.cache_hit_rate === 'number' && Number.isFinite(summary.cache_hit_rate)
-                        ? uiFormat("命中率 {0}", percentFormatter.format(Math.max(0, Math.min(1, summary.cache_hit_rate))))
-                        : isNewAPI ? hasNewAPICacheBreakdown ? ui('读取 + 创建 Token，已包含在总量') : ui('上游未提供完整缓存明细') : ui('缓存 Token')}
-                    </small>
-                  </article>
-                  {isCodexProxy ? <>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{ui("图片 Token")}</span><strong>{count((data?.proxy_image_stats?.input_tokens ?? 0) + (data?.proxy_image_stats?.output_tokens ?? 0))}</strong><small>{ui("图片请求：成功")} {count(data?.proxy_image_stats?.success_requests)} {ui("· 失败")} {count(data?.proxy_image_stats?.failed_requests)}</small></article>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{ui("活跃账号")}</span><strong>{count(data?.proxy_account_summary?.active_accounts)} / {count(data?.proxy_account_summary?.total_accounts)}</strong><small>{ui("当前状态，不受时间筛选影响")}</small></article>
-                  </> : !isNewAPI ? <>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{ui("推理")}</span><strong>{count(summary.reasoning_tokens)}</strong><small>reasoning tokens</small></article>
-                    <article className="theme-settings-card cpa-usage-summary-card"><span>{ui("失败请求")}</span><strong>{count(summary.failure_calls)}</strong><small>{ui("共")} {count(summary.success_calls)} {ui("次成功")}</small></article>
-                  </> : null}
-                </section>
-                <section className="theme-settings-card cpa-usage-section">
-                  <div className="theme-settings-card__heading"><div><h2><ChartLine size={16} />{ui("Token 趋势")}</h2><p>{ui("按小时或天汇总，时间范围使用当前设备时区。")}</p></div></div>
-                  <div className="cpa-usage-section__body"><UsageTimeline points={data?.timeline ?? []} /></div>
-                </section>
-                {!isCodexProxy ? <div className={'cpa-usage-breakdown-grid' + (isNewAPI ? ' cpa-usage-breakdown-grid--single' : '')}>
-                  <section className="theme-settings-card cpa-usage-section">
-                    <div className="theme-settings-card__heading"><div><h2>{ui("按模型")}</h2><p>{models.length} {ui("个模型")}</p></div></div>
-                    {models.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("模型")}</th><th>{ui("请求")}</th><th>{ui("金额")}</th><th>Token</th></tr></thead><tbody>{models.map((model) => <tr key={model.model}><td data-tooltip={model.model}>{model.model || ui('未知模型')}</td><td>{count(model.calls)}</td><td>{typeof model.cost === 'number' && Number.isFinite(model.cost) ? moneyFormatter.format(model.cost) : '—'}</td><td>{count(model.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无模型数据。")}</div>}
-                  </section>
-                  {!isNewAPI ? <section className="theme-settings-card cpa-usage-section">
-                    <div className="theme-settings-card__heading"><div><h2>{ui("按账号")}</h2><p>{accounts.length} {ui("个接入账号")}</p></div></div>
-                    {accounts.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("账号")}</th><th>{ui("请求")}</th><th>Token</th></tr></thead><tbody>{accounts.map((account) => <tr key={account.id}><td data-tooltip={accountLabel(account)}><span>{accountLabel(account)}</span>{account.auth_provider_snapshot ? <small>{account.auth_provider_snapshot}</small> : null}</td><td>{count(account.calls)}</td><td>{count(account.total_tokens)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("暂无账号数据。")}</div>}
-                  </section> : null}
-                </div> : null}
-              </>
-            ) : null}
-            {isCodexProxy ? <section className="theme-settings-card cpa-usage-section" aria-label={ui("各 Client Key 累计用量")}>
-              <div className="theme-settings-card__heading"><div><h2>{ui("各 Client Key 用量")}</h2><p>{ui("当前 Key 自创建或上次重置以来的累计，不随上方时间范围变化；不包含主 Key 和已删除的 Key。")}</p></div></div>
-              <div className="cpa-usage-section__body">
-                {clientKeysLoading ? <div className="cpa-usage-loading"><RefreshCw size={16} className="spin" />{ui("正在读取各 Key 用量…")}</div> : null}
-                {clientKeysError ? <div className="cpa-usage-error" role="alert"><strong>{ui("读取 Key 用量失败")}</strong><span>{uiMessage(clientKeysError)}</span><button type="button" onClick={() => setRefreshKey((value) => value + 1)}>{ui("重试")}</button></div> : null}
-                {clientKeys && !clientKeysError ? <>
-                  <p>{ui("当前")} {count(clientKeys.length)} {ui("个 Key 合计：")}{count(clientKeyTotals.tokens)} Token · {count(clientKeyTotals.requests)} {ui("次请求 · 估算")} {moneyFormatter.format(clientKeyTotals.cost)}</p>
-                  {clientKeys.length ? <div className="cpa-usage-table-wrap"><table className="cpa-usage-table"><thead><tr><th>{ui("Key 名称")}</th><th>{ui("累计请求")}</th><th>{ui("累计 Token")}</th><th>{ui("估算金额")}</th><th>{ui("最近使用")}</th></tr></thead><tbody>{sortedClientKeys.map((key) => <tr key={key.id}><td><strong>{key.name || ui('未命名')}</strong><small>{key.id}</small></td><td>{count(key.request_count)}</td><td>{count(key.used_tokens)}</td><td>{moneyFormatter.format(key.used_cost_usd)}</td><td>{clientKeyLastUsed(key.last_used_at)}</td></tr>)}</tbody></table></div> : <div className="cpa-usage-empty">{ui("当前没有 Client Key。")}</div>}
-                </> : null}
-              </div>
-            </section> : null}
-            <p className="theme-settings-hint cpa-usage-disclaimer">{isCodexProxy
-              ? ui('时间段汇总来自 Codex Proxy 的历史快照；各 Client Key 显示上游累计值。上游未提供按 Key 的时间段明细，已删除或重置前的 Key 用量无法在列表中恢复。')
-              : isNewAPI
-                ? ui('总 Token、请求数和模型明细来自 New API 的小时汇总；缓存明细在接口提供时显示，金额按额度单位换算成美元。当前小时可能延后写入；该接口不提供输入、输出及失败请求明细。')
-              : ui('Token 数量直接显示 CPAMP 收到的用量统计，不在 Dev Wisp 中推算；金额按 Manager 中已配置的模型单价统计。若上游没有回报 Token 字段，或统计服务启用前的请求，不会出现在结果里。')}</p>
-          </>
-        )}
-      </div>
-    </main>
-  )
+        {data?.generated_at_ms ? <span className="usage-stats__updated">{ui('更新于')} {dateTimeFormatters[getUiLanguage()].format(new Date(data.generated_at_ms))}</span> : null}
+      </section>
+      {error ? <UsageError message={error} onRetry={() => setRefreshKey((value) => value + 1)} /> : null}
+      {loading && !data ? <UsageState loading>{ui('正在读取统计…')}</UsageState> : null}
+      {!error && !loading && !hasStats ? <UsageState title={ui('暂无用量记录')}>
+        {isCodexProxy ? ui('这个时间段还没有历史用量。Codex Proxy 只能统计启用快照记录后的请求。') : isNewAPI ? ui('这个时间段还没有用量。New API 按小时汇总，当前小时可能延后写入。') : ui('这个时间段还没有统计数据。确认 CPAMP Full Mode 已开启 usage collector，并且已有请求经过 CLIProxyAPI。')}
+      </UsageState> : null}
+      {summary && hasStats ? <>
+        <section className="usage-stats__overview" aria-label={ui('Token 用量概览')}>
+          <div className={`usage-stats__metrics${isNewAPI ? '' : ' usage-stats__metrics--platform'}`}>
+            <UsageMetric icon={Activity} tone="total" label={isCodexProxy ? ui('总 Token（含图片）') : ui('总 Token')}
+              value={count(summary.total_tokens)} hint={uiFormat('{0} 次请求', count(summary.total_calls))} />
+            <UsageMetric icon={DollarSign} tone="cost" label={isCodexProxy ? ui('估算金额') : ui('金额')}
+              value={moneyFormatter.format(Number.isFinite(summary.total_cost) ? summary.total_cost : 0)}
+              hint={isCodexProxy ? ui('Codex Proxy 估算值') : isNewAPI ? ui('按 New API 额度换算') : ui('已配置单价模型')} />
+            {isNewAPI ? <UsageMetric icon={Activity} label={ui('请求数')} value={count(summary.total_calls)} hint={ui('New API 记录的调用次数')} /> : <>
+              <UsageMetric icon={ArrowDown} tone="input" label={isCodexProxy ? ui('文本输入') : ui('输入')} value={count(summary.input_tokens)} hint={ui('输入 Token')} />
+              <UsageMetric icon={ArrowUp} tone="output" label={isCodexProxy ? ui('文本输出') : ui('输出')} value={count(summary.output_tokens)} hint={ui('输出 Token')} />
+            </>}
+          </div>
+          <div className="usage-stats__details">
+            <UsageMetric compact icon={RotateCcw} label={ui('缓存')} value={isNewAPI && !hasNewAPICacheBreakdown ? '—' : count(cachedTokenTotal(summary))}
+              hint={typeof summary.cache_hit_rate === 'number' && Number.isFinite(summary.cache_hit_rate)
+                ? uiFormat('命中率 {0}', percentFormatter.format(Math.max(0, Math.min(1, summary.cache_hit_rate))))
+                : isNewAPI ? hasNewAPICacheBreakdown ? ui('读取 + 创建 Token，已包含在总量') : ui('上游未提供完整缓存明细') : ui('缓存 Token')} />
+            {isCodexProxy ? <>
+              <UsageMetric compact icon={ImagePlus} label={ui('图片 Token')} value={count((data?.proxy_image_stats?.input_tokens ?? 0) + (data?.proxy_image_stats?.output_tokens ?? 0))}
+                hint={uiFormat('图片请求：成功 {0} · 失败 {1}', count(data?.proxy_image_stats?.success_requests), count(data?.proxy_image_stats?.failed_requests))} />
+              <UsageMetric compact icon={UsersRound} label={ui('活跃账号')} value={`${count(data?.proxy_account_summary?.active_accounts)} / ${count(data?.proxy_account_summary?.total_accounts)}`}
+                hint={ui('当前状态，不受时间筛选影响')} />
+            </> : !isNewAPI ? <>
+              <UsageMetric compact icon={BookOpen} label={ui('推理')} value={count(summary.reasoning_tokens)} hint={ui('思考 Token')} />
+              <UsageMetric compact icon={CircleX} label={ui('失败请求')} value={count(summary.failure_calls)} hint={uiFormat('{0} 次成功', count(summary.success_calls))} />
+            </> : null}
+          </div>
+        </section>
+        <UsageSection icon={ChartLine} title={ui('Token 趋势')} description={ui('按小时或天汇总，时间范围使用当前设备时区。')}
+          meta={<span className="usage-stats__legend">{ui('总 Token')}</span>}>
+          <div className="usage-stats__chart"><UsageTimeline points={data?.timeline ?? []} /></div>
+        </UsageSection>
+        {!isCodexProxy ? <div className={`usage-stats__breakdowns${isNewAPI ? ' usage-stats__breakdowns--single' : ''}`}>
+          <UsageSection icon={ChartNoAxesColumnIncreasing} title={ui('按模型')} meta={uiFormat('{0} 个模型', count(models.length))}>
+            {models.length ? <div className="usage-stats__table-wrap" role="region" aria-label={ui('按模型')} tabIndex={0}>
+              <table className="usage-stats__table"><thead><tr><th>{ui('模型')}</th><th>{ui('请求')}</th><th>{ui('金额')}</th><th>Token</th></tr></thead>
+                <tbody>{models.map((model) => <tr key={model.model}>
+                  <td data-tooltip={model.model}>{model.model || ui('未知模型')}
+                    <span className="usage-stats__share" aria-hidden="true"><i style={{ width: `${Math.max(0, model.total_tokens) / Math.max(1, models[0]?.total_tokens ?? 0) * 100}%` }} /></span>
+                  </td><td>{count(model.calls)}</td><td>{typeof model.cost === 'number' && Number.isFinite(model.cost) ? moneyFormatter.format(model.cost) : '—'}</td><td className="usage-stats__total">{count(model.total_tokens)}</td>
+                </tr>)}</tbody>
+              </table></div> : <UsageState>{ui('暂无模型数据。')}</UsageState>}
+          </UsageSection>
+          {!isNewAPI ? <UsageSection icon={UsersRound} title={ui('按账号')} meta={uiFormat('{0} 个接入账号', count(accounts.length))}>
+            {accounts.length ? <div className="usage-stats__table-wrap" role="region" aria-label={ui('按账号')} tabIndex={0}>
+              <table className="usage-stats__table"><thead><tr><th>{ui('账号')}</th><th>{ui('请求')}</th><th>Token</th></tr></thead><tbody>{accounts.map((account) => <tr key={account.id}>
+                <td data-tooltip={accountLabel(account)}><span>{accountLabel(account)}</span>{account.auth_provider_snapshot ? <small>{account.auth_provider_snapshot}</small> : null}</td>
+                <td>{count(account.calls)}</td><td className="usage-stats__total">{count(account.total_tokens)}</td>
+              </tr>)}</tbody></table></div> : <UsageState>{ui('暂无账号数据。')}</UsageState>}
+          </UsageSection> : null}
+        </div> : null}
+      </> : null}
+      {isCodexProxy ? <UsageSection icon={KeyRound} title={ui('各 Client Key 用量')}
+        description={ui('当前 Key 自创建或上次重置以来的累计，不随上方时间范围变化；不包含主 Key 和已删除的 Key。')}>
+        {clientKeysLoading ? <UsageState loading>{ui('正在读取各 Key 用量…')}</UsageState> : null}
+        {clientKeysError ? <UsageError message={clientKeysError} onRetry={() => setRefreshKey((value) => value + 1)} /> : null}
+        {clientKeys && !clientKeysError ? <>
+          <p className="usage-stats__key-summary">{uiFormat('当前 {0} 个 Key 合计：{1} Token · {2} 次请求 · 估算 {3}', count(clientKeys.length), count(clientKeyTotals.tokens), count(clientKeyTotals.requests), moneyFormatter.format(clientKeyTotals.cost))}</p>
+          {clientKeys.length ? <div className="usage-stats__table-wrap" role="region" aria-label={ui('各 Client Key 累计用量')} tabIndex={0}>
+            <table className="usage-stats__table"><thead><tr><th>{ui('Key 名称')}</th><th>{ui('累计请求')}</th><th>{ui('累计 Token')}</th><th>{ui('估算金额')}</th><th>{ui('最近使用')}</th></tr></thead><tbody>{sortedClientKeys.map((key) => <tr key={key.id}>
+              <td><strong>{key.name || ui('未命名')}</strong><small>{key.id}</small></td><td>{count(key.request_count)}</td><td className="usage-stats__total">{count(key.used_tokens)}</td><td>{moneyFormatter.format(key.used_cost_usd)}</td><td>{clientKeyLastUsed(key.last_used_at)}</td>
+            </tr>)}</tbody></table></div> : <UsageState>{ui('当前没有 Client Key。')}</UsageState>}
+        </> : null}
+      </UsageSection> : null}
+      <UsageNote>{isCodexProxy
+        ? ui('时间段汇总来自 Codex Proxy 的历史快照；各 Client Key 显示上游累计值。上游未提供按 Key 的时间段明细，已删除或重置前的 Key 用量无法在列表中恢复。')
+        : isNewAPI
+          ? ui('总 Token、请求数和模型明细来自 New API 的小时汇总；缓存明细在接口提供时显示，金额按额度单位换算成美元。当前小时可能延后写入；该接口不提供输入、输出及失败请求明细。')
+          : ui('Token 数量直接显示 CPAMP 收到的用量统计，不在 Dev Wisp 中推算；金额按 Manager 中已配置的模型单价统计。若上游没有回报 Token 字段，或统计服务启用前的请求，不会出现在结果里。')}</UsageNote>
+    </>}
+  </UsagePage>
 }

@@ -1,0 +1,21 @@
+.remote-shell.remote-shell--theme-light .chat-message__code {
+  border-color: #d8dce4;
+  background: #f4f6f9;
+  color: #202938;
+}
+
+.remote-shell.remote-shell--theme-light .chat-message__code code::before {
+  color: #69778a;
+}
+
+.remote-shell.remote-shell--theme-light .chat-message__code-wrap .chat-message__code-copy {
+  border-color: #d7dce4;
+  background: #fff;
+  color: #40506a;
+}
+
+.remote-shell.remote-shell--theme-light .chat-message__code-wrap .chat-message__code-copy:hover {
+  border-color: #b8c2d0;
+  background: #edf1f6;
+  color: #202938;
+}

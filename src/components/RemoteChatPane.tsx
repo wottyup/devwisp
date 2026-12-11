@@ -1,4 +1,5 @@
 import { AlertTriangle, ChevronDown, FolderOpen, LoaderCircle, Menu, Plus, Terminal as TerminalIcon, X } from './common/Icons'
+import { ConversationLoading } from './common/ConversationLoading'
 import { Fragment, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { type CodexActivityTimelineEntry, type CodexFileChange } from '../hooks/useDevWisp'
 import { devwispClient, type CodexDocumentAttachment, type CodexImageAttachment, type CodexMessage } from '../lib/devwispClient'
@@ -13,7 +14,6 @@ import { ChatOverlayPanel } from './ChatOverlayPanel'
 import { emptyOperations, engineLabel, longPasteThreshold, modelIdOf, modelLabelOf, resendImageAttachments, scheduleReplyBreatheSync, syncReplyBreatheOnMount, TerminalDialog, titleOf, workspaceAbsolutePath, workspaceParentPath } from './chatShared'
 import { type ChoiceReplyDelivery, type ComposerMenuOption, type RemoteChatPaneProps, type WorkspaceTerminalRequest } from './chatTypes'
 import { ChatActivityLine, ChatFileChangeCard, ChatOperationLog, ChatTurnElapsed } from './ChatStatusBar'
-import { HarnessBridge } from './HarnessBridge'
 import { InlineQuestionHost } from './InlineQuestionHost'
 import { MessageBubble } from './MessageBubble'
 import { TerminalRecoveryBoundary } from './TerminalRecoveryBoundary'
@@ -680,8 +680,6 @@ export const RemoteChatPane = memo(function RemoteChatPane({
           <div className="remote-chat__title"><div className="remote-chat__title-line"><strong data-tooltip={activeTitle}>{activeTitle}</strong></div><span data-tooltip={remote.activeThread?.cwd || remote.runtime.workspace}>{remote.activeThread?.cwd || remote.runtime.workspace || ui('本机项目')}</span></div>
         </div>
         <div className="remote-chat__controls">
-          {workspacePanelToggle}
-          {!showActiveFrame && onOpenWorkspace ? <button className="icon-button mobile-workspace-button" type="button" aria-label={ui("打开文件树")} onClick={(event) => { event.stopPropagation(); onOpenWorkspace() }}><FolderOpen size={20} /></button> : null}
           <button
             className="icon-button terminal-open-button"
             type="button"
@@ -707,6 +705,8 @@ export const RemoteChatPane = memo(function RemoteChatPane({
               }
             }}
           >{terminalVisible ? <X size={16} /> : <TerminalIcon size={16} />}</button>
+          {workspacePanelToggle}
+          {!showActiveFrame && onOpenWorkspace ? <button className="icon-button mobile-workspace-button" type="button" aria-label={ui("打开文件树")} onClick={(event) => { event.stopPropagation(); onOpenWorkspace() }}><FolderOpen size={20} /></button> : null}
         </div>
       </header>
 
@@ -727,13 +727,12 @@ export const RemoteChatPane = memo(function RemoteChatPane({
       >
         <div className={`message-stream__content${remote.messages.length === 0 && !remote.loadingHistory ? ' message-stream__content--welcome' : ''}${remote.loadingHistory && remote.messages.length === 0 ? ' message-stream__content--loading' : ''}`} ref={messageContent}>
           {remote.handedOff ? <div className="handoff-notice" role="status"><strong>{ui("已交还给本机 Codex")}</strong><span>{ui("网页端已停止持有会话，也不会自动重新连接。请在本机 Codex 中继续；需要回到网页时再点“重新接管”。")}</span></div> : null}
-          {remote.activeEngine === 'deepseek-harness' && activeThreadId && !(remote.loadingHistory && remote.messages.length === 0) ? <HarnessBridge key={activeThreadId} token={token} threadId={activeThreadId} running={remote.isRunning} onRefresh={remote.refreshActiveThread} /> : null}
           {remote.messages.length === 0 && !remote.loadingHistory ? (
             <div className="welcome-state">
               <WelcomeTypingTitle text={uiFormat('与 {0} 完成一个伟大项目', activeEngineLabel)} />
             </div>
           ) : null}
-          {remote.loadingHistory && remote.messages.length === 0 ? <div className="loading-state conversation-loading" role="status"><LoaderCircle size={48} aria-hidden="true" /><span>{ui("正在加载对话…")}</span></div> : null}
+          {remote.loadingHistory && remote.messages.length === 0 ? <ConversationLoading /> : null}
           {remote.activeThread?.historyPartial ? <p className="workbench-history-context" role="status">{ui('正在查看搜索附近的部分消息，附件和其他历史未加载。')} <button type="button" onClick={() => void remote.refreshActiveThread()}>{ui('加载完整对话')}</button></p> : null}
           {visibleStartIndex > 0 ? <button className="message-stream__older" type="button" onClick={loadEarlierMessages}>{ui("查看更早对话（还有")} {visibleStartIndex} {ui("条消息）")}</button> : null}
           {visibleMessages.map((message, visibleIndex) => {

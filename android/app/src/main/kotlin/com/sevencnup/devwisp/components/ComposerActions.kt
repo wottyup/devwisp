@@ -9,7 +9,7 @@ import android.widget.LinearLayout
 internal class ComposerActions(private val ui: NativeChatUi) : NativeChatUi by ui {
     fun appendTo(footer: LinearLayout, controlHeight: Int, controlBackground: () -> Drawable,
         sendBackground: () -> Drawable, onSchedule: () -> Unit, onAttach: () -> Unit,
-        onSend: () -> Unit): ImageView {
+        onSend: () -> Unit, onSendLongPress: () -> Boolean): ImageView {
         val footerActionSize = controlHeight
         val footerActionGap = dp(6)
         footer.addView(iconButton("schedule", "定时发送") { onSchedule() }.apply {
@@ -34,6 +34,7 @@ internal class ComposerActions(private val ui: NativeChatUi) : NativeChatUi by u
             isClickable = true
             isFocusable = true
             setOnClickListener { onSend() }
+            setOnLongClickListener { onSendLongPress() }
             contentDescription = "发送消息"
         }
         footer.addView(sendButton, LinearLayout.LayoutParams(footerActionSize, controlHeight).apply {

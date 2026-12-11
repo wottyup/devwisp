@@ -648,8 +648,11 @@ class CodexAppServer:
             if read_error is not None:
                 raise read_error
             raise CodexRuntimeError("Codex 没有返回该对话内容")
+        # Browser refresh and queue recovery must agree with lifecycle events,
+        # even while the native/disk turn snapshot still says inProgress.
+        thread = self._live_activity.reconcile(thread, self._active_turn_ids.get(thread_id))
         if include_activity:
-            thread = self._live_activity.overlay(thread)
+            thread = self._live_activity.overlay(thread, self._active_turn_ids.get(thread_id))
         turns = thread.get("turns")
         status = thread.get("status")
         status_type = status.get("type") if isinstance(status, dict) else None
@@ -764,7 +767,7 @@ class CodexAppServer:
         await self.notify_threads_changed()
 
     def _forget_thread_runtime_state(self, thread_id: str) -> None:
-        self._live_activity.threads.pop(thread_id, None)
+        self._live_activity.forget(thread_id)
         self._active_turn_ids.pop(thread_id, None)
         self._fresh_thread_cwds.pop(thread_id, None)
         self._loaded_thread_workspaces.pop(thread_id, None)

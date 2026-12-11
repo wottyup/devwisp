@@ -1,3 +1,8 @@
+/* Size the row before async histories provide any intrinsic content height. */
+.remote-pane-grid {
+  grid-template-rows: minmax(0, 1fr);
+}
+
 /* Each restored window owns its layout and paint area while children load. */
 .remote-pane-grid > .remote-pane-slot {
   position: relative;
@@ -10,6 +15,8 @@
 
 .remote-pane-grid > .remote-pane-slot > .conversation-pane {
   grid-area: 1 / 1;
+  /* Stretch in the reserved row without a percentage-height sizing cycle. */
+  height: auto;
   width: 100%;
   max-width: 100%;
   min-width: 0;

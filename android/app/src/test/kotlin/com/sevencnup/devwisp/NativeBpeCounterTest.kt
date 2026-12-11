@@ -6,7 +6,7 @@ import java.io.File
 
 class NativeBpeCounterTest {
     companion object {
-        private val encoder by lazy { NativeBpeCounter(File("src/main/assets/tokenizer/o200k_base.bin.gz").inputStream()) }
+        private val encoder by lazy { NativeBpeCounter(File("src/main/assets/${NativeBpeCounter.ASSET_PATH}").inputStream()) }
     }
     @Test fun matchesWebTokenizerForChineseEnglishEmojiCodeAndWhitespace() {
         // Reference counts generated with the web js-tiktoken o200k_base encoder, special tokens disabled.
