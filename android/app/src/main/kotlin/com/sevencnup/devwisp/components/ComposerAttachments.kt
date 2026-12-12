@@ -5,9 +5,25 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 
 /** Native attachment previews and remove controls; upload/cache/draft state belongs to the owner. */
 internal class ComposerAttachments(private val ui: NativeChatUi) : NativeChatUi by ui {
+    data class Pending(val view: LinearLayout, val status: TextView)
+
+    fun pending(message: String, onCancel: () -> Unit): Pending {
+        val status = label(message, 11, SUBTLE, translateUi = false).apply { maxLines = 2 }
+        val view = LinearLayout(ui.context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), 0, dp(4))
+            background = rounded(PANEL_INSET, dp(8))
+            addView(LevelBarsView(ui.context, MUTED), LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
+            addView(status, LinearLayout.LayoutParams(dp(154), WRAP))
+            addView(iconButton("close", "取消添加附件", onCancel), LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        return Pending(view, status)
+    }
+
     fun image(name: String, bitmap: Bitmap?, onPreview: () -> Unit, onRemove: () -> Unit): FrameLayout {
         val frame = FrameLayout(ui.context)
         val image = ImageView(ui.context).apply {

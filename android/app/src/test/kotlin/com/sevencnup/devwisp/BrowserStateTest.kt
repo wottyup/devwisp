@@ -26,6 +26,19 @@ class BrowserStateTest {
         assertEquals("https://www.bing.com/search?q=release+1.2+notes", resolve("release 1.2 notes"))
     }
 
+    @Test fun networkRequestIdentityIgnoresAnchorsButKeepsDifferentEndpoints() {
+        val address = "http://10.126.126.3:28796/"
+        assertEquals(address, resolve(address))
+        assertEquals(address, resolve("10.126.126.3:28796/"))
+        assertEquals(BrowserNavigation.documentKey(address), BrowserNavigation.documentKey("HTTP://10.126.126.3:28796/#section"))
+        assertEquals(BrowserNavigation.documentKey("http://example.com"), BrowserNavigation.documentKey("http://EXAMPLE.com:80/#part"))
+        listOf("https://10.126.126.3:28796/", "http://10.126.126.3:28797/", "http://10.126.126.3:28796/other",
+            "http://10.126.126.3:28796/?next=1").forEach {
+            assertNotEquals(it, BrowserNavigation.documentKey(address), BrowserNavigation.documentKey(it))
+        }
+        assertNull(BrowserNavigation.documentKey("about:blank"))
+    }
+
     @Test fun unsafeOrMalformedAddressesDoNotBecomeNavigationOrSearch() {
         listOf("", "javascript:alert(1)", "javascript:123", "data:text/html,x", "file:///tmp/a", "content://files/a",
             "intent://x", "custom://host", "mailto:user@example.com", "https:443", "https://user:password@example.com",

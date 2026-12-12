@@ -107,7 +107,7 @@ internal class RemoteApi(
 
     private fun requestArray(method: String, path: String): JSONArray {
         return executeRaw(method, path, null, null).use { response ->
-            if (!response.isSuccessful) throw responseError(response.code, response.body?.string())
+            if (!response.isSuccessful) throw responseError(response)
             val text = response.body?.string().orEmpty()
             try {
                 JSONArray(text)
@@ -119,8 +119,8 @@ internal class RemoteApi(
 
     private fun execute(method: String, path: String, body: RequestBody?, contentType: String?, networkClient: OkHttpClient = CLIENT): JSONObject {
         return executeRaw(method, path, body, contentType, networkClient).use { response ->
+            if (!response.isSuccessful) throw responseError(response)
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw responseError(response.code, text)
             try {
                 JSONObject(text.ifBlank { "{}" })
             } catch (error: Exception) {
@@ -158,20 +158,8 @@ internal class RemoteApi(
         }
     }
 
-    private fun responseError(code: Int, text: String?): IOException {
-        val detail = try {
-            JSONObject(text.orEmpty()).optString("detail", "")
-        } catch (_: Exception) {
-            ""
-        }
-        val fallback = when (code) {
-            401 -> "配对已失效，请重新输入配对码。"
-            409 -> "当前操作与对话状态冲突，请刷新后重试。"
-            413 -> "附件太大，无法上传。"
-            else -> "服务器请求失败（HTTP $code）。"
-        }
-        return RemoteApiException(code, detail.ifBlank { fallback })
-    }
+    private fun responseError(response: okhttp3.Response): IOException = RemoteApiException(response.code,
+        ApiErrorMessages.read(response.code, response.body?.byteStream()))
 
     companion object {
         private val serverClock = ServerClock()

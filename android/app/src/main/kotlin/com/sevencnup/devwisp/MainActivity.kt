@@ -778,6 +778,8 @@ class MainActivity : Activity() {
     private var tokenUsagePanel: TokenUsagePanel? = null
     private val handler = Handler(Looper.getMainLooper())
     private val io: ExecutorService = Executors.newFixedThreadPool(3)
+    private val attachmentIo: ExecutorService = Executors.newSingleThreadExecutor()
+    private var imagePreviewDialog: Dialog? = null
     private val sidebarIo: ExecutorService = Executors.newSingleThreadExecutor()
     private val translationIo: ExecutorService = Executors.newFixedThreadPool(3)
     private val translationSendIo: ExecutorService = Executors.newFixedThreadPool(2)
@@ -1074,6 +1076,7 @@ class MainActivity : Activity() {
         var title = ""
         var progress = 0
         var loading = true
+        var awaitingStart = false
         var error: String? = null
         var disposed = false
     }
@@ -1090,6 +1093,7 @@ class MainActivity : Activity() {
     private var pendingWebDownload: PendingWebDownload? = null
     private var pendingChatDownload: ChatFileDownload? = null
     private var chatFileActionsDialog: Dialog? = null
+    private var chatLinkDialog: Dialog? = null
     private var webDownloadsDialog: Dialog? = null
     private var sidebarHost: EdgeDrawerHost? = null
     private var sidebarLongPressActive = false
@@ -1225,8 +1229,15 @@ class MainActivity : Activity() {
     private var terminalImeHiddenUntil = 0L
     private var terminalScrollInteractionRevision = 0L
     private var terminalScrollGestureActive = false
-    private var attachRequestActive = false
-    private var attachmentPickerScope: String? = null
+    private data class AttachmentTarget(val scope: String, val endpoint: String, val token: String, val editOwner: String?)
+    private class AttachmentImport(val target: AttachmentTarget, val count: Int) {
+        val cancellation = AttachmentReadCancellation()
+        var status = "正在读取附件…"
+    }
+    private var attachmentImport: AttachmentImport? = null
+    private val attachRequestActive get() = attachmentImport != null
+    private var attachmentPickerTarget: AttachmentTarget? = null
+    private var attachmentProgressText: TextView? = null
     private var restoreImeAfterAttachment = false
     private var pendingThreadExport: String? = null
     private val deliveredQueueIds = mutableSetOf<String>()
@@ -1362,6 +1373,8 @@ class MainActivity : Activity() {
     private val sidebarActionAccentViews = mutableListOf<Pair<ImageView, TextView>>()
     private lateinit var sidebarBrandMark: ImageView
     private lateinit var sendButton: ImageView
+    private var composerSendHint: TextView? = null
+    private var immediateSendTipPending: Runnable? = null
     private lateinit var composerPreferenceButton: LinearLayout
     private lateinit var composerModelLabel: TextView
     private lateinit var composerEffortLabel: TextView
@@ -1586,9 +1599,13 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        attachmentImport?.cancellation?.cancel()
+        attachmentImport = null
+        imagePreviewDialog?.dismiss()
         qrPairingDialog?.dismiss()
         qrPairingDialog = null
         chatFileActionsDialog?.dismiss()
+        chatLinkDialog?.dismiss()
         tokenUsagePanel?.close()
         tokenUsagePanel = null
         composerFileChangesCleanup?.invoke()
@@ -1610,6 +1627,7 @@ class MainActivity : Activity() {
         terminalSocket?.close(1000, "terminal closed")
         cancelThreadListRequest()
         io.shutdownNow()
+        attachmentIo.shutdownNow()
         sidebarIo.shutdownNow()
         translationIo.shutdownNow()
         translationSendIo.shutdownNow()
@@ -1710,6 +1728,7 @@ class MainActivity : Activity() {
         if (terminalOverlay != null) closeTerminal()
         persistCurrentDraft()
         rememberCurrentConnectionSelection()
+        imagePreviewDialog?.dismiss()
         connectionGeneration++
         cancelThreadListRequest()
         sidebarSelectionMode = false
@@ -2810,15 +2829,21 @@ class MainActivity : Activity() {
         queueEditBar.addView(label("正在修改排队消息", 12, SUBTLE, true), LinearLayout.LayoutParams(0, dp(32), 1f))
         queueEditBar.addView(iconButton("close", "取消修改排队消息") { finishQueueEdit(false) }, LinearLayout.LayoutParams(dp(32), dp(32)))
         composer.addView(queueEditBar, LinearLayout.LayoutParams(MATCH, dp(32)))
-        composerInput = editField("发送消息…", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+        val draftInput = ComposerInputView(this).apply {
+            sendScope = { "${draftStorageKey()}:${queueEditOwnerId.orEmpty()}" }
+            onSendRequest = {
+                if (settingsOverlay == null && browserScreen == null && !sidebarVisible) sendCurrentMessage()
+            }
+        }
+        composerInput = editField("发送消息…", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE, draftInput).apply {
             minHeight = dp(44)
             maxLines = Int.MAX_VALUE
             gravity = Gravity.TOP or Gravity.START
             setHorizontallyScrolling(false)
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            // Enter edits multiline drafts; the composer button submits them.
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION or EditorInfo.IME_ACTION_NONE
+            draftInput.sendMode = composerSendMode()
             setPadding(dp(36), dp(5), dp(2), dp(4))
             setLineSpacing(dp(2).toFloat(), 1.25f)
             background = null
@@ -2982,6 +3007,13 @@ class MainActivity : Activity() {
             onSendLongPress = ::sendCurrentMessageImmediately,
         )
         composer.addView(footer, LinearLayout.LayoutParams(MATCH, dp(footerHeight)))
+        composerSendHint = label("点按排队 · 长按插队", 11, MUTED).apply {
+            gravity = Gravity.END
+            maxLines = 2
+            visibility = View.GONE
+            setPadding(0, dp(2), dp(2), dp(2))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.also { composer.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
         composerDock.addView(composer, LinearLayout.LayoutParams(MATCH, WRAP))
         tokenUsagePanel?.composerRow()?.let { composerDock.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
         page.addView(composerDock, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -4507,6 +4539,7 @@ class MainActivity : Activity() {
         } else null
         persistCurrentDraft()
         if (activeThreadId != id) {
+            imagePreviewDialog?.dismiss()
             dismissComposerFileChanges()
             clearLiveActivity()
             clearLiveReply()
@@ -6327,17 +6360,21 @@ class MainActivity : Activity() {
     private fun enableChatLinkClicks(textView: TextView, fileScope: ChatFileScope? = null) {
         // Bind both touch and accessibility activation to the source computer/conversation.
         val links = textView.text as? Spannable
-        if (fileScope != null && links != null) {
+        if (links != null) {
             links.getSpans(0, links.length, URLSpan::class.java).forEach { original ->
-                val path = MessageFileReferences.localPath(original.url, explicit = true) ?: return@forEach
-                val target = MessageFileReferences.target(path, fileScope.cwd)
+                val path = fileScope?.let { MessageFileReferences.localPath(original.url, explicit = true) }
+                val target = path?.let { MessageFileReferences.target(it, fileScope?.cwd) }
+                val webUrl = BrowserNavigation.webUrl(normalizeWebUrl(original.url).orEmpty())
+                if (path == null && webUrl == null) return@forEach
                 val replacement = object : URLSpan(original.url) {
                     override fun onClick(widget: View) {
-                        if (target != null) showChatFileActions(ChatFileDownload(fileScope, target))
-                        else showStatus("无法确定文件位置，请使用完整路径")
+                        if (path != null && fileScope != null) {
+                            if (target != null) showChatFileActions(ChatFileDownload(fileScope, target))
+                            else showStatus("无法确定文件位置，请使用完整路径")
+                        } else if (webUrl != null) showChatLinkOptions(webUrl)
                     }
                     override fun updateDrawState(paint: android.text.TextPaint) {
-                        super.updateDrawState(paint)
+                        original.updateDrawState(paint)
                         paint.color = ACCENT
                     }
                 }
@@ -6374,11 +6411,11 @@ class MainActivity : Activity() {
                                 candidate?.onClick(widget)
                                 return true
                             }
-                            val webUrl = normalizeWebUrl(candidate?.url.orEmpty())
+                            val webUrl = BrowserNavigation.webUrl(normalizeWebUrl(candidate?.url.orEmpty()).orEmpty())
                             if (webUrl != null) {
                                 pressedUrl = null
                                 Selection.removeSelection(buffer)
-                                openWebPreview(webUrl)
+                                showChatLinkOptions(webUrl)
                                 return true
                             }
                         }
@@ -6418,6 +6455,28 @@ class MainActivity : Activity() {
             null -> if (Patterns.WEB_URL.matcher(address).matches()) "https://$address" else null
             else -> null
         }
+    }
+
+    private fun showChatLinkOptions(rawUrl: String) {
+        val url = BrowserNavigation.webUrl(normalizeWebUrl(rawUrl).orEmpty()) ?: return
+        chatLinkDialog?.dismiss()
+        val dialog = showBrowserDialog("打开链接") { body, picker ->
+            body.addView(label(url, 12, SUBTLE, translateUi = false).apply {
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                setPadding(dp(10), 0, dp(10), dp(10))
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+            body.addView(browserActionRow("globe", "内置浏览器打开") {
+                picker.dismiss()
+                openWebPreview(url)
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+            body.addView(browserActionRow("open", "系统浏览器打开") {
+                picker.dismiss()
+                openExternalChatLink(url)
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        chatLinkDialog = dialog
+        dialog.setOnDismissListener { if (chatLinkDialog === dialog) chatLinkDialog = null }
     }
 
     private data class PendingWebDownload(
@@ -6733,9 +6792,8 @@ class MainActivity : Activity() {
                         }) else null,
                         if (record.active) ({ chatDownloads.cancel(record.id) }) else ({
                             showConfirmDialog("删除下载文件", "${tr("将同时删除下载记录及已下载的文件，无法恢复。")}\n\n${record.name}", "删除", destructive = true) {
-                                runCatching { chatDownloads.delete(record.id) }
-                                    .onSuccess { showToast("已删除下载项") }
-                                    .onFailure { showToast("删除下载失败，请稍后重试") }
+                                runApi({ chatDownloads.delete(record.id) },
+                                    { showToast("已删除下载项") }, { showToast("删除下载失败，请稍后重试") })
                             }
                         }), record.active)
                 }
@@ -6911,6 +6969,7 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, address: String?, favicon: Bitmap?) {
                 if (page.disposed) return
                 page.address = address ?: page.address
+                page.awaitingStart = false
                 page.error = null
                 page.loading = true
                 page.progress = 0
@@ -6918,7 +6977,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, address: String?) {
-                if (page.disposed) return
+                if (page.disposed || address != null && !isCurrentBrowserRequest(page, view, address)) return
                 if (page.error == null) page.address = view.url ?: address ?: page.address
                 page.title = view.title.orEmpty()
                 page.loading = false
@@ -6931,16 +6990,23 @@ class MainActivity : Activity() {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (page.disposed || !request.isForMainFrame) return
+                if (page.disposed || !request.isForMainFrame || !isCurrentBrowserRequest(page, view, request.url.toString())) return
                 page.address = request.url.toString()
-                page.error = tr("网页加载失败，请检查网络后重试")
+                page.error = tr(when (error.errorCode) {
+                    ERROR_TIMEOUT -> "连接超时，请确认网络和内网通道可用后重试"
+                    ERROR_CONNECT, ERROR_IO -> "无法连接此地址，请确认服务和内网通道可用后重试"
+                    ERROR_HOST_LOOKUP -> "无法解析网址，请检查地址和网络后重试"
+                    else -> "网页加载失败，请检查网络后重试"
+                })
+                android.util.Log.w("DevWispBrowser", "Main-frame load failed: code=${error.errorCode}, " +
+                    "origin=${request.url.scheme}://${request.url.host}:${request.url.port}")
                 page.loading = false
                 refresh()
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
                 handler.cancel()
-                if (page.disposed || error.url != page.address) return
+                if (page.disposed || !isCurrentBrowserRequest(page, view, error.url)) return
                 page.error = tr("网页证书验证失败，已停止加载")
                 page.loading = false
                 refresh()
@@ -6949,8 +7015,25 @@ class MainActivity : Activity() {
         view.setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
             if (!page.disposed) beginWebDownload(downloadUrl, userAgent, contentDisposition, mimeType, page.address)
         }
-        if (load) view.loadUrl(url)
+        if (load) loadBrowserPage(page, url)
         return page
+    }
+
+    private fun isCurrentBrowserRequest(page: BrowserPage, view: WebView, address: String): Boolean {
+        val key = BrowserNavigation.documentKey(address) ?: return false
+        return key == BrowserNavigation.documentKey(page.address) ||
+            !page.awaitingStart && key == BrowserNavigation.documentKey(view.url.orEmpty())
+    }
+
+    private fun loadBrowserPage(page: BrowserPage, address: String = page.address, reload: Boolean = false) {
+        if (page.disposed) return
+        page.address = address
+        page.error = null
+        page.loading = true
+        page.awaitingStart = true
+        page.progress = 0
+        if (browserPages.active === page) webPreviewRefresh?.invoke()
+        if (reload) page.view.reload() else page.view.loadUrl(address)
     }
 
     private fun disposeBrowserPage(page: BrowserPage) {
@@ -7217,7 +7300,10 @@ class MainActivity : Activity() {
     private fun openWebPreview(rawUrl: String) {
         val url = BrowserNavigation.webUrl(normalizeWebUrl(rawUrl) ?: "") ?: return openExternalChatLink(rawUrl)
         val existing = browserPages.items.firstOrNull { it.address == url }
-        if (existing != null) browserPages.select(existing) else if (newBrowserPage(url) == null) return
+        if (existing != null) {
+            browserPages.select(existing)
+            if (existing.error != null) loadBrowserPage(existing, url)
+        } else if (newBrowserPage(url) == null) return
         showWebPreview()
     }
 
@@ -7362,8 +7448,7 @@ class MainActivity : Activity() {
                     webPreviewRefresh?.invoke()
                 } else {
                     val retryFailedAddress = page.error != null
-                    page.error = null
-                    if (retryFailedAddress) page.view.loadUrl(page.address) else page.view.reload()
+                    loadBrowserPage(page, reload = !retryFailedAddress)
                 }
             }
         }
@@ -7473,10 +7558,7 @@ class MainActivity : Activity() {
                 return
             }
             finishAddressEditing()
-            page.address = target
-            page.error = null
-            page.view.loadUrl(target)
-            webPreviewRefresh?.invoke()
+            loadBrowserPage(page, target)
         }
         addressDisplay.setOnClickListener {
             val page = browserPages.active ?: return@setOnClickListener
@@ -7537,9 +7619,16 @@ class MainActivity : Activity() {
             background = browserControlBackground(blendColors(OPAQUE_PANEL, ACCENT, .12f))
             isFocusable = true
             setOnClickListener {
-                browserPages.active?.let { it.error = null; it.view.loadUrl(it.address) }
+                browserPages.active?.let { loadBrowserPage(it) }
             }
         }, LinearLayout.LayoutParams(WRAP, dp(44)).apply { topMargin = dp(20) })
+        failureContent.addView(label("系统浏览器打开", 13, ACCENT, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), 0, dp(24), 0)
+            background = browserControlBackground()
+            isFocusable = true
+            setOnClickListener { browserPages.active?.let { openExternalChatLink(it.address) } }
+        }, LinearLayout.LayoutParams(WRAP, dp(44)).apply { topMargin = dp(8) })
         val failurePanel = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -8546,16 +8635,45 @@ class MainActivity : Activity() {
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             setPadding(dp(5), dp(7), dp(5), dp(12))
         }
-        if (attachment.content.isBlank()) {
-            markdownContent.text = tr("此文档没有可预览的文本")
-        } else {
-            assistantMarkdown.setMarkdown(markdownContent, displayLocalInstallerPaths(attachment.content))
-            enableChatLinkClicks(markdownContent)
+        val pages = TextPreviewPages(attachment.content)
+        fun showPage(index: Int) {
+            val page = pages.page(index)
+            if (page.isBlank()) markdownContent.text = tr("此文档没有可预览的文本")
+            else if (pages.count > 1) markdownContent.text = page
+            else {
+                assistantMarkdown.setMarkdown(markdownContent, displayLocalInstallerPaths(page))
+                enableChatLinkClicks(markdownContent)
+            }
         }
+        showPage(0)
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(markdownContent, FrameLayout.LayoutParams(MATCH, WRAP))
+        }
+        if (pages.count > 1) {
+            var pageIndex = 0
+            val position = label("1 / ${pages.count}", 11, MUTED, translateUi = false).apply { gravity = Gravity.CENTER }
+            val previous = iconButton("chevron_left", "上一页") {}
+            val next = iconButton("chevron_right", "下一页") {}
+            fun updatePage() {
+                showPage(pageIndex)
+                position.text = "${pageIndex + 1} / ${pages.count}"
+                previous.isEnabled = pageIndex > 0
+                next.isEnabled = pageIndex < pages.count - 1
+                previous.alpha = if (previous.isEnabled) 1f else .4f
+                next.alpha = if (next.isEnabled) 1f else .4f
+                scroll.scrollTo(0, 0)
+            }
+            previous.setOnClickListener { if (pageIndex > 0) { pageIndex--; updatePage() } }
+            next.setOnClickListener { if (pageIndex < pages.count - 1) { pageIndex++; updatePage() } }
+            layout.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(previous, LinearLayout.LayoutParams(dp(44), dp(44)))
+                addView(position, LinearLayout.LayoutParams(0, dp(44), 1f))
+                addView(next, LinearLayout.LayoutParams(dp(44), dp(44)))
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+            updatePage()
         }
         layout.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(3) })
         dialog.setContentView(layout)
@@ -8571,15 +8689,36 @@ class MainActivity : Activity() {
     private fun addMessageImages(container: LinearLayout, item: JSONObject, maxBubbleWidth: Int) {
         val content = item.optJSONArray("content") ?: return
         val imageWidth = (maxBubbleWidth - container.paddingLeft - container.paddingRight).coerceAtLeast(dp(120))
+        val gallery = mutableListOf<ImagePreviewEntry>()
+        val requestEndpoint = endpoint
+        val requestToken = token
+        val cwd = activeThread?.optString("cwd")?.takeIf { it.isNotBlank() && it != "null" }
+        val maximumDimension = fullImagePreviewMaximumDimension()
         for (index in 0 until content.length()) {
             val part = content.optJSONObject(index) ?: continue
             val type = normalizedType(part.optString("type"))
+            val name = part.optString("name")
             val dataValue = if (type == "image") part.optString("image_url") else if (type == "localimage") part.optString("data") else ""
             val data = dataValue.substringAfter("base64,", dataValue)
             if (data.isBlank()) {
                 if (type == "localimage") {
                     part.optString("path").takeIf { it.isNotBlank() && it != "null" }?.let { path ->
-                        addRemoteMessageImage(container, path, imageWidth)
+                        val requestPath = workspaceImageRequestPath(cwd, path)
+                        val cacheKey = "path:$requestEndpoint:${cwd.orEmpty()}:$requestPath"
+                        val query = buildString {
+                            append("?path=${Uri.encode(requestPath)}")
+                            if (!cwd.isNullOrBlank()) append("&cwd=${Uri.encode(cwd)}")
+                        }
+                        val galleryIndex = gallery.size
+                        gallery += ImagePreviewEntry(name, { messageImageCache.get(cacheKey) }) { cancellation ->
+                            val response = RemoteApi(requestEndpoint, requestToken, cancellation)
+                                .get("/api/v1/codex/workspace/image$query")
+                            cancellation.throwIfCancelled()
+                            decodeBase64Image(response.optString("data"), maximumDimension)
+                        }
+                        addRemoteMessageImage(container, path, imageWidth) {
+                            showImageGallery(gallery, galleryIndex)
+                        }
                     }
                 }
                 continue
@@ -8596,15 +8735,17 @@ class MainActivity : Activity() {
                     val bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
                     decodeSampledBitmap(bytes, MESSAGE_IMAGE_THUMBNAIL_MAX_DIMENSION)?.also { messageImageCache.put(cacheKey, it) }
                 } ?: continue
+                val galleryIndex = gallery.size
+                gallery += ImagePreviewEntry(name, { messageImageCache.get(cacheKey) }) { cancellation ->
+                    cancellation.throwIfCancelled()
+                    decodeBase64Image(data, maximumDimension)
+                }
                 val image = ImageView(this).apply {
                     setImageBitmap(bitmap)
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     background = rounded(USER_BUBBLE, dp(8))
-                    setOnClickListener {
-                        showImageDialogWhileLoading(bitmap) {
-                            decodeBase64Image(data, fullImagePreviewMaximumDimension())
-                        }
-                    }
+                    contentDescription = name.ifBlank { tr("图片") }
+                    setOnClickListener { showImageGallery(gallery, galleryIndex) }
                 }
                 container.addView(image, LinearLayout.LayoutParams(imageWidth, dp(190)).apply { topMargin = dp(5) })
             } catch (_: IllegalArgumentException) { }
@@ -8612,10 +8753,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addRemoteMessageImage(container: LinearLayout, path: String, imageWidth: Int) {
+    private fun addRemoteMessageImage(container: LinearLayout, path: String, imageWidth: Int, onPreview: () -> Unit) {
         val cwd = activeThread?.optString("cwd")?.takeIf { it.isNotBlank() && it != "null" }
         val requestPath = workspaceImageRequestPath(cwd, path)
-        val cacheKey = "path:${cwd.orEmpty()}:$requestPath"
+        val requestEndpoint = endpoint
+        val requestToken = token
+        val cacheKey = "path:$requestEndpoint:${cwd.orEmpty()}:$requestPath"
         val holder = FrameLayout(this).apply {
             background = rounded(USER_BUBBLE, dp(8))
             clipToOutline = true
@@ -8634,16 +8777,7 @@ class MainActivity : Activity() {
             image.setImageBitmap(bitmap)
             image.visibility = View.VISIBLE
             progress.visibility = View.GONE
-            image.setOnClickListener {
-                showImageDialogWhileLoading(bitmap) {
-                    val query = buildString {
-                        append("?path=${Uri.encode(requestPath)}")
-                        if (!cwd.isNullOrBlank()) append("&cwd=${Uri.encode(cwd)}")
-                    }
-                    val response = RemoteApi(endpoint, token).get("/api/v1/codex/workspace/image$query")
-                    decodeBase64Image(response.optString("data"), fullImagePreviewMaximumDimension())
-                }
-            }
+            image.setOnClickListener { onPreview() }
         }
 
         messageImageCache.get(cacheKey)?.let {
@@ -8661,7 +8795,7 @@ class MainActivity : Activity() {
                         append("?path=${Uri.encode(requestPath)}")
                         if (!cwd.isNullOrBlank()) append("&cwd=${Uri.encode(cwd)}")
                     }
-                    val response = RemoteApi(endpoint, token).get("/api/v1/codex/workspace/image$query")
+                    val response = RemoteApi(requestEndpoint, requestToken).get("/api/v1/codex/workspace/image$query")
                     val encoded = response.optString("data")
                     if (encoded.isBlank() || encoded.length > MAX_FILE_PREVIEW_BASE64_CHARS) throw IOException("图片过大")
                     val bitmap = decodeSampledBitmap(android.util.Base64.decode(encoded, android.util.Base64.DEFAULT), MESSAGE_IMAGE_THUMBNAIL_MAX_DIMENSION)
@@ -8733,105 +8867,108 @@ class MainActivity : Activity() {
         return ceil(widestLine.toDouble()).toInt().coerceIn(dp(1), maxWidth)
     }
 
-    private fun createAttachmentThumbnail(bytes: ByteArray): String {
-        val bitmap = decodeSampledBitmap(bytes, 160) ?: return ""
-        return try {
-            val output = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP)
-        } finally {
-            bitmap.recycle()
+    private data class ImagePreviewEntry(
+        val name: String,
+        val placeholder: () -> Bitmap?,
+        val loadBitmap: (RemoteApiCancellation) -> Bitmap?,
+    )
+
+    private fun attachmentImageEntry(file: JSONObject): ImagePreviewEntry {
+        // Capture strings, not mutable draft/queue JSON, so a gallery cannot change targets underneath a load.
+        val name = file.optString("name")
+        val encoded = file.optString("data")
+        val cacheKey = "attachment:$name:${encoded.length}:${encoded.take(40).hashCode()}"
+        val maximumDimension = fullImagePreviewMaximumDimension()
+        return ImagePreviewEntry(name, { messageImageCache.get(cacheKey) }) { cancellation ->
+            cancellation.throwIfCancelled()
+            decodeBase64Image(encoded, maximumDimension)
         }
     }
 
-    private fun showImageDialog(bitmap: android.graphics.Bitmap) {
+    private fun showImageGallery(entries: List<ImagePreviewEntry>, initialIndex: Int) {
+        if (initialIndex !in entries.indices || isFinishing || isDestroyed) return
+        imagePreviewDialog?.dismiss()
         parkActivityInputFocus()
+        val images = entries.toList()
+        val scope = draftStorageKey()
+        val connection = connectionGeneration
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val frame = FrameLayout(this).apply {
-            isFocusableInTouchMode = true
+        var selected = initialIndex
+        var requestVersion = 0L
+        var cancellation: RemoteApiCancellation? = null
+        var task: java.util.concurrent.Future<*>? = null
+        lateinit var gallery: ImageGalleryView
+
+        fun loadCurrent() {
+            if (connection != connectionGeneration || scope != draftStorageKey()) {
+                dialog.dismiss()
+                return
+            }
+            cancellation?.cancel()
+            task?.cancel(false)
+            val version = ++requestVersion
+            val request = RemoteApiCancellation().also { cancellation = it }
+            val entry = images[selected]
+            val placeholder = entry.placeholder()?.takeUnless { it.isRecycled }
+            gallery.loading(selected, entry.name, placeholder)
+            task = io.submit {
+                if (request.isCancelled || closed.get()) return@submit
+                val bitmap = try {
+                    entry.loadBitmap(request)
+                } catch (_: Exception) {
+                    null
+                } catch (_: OutOfMemoryError) {
+                    messageImageCache.evictAll()
+                    null
+                }
+                fun discard() { if (bitmap !== placeholder) bitmap?.recycle() }
+                if (request.isCancelled || closed.get()) {
+                    discard()
+                    return@submit
+                }
+                handler.post {
+                    if (closed.get() || version != requestVersion || !dialog.isShowing) {
+                        discard()
+                    } else if (connection != connectionGeneration || scope != draftStorageKey() || isDestroyed) {
+                        discard()
+                        dialog.dismiss()
+                    } else gallery.loaded(bitmap)
+                }
+            }
+        }
+
+        fun move(delta: Int) {
+            val next = selected + delta
+            if (next !in images.indices) return
+            selected = next
+            loadCurrent()
+        }
+
+        gallery = ImageGalleryView(nativeChatUi, images.size, { move(-1) }, { move(1) },
+            { loadCurrent() }, { dialog.dismiss() }).apply {
             background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
         }
-        frame.addView(ImageView(this).apply {
-            setImageBitmap(bitmap)
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(iconButton("close", "关闭图片") { dialog.dismiss() }.apply {
-            background = rounded(PANEL_INSET, dp(18))
-        }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.END).apply { topMargin = dp(8); rightMargin = dp(8) })
-        dialog.setContentView(frame)
-        frame.requestFocus()
+        dialog.setContentView(gallery)
+        dialog.setOnDismissListener {
+            closed.set(true)
+            requestVersion++
+            cancellation?.cancel()
+            task?.cancel(false)
+            gallery.clear()
+            if (imagePreviewDialog === dialog) imagePreviewDialog = null
+        }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        imagePreviewDialog = dialog
         dialog.show()
+        gallery.requestFocus()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(MATCH, (resources.displayMetrics.heightPixels * .82f).toInt())
             setGravity(Gravity.CENTER)
         }
-    }
-
-    private fun showImageDialogWhileLoading(placeholder: Bitmap?, loadBitmap: () -> Bitmap?) {
-        parkActivityInputFocus()
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val frame = FrameLayout(this).apply {
-            isFocusableInTouchMode = true
-            background = rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1))
-        }
-        val image = ImageView(this).apply {
-            setImageBitmap(placeholder)
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        frame.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        val progress = LevelBarsView(this, TEXT)
-        frame.addView(progress, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
-        frame.addView(iconButton("close", "关闭图片") { dialog.dismiss() }.apply {
-            background = rounded(PANEL_INSET, dp(18))
-        }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(8)
-            rightMargin = dp(8)
-        })
-        dialog.setContentView(frame)
-        frame.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-        dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout(MATCH, (resources.displayMetrics.heightPixels * .82f).toInt())
-            setGravity(Gravity.CENTER)
-        }
-
-        io.execute {
-            var loadedBitmap: Bitmap? = null
-            var failureMessage: String? = null
-            try {
-                loadedBitmap = loadBitmap()
-            } catch (error: Exception) {
-                failureMessage = "高清图片加载失败：${error.message ?: "图片无法解析"}"
-            } catch (_: OutOfMemoryError) {
-                messageImageCache.evictAll()
-                failureMessage = "图片分辨率过高，设备内存不足"
-            }
-            val result = loadedBitmap
-            val error = failureMessage
-            handler.post {
-                if (!dialog.isShowing) {
-                    if (result !== placeholder) result?.recycle()
-                    return@post
-                }
-                if (result != null) {
-                    image.setImageBitmap(result)
-                    progress.visibility = View.GONE
-                } else {
-                    progress.visibility = View.GONE
-                    if (error != null) showToast(error)
-                }
-            }
-        }
+        loadCurrent()
     }
 
     private fun decodeBase64Image(encodedData: String, maximumDimension: Int): Bitmap? {
@@ -9412,9 +9549,7 @@ class MainActivity : Activity() {
         }
         for (index in 0 until count) {
             val item = visibleQueue[index]
-            val text = (if (showTranslatedMessages()) item.optString("text")
-                else item.optString("originalText").ifBlank { item.optString("text") })
-                .ifBlank { item.optString("requestText") }
+            val text = AttachmentTextPreview.queue(item, showTranslatedMessages())
             val queueNotice = when {
                 item.optBoolean("editing") -> "正在编辑 · 自动发送已暂停，可点铅笔取回编辑"
                 item.has("sendAttempt") && !item.isNull("sendAttempt") -> "送达状态待核对，请先查看聊天记录"
@@ -9432,9 +9567,13 @@ class MainActivity : Activity() {
                 else if (claudeQueueItem) claudeModelLabel(rawModel) else modelLabel(rawModel)
             val queuedEffort = if (rawEffort.isBlank() || rawEffort == "default") "Default"
                 else effortLabel(rawEffort)
+            val queueImages = item.optJSONArray("images") ?: JSONArray()
+            val imageFiles = (0 until queueImages.length()).mapNotNull { queueImages.optJSONObject(it) }
+            val gallery = imageFiles.map(::attachmentImageEntry)
             val card = composerQueue.item(ComposerQueue.Item(index + 1, text, queueNotice, queuedModel, queuedEffort,
-                item.optJSONArray("images"), AntigravityMode.supportsImmediateSend(currentMode, running || activeThread?.let(::isThreadRunning) == true)),
-                ::queuedImageThumbnail, { editQueuedMessage(item) }, { sendQueuedNow(item) }, { removeQueuedMessage(item) })
+                queueImages, AntigravityMode.supportsImmediateSend(currentMode, running || activeThread?.let(::isThreadRunning) == true)),
+                { file -> queuedImageThumbnail(file) { showImageGallery(gallery, imageFiles.indexOf(file)) } },
+                { editQueuedMessage(item) }, { sendQueuedNow(item) }, { removeQueuedMessage(item) })
             queueContent.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(3) })
         }
     }
@@ -9449,7 +9588,7 @@ class MainActivity : Activity() {
         deliveredQueueIds.retainAll(serverIds)
     }
 
-    private fun queuedImageThumbnail(file: JSONObject): ImageView {
+    private fun queuedImageThumbnail(file: JSONObject, onPreview: () -> Unit): ImageView {
         val encoded = file.optString("data")
         val cacheKey = "attachment:${file.optString("name")}:${encoded.length}:${encoded.take(40).hashCode()}"
         val image = ImageView(this).apply {
@@ -9464,11 +9603,7 @@ class MainActivity : Activity() {
         fun display(bitmap: Bitmap) {
             image.imageTintList = null
             image.setImageBitmap(bitmap)
-            image.setOnClickListener {
-                showImageDialogWhileLoading(bitmap) {
-                    decodeBase64Image(encoded, fullImagePreviewMaximumDimension())
-                }
-            }
+            image.setOnClickListener { onPreview() }
         }
         messageImageCache.get(cacheKey)?.let { display(it); return image }
         io.execute {
@@ -9484,6 +9619,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseScheduledSendTime() {
+        if (attachmentPendingForCurrentDraft()) { showStatus("请等待附件处理完成，或先取消添加"); return }
         if (queueEditPending || queueEditItem != null) {
             showStatus("请先结束排队消息编辑")
             return
@@ -9821,6 +9957,7 @@ class MainActivity : Activity() {
     }
 
     private fun scheduleCurrentMessage(scheduledAt: String, translatedText: String? = null) {
+        if (attachmentPendingForCurrentDraft()) { showStatus("请等待附件处理完成，或先取消添加"); return }
         if (queueEditPending || sendBusy || queueEditItem != null) return
         android.view.inputmethod.BaseInputConnection.removeComposingSpans(composerInput.text)
         val text = composerInput.text.toString().trim()
@@ -9919,6 +10056,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendCurrentMessage(translatedText: String? = null, sendImmediately: Boolean = false) {
+        if (attachmentPendingForCurrentDraft()) { showStatus("请等待附件处理完成，或先取消添加"); return }
         if (queueEditPending || sendBusy) return
         if (queueEditItem != null) { finishQueueEdit(true); return }
         android.view.inputmethod.BaseInputConnection.removeComposingSpans(composerInput.text)
@@ -9984,7 +10122,7 @@ class MainActivity : Activity() {
             showStatus("请先保存或取消排队消息编辑")
             return true
         }
-        if (sendBusy || attachRequestActive || !::composerInput.isInitialized) return true
+        if (sendBusy || attachmentPendingForCurrentDraft() || !::composerInput.isInitialized) return true
         if (composerInput.text.isBlank() && selectedFiles.isEmpty()) return true
         val threadId = activeThreadId
         val busy = running || activeThread?.let(::isThreadRunning) == true
@@ -10160,28 +10298,30 @@ class MainActivity : Activity() {
         updateComposerRunningGlow(running)
         if (!::sendButton.isInitialized) return
         val editingQueue = queueEditItem != null
+        val preparing = attachmentPendingForCurrentDraft()
         val hasDraft = ::composerInput.isInitialized && (composerInput.text.isNotBlank() || selectedFiles.isNotEmpty())
         val threadBusy = running || activeThread?.let(::isThreadRunning) == true
-        val queuedSendAvailable = hasDraft && !editingQueue && !queueEditPending &&
+        val queuedSendAvailable = hasDraft && !editingQueue && !queueEditPending && !sendBusy && !preparing &&
             activeThreadId?.let(::shouldQueueMessage) == true &&
             AntigravityMode.supportsImmediateSend(currentMode, threadBusy)
         val canContinue = activeThreadId?.let { threadTitleKey(it) in pausedThreadKeys } == true
-        sendButton.isEnabled = !sendBusy
-        val showReplyStopIcon = running && !sendBusy && !editingQueue && !hasDraft
+        sendButton.isEnabled = !sendBusy && !preparing
+        val showReplyStopIcon = running && !sendBusy && !preparing && !editingQueue && !hasDraft
         sendButton.setPixelAwareImageResource(if (showReplyStopIcon) R.drawable.ic_composer_pause else if (retroTheme) iconResource(when {
-            sendBusy -> "refresh"
+            sendBusy || preparing -> "refresh"
             editingQueue -> "check"
             hasDraft -> "send"
             canContinue -> "play"
             else -> "send"
         }) else when {
-            sendBusy -> R.drawable.ic_composer_wait
+            sendBusy || preparing -> R.drawable.ic_composer_wait
             editingQueue -> R.drawable.ic_composer_confirm
             hasDraft -> R.drawable.ic_composer_send
             canContinue -> R.drawable.ic_composer_continue
             else -> R.drawable.ic_composer_send
         })
         sendButton.contentDescription = tr(when {
+            preparing -> "正在处理附件…"
             editingQueue -> "确认修改排队消息"
             hasDraft -> if (queuedSendAvailable) "加入发送队列；长按插队发送" else if (running) "发送消息到排队" else "发送消息"
             running -> "暂停当前回复"
@@ -10197,6 +10337,40 @@ class MainActivity : Activity() {
         sendButton.imageTintList = retroIconTint(if (lightTheme) Color.WHITE else Color.rgb(35, 38, 43))
         sendButton.background = if (retroTheme) lollipopFabBackground(LOLLIPOP_PRIMARY)
             else rounded(if (lightTheme) Color.rgb(35, 38, 43) else Color.rgb(228, 230, 235), dp(17))
+        updateImmediateSendHint(queuedSendAvailable)
+    }
+
+    private fun composerSendMode(): ComposerSendMode =
+        ComposerSendMode.fromPreference(prefs.getString(KEY_COMPOSER_SEND_MODE, null))
+
+    private fun setComposerSendMode(mode: ComposerSendMode) {
+        prefs.edit().putString(KEY_COMPOSER_SEND_MODE, mode.value).apply()
+        (composerInput as? ComposerInputView)?.let { input ->
+            input.sendMode = mode
+            if (input.hasFocus()) (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)?.restartInput(input)
+        }
+    }
+
+    private fun updateImmediateSendHint(available: Boolean) {
+        val hint = composerSendHint ?: return
+        hint.visibility = if (available) View.VISIBLE else View.GONE
+        if (!available) {
+            immediateSendTipPending?.let(handler::removeCallbacks)
+            immediateSendTipPending = null
+            return
+        }
+        if (prefs.getBoolean(KEY_IMMEDIATE_SEND_TIP_SEEN, false) || immediateSendTipPending != null) return
+        val scope = draftStorageKey()
+        val tip = Runnable {
+            immediateSendTipPending = null
+            if (foreground && hint === composerSendHint && hint.isShown && scope == draftStorageKey() &&
+                settingsOverlay == null && browserScreen == null && !sidebarVisible) {
+                prefs.edit().putBoolean(KEY_IMMEDIATE_SEND_TIP_SEEN, true).apply()
+                showToast("点按发送会排队，长按发送可插队")
+            }
+        }
+        immediateSendTipPending = tip
+        handler.postDelayed(tip, 900)
     }
 
     private fun interruptTurn() {
@@ -10293,6 +10467,7 @@ class MainActivity : Activity() {
     }
 
     private fun abandonQueueEditForHome() {
+        if (attachmentImport?.target?.editOwner != null) cancelAttachmentImport()
         queueEditGeneration++
         stopQueueEditRenewal()
         val itemId = queueEditItem?.optString("id")
@@ -10397,7 +10572,7 @@ class MainActivity : Activity() {
         val item = queueEditItem ?: return
         val threadId = queueEditThreadId ?: return
         val ownerId = queueEditOwnerId ?: return
-        if (queueEditPending || attachRequestActive) return
+        if (queueEditPending || attachmentPendingForCurrentDraft()) return
         val text = composerInput.text.toString().trim()
         if (save && text.isBlank() && selectedFiles.isEmpty()) {
             showStatus("消息内容和附件不能同时为空")
@@ -11563,6 +11738,15 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(18), dp(18)))
             languageSection.addView(row, LinearLayout.LayoutParams(MATCH, dp(42)).apply { topMargin = dp(5) })
         }
+
+        val sendSettings = section("消息发送")
+        fun renderSendSettings() {
+            ComposerSendSettings(nativeChatUi).render(sendSettings, composerSendMode()) { mode ->
+                setComposerSendMode(mode)
+                renderSendSettings()
+            }
+        }
+        renderSendSettings()
 
         translationSettingsBody = section("聊天翻译")
         renderTranslationSettings()
@@ -12809,6 +12993,7 @@ class MainActivity : Activity() {
                 if (next != null) switchConnection(next.id)
                 else {
                     persistCurrentDraft()
+                    imagePreviewDialog?.dismiss()
                     connectionGeneration++
                     activeConnectionId = ""
                     endpoint = ""
@@ -15110,8 +15295,8 @@ class MainActivity : Activity() {
     }
 
     private fun chooseAttachment() {
-        if (attachRequestActive) return
-        attachmentPickerScope = draftStorageKey()
+        if (attachRequestActive) { showStatus("已有附件正在处理，可先取消添加"); return }
+        attachmentPickerTarget = AttachmentTarget(draftStorageKey(), endpoint, token, queueEditOwnerId)
         restoreImeAfterAttachment = imeInsetVisible && ::composerInput.isInitialized && composerInput.hasFocus()
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -15120,7 +15305,7 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try { startActivityForResult(intent, REQUEST_ATTACH) } catch (_: Exception) {
-            attachmentPickerScope = null
+            attachmentPickerTarget = null
             restoreImeAfterAttachment = false
             showToast("没有可用的文件选择器")
         }
@@ -15168,7 +15353,14 @@ class MainActivity : Activity() {
             browserFileCallback = null
             browserFilePage = null
             browserFilePickerActive = false
-            callback?.onReceiveValue(if (page?.disposed == false) WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null)
+            // Some pickers return ClipData even for one file; WebView's parser can drop it.
+            val uris = if (resultCode == RESULT_OK && page?.disposed == false) buildList {
+                data?.clipData?.let { clip ->
+                    for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add)
+                }
+                data?.data?.let(::add)
+            }.distinct().takeIf { it.isNotEmpty() }?.toTypedArray() else null
+            callback?.onReceiveValue(uris)
             return
         }
         if (requestCode == REQUEST_THREAD_EXPORT) {
@@ -15217,8 +15409,9 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode != REQUEST_ATTACH) return
-        val pickerScope = attachmentPickerScope ?: draftStorageKey()
-        attachmentPickerScope = null
+        val pickerTarget = attachmentPickerTarget ?: AttachmentTarget(draftStorageKey(), endpoint, token, queueEditOwnerId)
+        val pickerScope = pickerTarget.scope
+        attachmentPickerTarget = null
         val restoreKeyboard = restoreImeAfterAttachment
         restoreImeAfterAttachment = false
         if (restoreKeyboard && ::composerInput.isInitialized) composerInput.postDelayed({
@@ -15232,65 +15425,126 @@ class MainActivity : Activity() {
         val uris = mutableListOf<Uri>()
         data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris += clip.getItemAt(i).uri }
         if (uris.isEmpty()) data.data?.let(uris::add)
-        processAttachments(uris, pickerScope)
+        processAttachments(uris, pickerTarget)
     }
 
-    private fun processAttachments(uris: List<Uri>, scope: String) {
-        if (uris.isEmpty()) return
-        attachRequestActive = true
-        io.execute {
-            try {
-                val result = uris.map { readAttachment(it) }
-                handler.post {
-                    if (draftStorageKey() == scope) {
-                        selectedFiles.addAll(result)
-                        renderAttachmentStrip()
+    private fun attachmentPendingForCurrentDraft(): Boolean = attachmentImport?.target?.let {
+        it.scope == draftStorageKey() && it.editOwner == queueEditOwnerId
+    } == true
+
+    private fun cancelAttachmentImport() {
+        val job = attachmentImport ?: return
+        attachmentImport = null
+        job.cancellation.cancel()
+        renderAttachmentStrip()
+    }
+
+    private fun processAttachments(uris: List<Uri>, target: AttachmentTarget) {
+        if (uris.isEmpty() || attachRequestActive) return
+        val job = AttachmentImport(target, uris.size)
+        attachmentImport = job
+        renderAttachmentStrip()
+        attachmentIo.execute {
+            var failures = 0
+            var firstError = ""
+            var optimized = false
+            uris.forEachIndexed { index, uri ->
+                if (job.cancellation.isCanceled) return@execute
+                var lastProgress = 0L
+                var lastStage = ""
+                val progress = { stage: String, bytes: Long ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (stage != lastStage || now - lastProgress >= 250) {
+                        lastProgress = now
+                        lastStage = stage
+                        handler.post {
+                            if (attachmentImport === job && !isDestroyed) {
+                                job.status = "${tr(stage)} ${index + 1}/${job.count}" +
+                                    if (bytes > 0) " · ${formatFileSize(bytes)}" else ""
+                                if (attachmentPendingForCurrentDraft()) attachmentProgressText?.text = job.status
+                            }
+                        }
                     }
-                    val stored = draftFilesByScope[scope]?.toMutableList() ?: mutableListOf()
-                    stored.addAll(result)
-                    draftFilesByScope[scope] = stored
-                    attachRequestActive = false
                 }
-            } catch (error: Exception) {
-                handler.post { attachRequestActive = false; showStatus(error.message ?: "读取附件失败") }
+                try {
+                    progress("正在读取附件…", 0)
+                    val file = readAttachment(uri, target, job.cancellation, progress)
+                    job.cancellation.check()
+                    optimized = optimized || file.optBoolean("optimized")
+                    handler.post {
+                        if (attachmentImport !== job || isDestroyed) return@post
+                        val current = target.scope == draftStorageKey() && target.editOwner == queueEditOwnerId
+                        if (target.editOwner != null && !current) return@post
+                        // Merge into the live draft, including edits/removals made while the file was read.
+                        val stored = if (current) selectedFiles.toMutableList()
+                            else draftFilesByScope[target.scope]?.toMutableList() ?: mutableListOf()
+                        stored.add(file)
+                        if (target.editOwner == null) draftFilesByScope[target.scope] = stored
+                        if (current) {
+                            selectedFiles = stored.toMutableList()
+                            renderAttachmentStrip()
+                        }
+                    }
+                } catch (_: OutOfMemoryError) {
+                    messageImageCache.evictAll()
+                    failures++
+                    if (firstError.isBlank()) firstError = "处理图片时内存不足，请重试"
+                } catch (error: Exception) {
+                    if (job.cancellation.isCanceled) return@execute
+                    failures++
+                    if (firstError.isBlank()) firstError = ApiErrorMessages.display(error.message ?: "读取附件失败")
+                }
+            }
+            handler.post {
+                if (attachmentImport !== job || isDestroyed) return@post
+                val current = attachmentPendingForCurrentDraft()
+                attachmentImport = null
+                renderAttachmentStrip()
+                if (current) {
+                    if (failures > 0) showStatus("${tr("附件添加失败")} ($failures) · $firstError")
+                    else if (optimized) showToast("图片已优化并添加")
+                }
             }
         }
     }
 
-    private fun readAttachment(uri: Uri): JSONObject {
+    private fun readAttachment(uri: Uri, target: AttachmentTarget, cancel: AttachmentReadCancellation,
+                               progress: (String, Long) -> Unit): JSONObject {
+        cancel.check()
         val resolver = contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, cancel.provider)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         } ?: "attachment"
         val mime = resolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
-        val bytes = resolver.openInputStream(uri)?.use(InputStream::readAll) ?: throw IllegalStateException("无法读取文件：$name")
         if (mime.startsWith("image/") || name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
             setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "bmp", "tif", "tiff")) {
-            var uploadBytes = bytes
-            var mediaType = ImageMediaType.detect(bytes)
-            if (mediaType !in ImageMediaType.uploadSupported) {
-                val bitmap = decodeSampledBitmap(bytes, 2048)
-                    ?: throw IllegalArgumentException("不支持该图片格式，或手机无法解码：$name")
-                try {
-                    val output = ByteArrayOutputStream()
-                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                        throw IllegalArgumentException("无法转换图片格式：$name")
-                    }
-                    uploadBytes = output.toByteArray()
-                    mediaType = "image/png"
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-            val detectedType = mediaType ?: throw IllegalArgumentException("无法识别图片格式：$name")
-            return JSONObject().put("kind", "image").put("name", name).put("mediaType", detectedType)
-                .put("data", android.util.Base64.encodeToString(uploadBytes, android.util.Base64.NO_WRAP))
-                .put("thumbnail", createAttachmentThumbnail(uploadBytes))
+            val image = AttachmentImagePreparer.prepare(resolver, uri, cacheDir, cancel, progress)
+            cancel.check()
+            val uploadName = if (!image.optimized) name else name.substringBeforeLast('.', name) +
+                if (image.mediaType == "image/jpeg") ".jpg" else ".webp"
+            return JSONObject().put("kind", "image").put("name", uploadName).put("mediaType", image.mediaType)
+                .put("data", android.util.Base64.encodeToString(image.bytes, android.util.Base64.NO_WRAP))
+                .put("thumbnail", android.util.Base64.encodeToString(image.thumbnail, android.util.Base64.NO_WRAP))
+                .put("optimized", image.optimized)
         }
+        val bytes = cancel.reading(cancel.open(resolver, uri)) { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                cancel.check()
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
+                progress("正在读取附件…", output.size().toLong())
+            }
+            output.toByteArray()
+        }
+        cancel.check()
         if (mime == "application/pdf" || name.endsWith(".pdf", true) || name.endsWith(".xlsx", true) || name.endsWith(".xls", true)) {
             val contentType = if (mime.startsWith("application/") && mime != "application/octet-stream") mime else if (name.endsWith(".pdf", true)) "application/pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             val path = "/api/v1/codex/pdf-attachments?name=${java.net.URLEncoder.encode(name, "UTF-8")}"
-            val uploaded = RemoteApi(endpoint, token).upload(path, contentType, bytes)
+            progress("正在上传附件…", 0)
+            val uploaded = RemoteApi(target.endpoint, target.token, cancel.api).upload(path, contentType, bytes)
             return JSONObject().put("kind", "document").put("name", name).put("content", "").put("sourceFileId", uploaded.getString("attachment_id"))
         }
         val text = String(bytes, StandardCharsets.UTF_8)
@@ -15932,14 +16186,14 @@ class MainActivity : Activity() {
     private fun showStatus(message: String) {
         if (::statusView.isInitialized) {
             statusView.visibility = View.VISIBLE
-            val displayMessage = tr(message)
+            val displayMessage = tr(ApiErrorMessages.display(message))
             statusView.text = displayMessage
             statusView.setTextColor(WARNING)
             handler.postDelayed({ if (::statusView.isInitialized && statusView.text == displayMessage && runtime.optBoolean("connected", false)) statusView.visibility = View.GONE }, 5000)
         } else showToast(message)
     }
 
-    private fun showToast(message: String) = Toast.makeText(this, tr(message), Toast.LENGTH_SHORT).show()
+    private fun showToast(message: String) = Toast.makeText(this, tr(ApiErrorMessages.display(message)), Toast.LENGTH_SHORT).show()
 
     private fun <T> runApi(block: () -> T, success: (T) -> Unit = {}, failure: (Throwable) -> Unit = { showStatus(it.message ?: "请求失败") }) {
         io.execute {
@@ -16117,8 +16371,18 @@ class MainActivity : Activity() {
         if (!::attachmentStrip.isInitialized) return
         updateSendButton()
         attachmentStrip.removeAllViews()
-        attachmentScroll.visibility = if (selectedFiles.isEmpty()) View.GONE else View.VISIBLE
-        selectedFiles.toList().forEach { file ->
+        attachmentProgressText = null
+        val pending = attachmentImport?.takeIf { attachmentPendingForCurrentDraft() }
+        attachmentScroll.visibility = if (selectedFiles.isEmpty() && pending == null) View.GONE else View.VISIBLE
+        if (pending != null) {
+            val progress = ComposerAttachments(nativeChatUi).pending(tr(pending.status), ::cancelAttachmentImport)
+            attachmentProgressText = progress.status
+            attachmentStrip.addView(progress.view, LinearLayout.LayoutParams(WRAP, dp(60)).apply { rightMargin = dp(5) })
+        }
+        val files = selectedFiles.toList()
+        val imageFiles = files.filter { it.optString("kind") == "image" }
+        val gallery = imageFiles.map(::attachmentImageEntry)
+        files.forEach { file ->
             if (file.optString("kind") == "image") {
                 val previewData = file.optString("thumbnail").ifBlank { file.optString("data") }
                 val cacheKey = "attachment:${file.optString("name")}:${file.optString("data").length}:${file.optString("data").take(40).hashCode()}"
@@ -16127,9 +16391,7 @@ class MainActivity : Activity() {
                         ?.also { messageImageCache.put(cacheKey, it) }
                 }.getOrNull()
                 val frame = ComposerAttachments(nativeChatUi).image(file.optString("name"), bitmap,
-                    onPreview = { showImageDialogWhileLoading(bitmap) {
-                        decodeBase64Image(file.optString("data"), fullImagePreviewMaximumDimension())
-                    } },
+                    onPreview = { showImageGallery(gallery, imageFiles.indexOf(file)) },
                     onRemove = { selectedFiles.remove(file); renderAttachmentStrip() })
                 attachmentStrip.addView(frame, LinearLayout.LayoutParams(dp(60), dp(60)).apply {
                     rightMargin = dp(5)
@@ -16251,7 +16513,7 @@ class MainActivity : Activity() {
         return scan(value, 0)
     }
 
-    private fun editField(hintText: String, value: String, inputTypeValue: Int): EditText = EditText(this).apply {
+    private fun editField(hintText: String, value: String, inputTypeValue: Int, input: EditText = EditText(this)): EditText = input.apply {
         hint = tr(hintText)
         setText(value)
         inputType = inputTypeValue
@@ -16533,6 +16795,7 @@ class MainActivity : Activity() {
         "主题" -> "palette"
         "显示" -> "display"
         "语言" -> "language"
+        "消息发送" -> "send"
         "聊天翻译" -> "language"
         "系统通知" -> "notifications"
         "连接" -> "link"
@@ -16942,6 +17205,8 @@ class MainActivity : Activity() {
         private const val KEY_LIGHT_THEME = "native_light_theme"
         private const val KEY_SYSTEM_NOTIFICATIONS_ENABLED = "native_system_notifications_enabled"
         private const val KEY_APP_LANGUAGE = "native_app_language"
+        private const val KEY_COMPOSER_SEND_MODE = "native_composer_send_mode"
+        private const val KEY_IMMEDIATE_SEND_TIP_SEEN = "native_immediate_send_tip_seen"
         private const val KEY_WORKSPACE_EXPLORER_ROOT = "native_workspace_explorer_root"
         private const val KEY_TERMINAL_HEIGHT_DP = "native_terminal_height_dp"
         private const val TAG_INSET_CONTENT = "inset_content"

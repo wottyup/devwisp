@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -35,6 +36,7 @@ internal class ChatFileDownloads private constructor(private val context: Contex
     private val sequence = AtomicLong(System.currentTimeMillis())
 
     init {
+        val interrupted = mutableListOf<Job>()
         val saved = runCatching { JSONArray(prefs.getString("history", "[]")) }.getOrDefault(JSONArray())
         for (index in 0 until saved.length()) runCatching {
             val value = saved.getJSONObject(index)
@@ -44,12 +46,14 @@ internal class ChatFileDownloads private constructor(private val context: Contex
                 error = value.optString("error").takeIf { it.isNotBlank() && it != "null" },
                 legacyManagerId = value.optLong("legacyManagerId", -1).takeIf { it > 0 })
             if (record.phase != ChatDownloadPhase.COMPLETE) {
-                record.uri?.let { uri -> runCatching { removeOutput(Uri.parse(uri)) } }
-                jobs[record.id] = Job(record.copy(phase = if (record.active) ChatDownloadPhase.FAILED else record.phase, uri = null,
+                val job = Job(record.copy(phase = if (record.active) ChatDownloadPhase.FAILED else record.phase,
                     error = if (record.active) "下载已中断，请点击原文件重试" else record.error))
+                jobs[record.id] = job
+                if (record.uri != null) interrupted += job
             } else jobs[record.id] = Job(record)
         }
         persist()
+        interrupted.forEach { job -> executor.execute { cleanPartial(job, Uri.parse(job.record.uri)) } }
     }
 
     @Synchronized fun records(): List<ChatDownloadRecord> = jobs.values.map { it.record }.reversed()
@@ -71,11 +75,15 @@ internal class ChatFileDownloads private constructor(private val context: Contex
     private fun transfer(job: Job, prepareUrl: () -> String) {
         var uri: Uri? = null
         var legacyFile: File? = null
+        var stage = "prepare"
         try {
             if (job.record.phase == ChatDownloadPhase.CANCELED) throw IOException("Canceled")
             // Obtain the single-use ticket after the job leaves the queue, not while it is waiting.
-            val url = prepareUrl()
-            val bytes = job.transfer.download(url, { total ->
+            val bytes = job.transfer.download({
+                stage = "prepare"
+                prepareUrl().also { stage = "transfer" }
+            }, { total ->
+                stage = "create"
                 val output: OutputStream
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
@@ -111,40 +119,51 @@ internal class ChatFileDownloads private constructor(private val context: Contex
                     }
                     output = FileOutputStream(file)
                 }
-                output
+                stage = "transfer"
+                ChatDownloadOutput(output)
             }) { bytes, total ->
                 synchronized(this) {
                     if (job.record.phase != ChatDownloadPhase.CANCELED)
                         job.record = job.record.copy(phase = ChatDownloadPhase.DOWNLOADING, bytes = bytes, total = total)
                 }
             }
+            if (job.record.phase == ChatDownloadPhase.CANCELED) throw IOException("Canceled")
+            stage = "publish"
+            var legacyId: Long? = null
+            // MediaStore may block; never hold the UI's record lock while calling a provider.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (context.contentResolver.update(uri!!, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) != 1)
+                    throw IOException("Could not publish download")
+            } else {
+                val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                @Suppress("DEPRECATION")
+                val completed = manager.addCompletedDownload(job.record.name, "Chat file download", false,
+                    job.record.mime, legacyFile!!.absolutePath, bytes, false)
+                legacyId = completed
+                uri = manager.getUriForDownloadedFile(completed) ?: throw IOException("Could not register download")
+            }
             synchronized(this) {
                 if (job.record.phase == ChatDownloadPhase.CANCELED) throw IOException("Canceled")
-                var legacyId: Long? = null
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    if (context.contentResolver.update(uri!!, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) != 1)
-                        throw IOException("Could not publish download")
-                } else {
-                    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    @Suppress("DEPRECATION")
-                    val completed = manager.addCompletedDownload(job.record.name, "Chat file download", false,
-                        job.record.mime, legacyFile!!.absolutePath, bytes, false)
-                    legacyId = completed
-                    uri = manager.getUriForDownloadedFile(completed) ?: throw IOException("Could not register download")
-                }
                 job.record = job.record.copy(phase = ChatDownloadPhase.COMPLETE, bytes = bytes, total = bytes,
                     uri = uri.toString(), legacyManagerId = legacyId)
                 persist()
             }
         } catch (error: Exception) {
-            uri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-            legacyFile?.delete()
+            // Do not log URLs, tickets, credentials, filenames or response bodies.
+            Log.w("ChatFileDownloads", "stage=$stage bytes=${job.record.bytes} total=${job.record.total} " +
+                "error=${error.javaClass.simpleName} cause=${error.cause?.javaClass?.simpleName}")
             synchronized(this) {
                 job.record = job.record.copy(phase = if (job.record.phase == ChatDownloadPhase.CANCELED)
-                    ChatDownloadPhase.CANCELED else ChatDownloadPhase.FAILED, uri = null,
-                    error = (error as? ChatDownloadFailure)?.messageKey ?: "下载连接中断，请点击原文件重试")
+                    ChatDownloadPhase.CANCELED else ChatDownloadPhase.FAILED,
+                    error = (error as? ChatDownloadFailure)?.messageKey ?: when (stage) {
+                        "create", "publish" -> "文件保存失败，请检查存储空间和权限后重试"
+                        "prepare" -> "无法准备下载，请检查电脑连接后点击原文件重试"
+                        else -> "下载连接中断，请点击原文件重试"
+                    })
                 persist()
             }
+            // Publish the failure before slow provider cleanup, retaining its URI for crash recovery.
+            cleanPartial(job, uri ?: legacyFile?.let(Uri::fromFile))
         }
     }
 
@@ -155,12 +174,25 @@ internal class ChatFileDownloads private constructor(private val context: Contex
         persist()
     }
 
-    @Synchronized fun delete(id: Long) {
-        val job = jobs[id] ?: return
-        check(!job.record.active)
+    fun delete(id: Long) {
+        val job = synchronized(this) {
+            jobs[id]?.also { check(!it.record.active) }
+        } ?: return
         job.record.uri?.let { removeOutput(Uri.parse(it)) }
-        jobs.remove(id)
-        persist()
+        synchronized(this) {
+            jobs.remove(id)
+            persist()
+        }
+    }
+
+    private fun cleanPartial(job: Job, uri: Uri?) {
+        if (uri != null && runCatching { removeOutput(uri) }.isFailure) return
+        synchronized(this) {
+            if (jobs[job.record.id] === job) {
+                job.record = job.record.copy(uri = null)
+                persist()
+            }
+        }
     }
 
     @Synchronized private fun persist() {

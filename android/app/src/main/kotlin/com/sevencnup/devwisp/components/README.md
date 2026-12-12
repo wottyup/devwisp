@@ -22,9 +22,12 @@
 | `FileChangesCard` | 四种模式共用的文件变更汇总、审核、差异、插入对话和展开/收起 |
 | `ComposerFileList` | 输入框上方紧凑文件提示及独立展开面板的内容 |
 | `ComposerActions` | 定时、附件、发送/停止按钮的共同布局 |
+| `ComposerInputView` | 原生多行草稿编辑、回车/按钮发送模式、中文选词及按键取消保护；实际发送由控制层处理 |
+| `ComposerSendSettings` | 发送方式的选择与说明；偏好保存和输入法更新由控制层处理 |
 | `ComposerPreferences` | 模型/思考选项入口及标签；实际目录与协议由控制层提供 |
 | `ComposerQueue` | 排队消息标题、预览、元数据及操作按钮 |
 | `ComposerAttachments` | 图片预览、文档标签与移除按钮 |
+| `ImageGalleryView` | 图片查看、滑动和箭头切换、张数、加载与重试；图片来源及异步请求由控制层绑定 |
 | `ConversationSidebar` | 会话行的品牌、选择状态和定时消息标记 |
 | `WorkspaceExplorer` | 文件树行、目录展开状态、文件图标和大小 |
 | `ThemeSettingsPanel` | 设置折叠分组、操作行和颜色行 |

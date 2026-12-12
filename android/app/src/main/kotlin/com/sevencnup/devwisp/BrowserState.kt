@@ -21,6 +21,9 @@ internal object BrowserNavigation {
     private val searchOperator = Regex("^(site|filetype|intitle|inurl|intext|before|after|related|cache):", RegexOption.IGNORE_CASE)
     private val percentEscape = Regex("%[0-9a-fA-F]{2}")
 
+    /** Fragments do not identify a different main-frame network request. */
+    fun documentKey(value: String): String? = libraryKey(value)?.substringBefore('#')
+
     /** Compare equivalent addresses without merging distinct queries or fragment-based app routes. */
     fun libraryKey(value: String): String? = runCatching {
         val uri = URI(webUrl(value) ?: return null)
