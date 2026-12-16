@@ -1066,7 +1066,7 @@ class MainActivity : Activity() {
         var displayedLabels: Triple<String, String, String>? = null,
     )
     private var composerPreferenceMenu: ComposerPreferenceMenu? = null
-    private var browserScreen: FrameLayout? = null
+    private var browserScreen: BrowserScreenLayout? = null
     private var browserScreenBack: (() -> Unit)? = null
     private var browserBottomInset = 0
     private var browserControlsCollapsed = false
@@ -1373,6 +1373,7 @@ class MainActivity : Activity() {
     private val sidebarActionAccentViews = mutableListOf<Pair<ImageView, TextView>>()
     private lateinit var sidebarBrandMark: ImageView
     private lateinit var sendButton: ImageView
+    private lateinit var composerNewline: TextView
     private var composerSendHint: TextView? = null
     private var immediateSendTipPending: Runnable? = null
     private lateinit var composerPreferenceButton: LinearLayout
@@ -1502,7 +1503,19 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = if (lollipop) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else if (lightTheme) {
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         } else 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val status = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            val navigation = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(
+                (if (lollipop || lightTheme) status else 0) or (if (!lollipop && lightTheme) navigation else 0),
+                status or navigation,
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        if (browserScreen != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
     }
 
     override fun onResume() {
@@ -2987,6 +3000,19 @@ class MainActivity : Activity() {
         composerPreferenceButton = preferences.button
         val preferenceSlot = preferences.slot
         footer.addView(preferenceSlot, LinearLayout.LayoutParams(0, dp(footerHeight), 1f).apply { rightMargin = dp(8) })
+        composerNewline = label("换行", 12, preferenceInk, true).apply {
+            gravity = Gravity.CENTER
+            minimumWidth = dp(44)
+            setPadding(dp(9), 0, dp(9), 0)
+            isFocusable = true
+            background = if (retroTheme) lollipopRipple() else composerGlassControlBackground()
+            visibility = if (draftInput.sendMode == ComposerSendMode.ENTER) View.VISIBLE else View.GONE
+            setOnClickListener {
+                dismissComposerPreferences()
+                draftInput.insertLineBreak()
+            }
+        }
+        footer.addView(composerNewline, LinearLayout.LayoutParams(WRAP, controlHeight).apply { marginEnd = dp(6) })
         sendButton = ComposerActions(nativeChatUi).appendTo(footer, controlHeight,
             controlBackground = ::composerGlassControlBackground,
             sendBackground = {
@@ -6865,6 +6891,7 @@ class MainActivity : Activity() {
         val screen = browserScreen ?: return
         // Older Android versions already fit this Activity inside the system bars and IME.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        screen.keyboardVisible = imeInsetVisible
         val bottom = max(systemInsetBottom, browserBottomInset)
         if (screen.paddingLeft != systemInsetLeft || screen.paddingTop != systemInsetTop ||
             screen.paddingRight != systemInsetRight || screen.paddingBottom != bottom
@@ -7075,12 +7102,17 @@ class MainActivity : Activity() {
     }
 
     /** Keep the larger touch target invisible; feedback belongs only to the narrow edge face. */
-    private inner class BrowserEdgeHandle(icon: String, description: String, action: () -> Unit) : FrameLayout(this@MainActivity) {
+    private inner class BrowserEdgeHandle(
+        icon: String,
+        description: String,
+        caption: String? = null,
+    ) : FrameLayout(this@MainActivity) {
         var isHandlingDragGesture = false
             private set
         private var repositionAction: (() -> Unit)? = null
-        private val glyph = browserIconView(icon)
-        private val face = FrameLayout(this@MainActivity).apply {
+        private val face = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             background = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(-android.R.attr.state_enabled), rounded(OPAQUE_PANEL, dp(14), BORDER, dp(1)))
                 addState(intArrayOf(android.R.attr.state_pressed), rounded(blendColors(OPAQUE_PANEL, ACCENT, .08f), dp(14), BORDER, dp(1)))
@@ -7093,7 +7125,13 @@ class MainActivity : Activity() {
             stateListAnimator = null
             outlineProvider = null
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(glyph, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            addView(browserIconView(icon), LinearLayout.LayoutParams(dp(18), dp(18)))
+            if (caption != null) addView(label(caption, 11, TEXT, true).apply {
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, LinearLayout.LayoutParams(MATCH, dp(20)))
         }
 
         init {
@@ -7109,8 +7147,7 @@ class MainActivity : Activity() {
             isClickable = true
             contentDescription = tr(description)
             tooltipText = contentDescription
-            setOnClickListener { action() }
-            addView(face, FrameLayout.LayoutParams(dp(26), dp(44), Gravity.LEFT or Gravity.CENTER_VERTICAL))
+            addView(face, FrameLayout.LayoutParams(MATCH, dp(44), Gravity.CENTER))
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
@@ -7124,26 +7161,16 @@ class MainActivity : Activity() {
             }
         }
 
-        fun alignToEdge(right: Boolean) {
-            val params = face.layoutParams as FrameLayout.LayoutParams
-            val gravity = (if (right) Gravity.RIGHT else Gravity.LEFT) or Gravity.CENTER_VERTICAL
-            if (params.gravity != gravity) { params.gravity = gravity; face.layoutParams = params }
-        }
-
-        fun setHandleIcon(icon: String) { glyph.setPixelAwareImageResource(iconResource(icon)) }
-
         fun reposition() { repositionAction?.invoke() }
 
         fun enableDragging(
             preferencePrefix: String,
             defaultFraction: Float = .5f,
             bounds: () -> Rect,
-            onEdgeChanged: (Boolean) -> Unit = {},
         ) {
             var onRight = prefs.getBoolean("${preferencePrefix}_right", false)
             var fraction = prefs.getFloat("${preferencePrefix}_fraction", defaultFraction)
                 .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: defaultFraction
-            var appliedSide: Boolean? = null
             var dragging = false
             var cancelled = false
             var downX = 0f
@@ -7158,6 +7185,18 @@ class MainActivity : Activity() {
                 val params = layoutParams as FrameLayout.LayoutParams
                 val maxX = (container.width - params.width).coerceAtLeast(0)
                 val maxY = (container.height - params.height).coerceAtLeast(0)
+                // Some devices intercept taps near the edge even inside gesture exclusion rects.
+                // Keep the icon and its center hit area inside the usable part of the window.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val gestures = rootWindowInsets?.getInsets(WindowInsets.Type.systemGestures())
+                    if (gestures != null) {
+                        val location = IntArray(2)
+                        container.getLocationInWindow(location)
+                        val reach = params.width / 2 - dp(8)
+                        area.left = max(area.left, gestures.left - location[0] - reach)
+                        area.right = min(area.right, rootView.width - location[0] - gestures.right + reach)
+                    }
+                }
                 val left = area.left.coerceIn(0, maxX)
                 val top = area.top.coerceIn(0, maxY)
                 return Rect(left, top, (area.right - params.width).coerceIn(left, maxX),
@@ -7176,8 +7215,6 @@ class MainActivity : Activity() {
                     params.topMargin = top
                     layoutParams = params
                 }
-                alignToEdge(onRight)
-                if (appliedSide != onRight) { appliedSide = onRight; onEdgeChanged(onRight) }
             }
 
             fun cancelNativePress(event: MotionEvent) {
@@ -7261,13 +7298,12 @@ class MainActivity : Activity() {
             removeBrowserDock()
             return
         }
-        val chip = browserDock ?: BrowserEdgeHandle("chevron_right", "恢复网页") { showWebPreview() }.apply {
+        val chip = browserDock ?: BrowserEdgeHandle("globe", "恢复网页").apply {
+            setOnClickListener { showWebPreview() }
             setOnLongClickListener { showBrowserPages(); true }
             browserDock = this
             root.addView(this, FrameLayout.LayoutParams(dp(44), dp(56), Gravity.TOP or Gravity.LEFT))
-            enableDragging("browser_chat_handle", defaultFraction = 1f, bounds = { browserDockBounds() }) { right ->
-                setHandleIcon(if (right) "back" else "chevron_right")
-            }
+            enableDragging("browser_chat_handle", defaultFraction = 1f, bounds = { browserDockBounds() })
             val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionBrowserDock() }
             browserDockLayoutListener = listener
             root.addOnLayoutChangeListener(listener)
@@ -7327,6 +7363,7 @@ class MainActivity : Activity() {
 
     private fun browserIconView(icon: String, tint: Int = SUBTLE): ImageView = ImageView(this).apply {
         val resource = when {
+            !retroTheme && icon == "chat" -> R.drawable.ic_insert_conversation
             !retroTheme && icon == "history" -> R.drawable.ic_browser_history
             !retroTheme && icon == "share" -> R.drawable.ic_browser_share
             !retroTheme && icon == "alert" -> R.drawable.ic_alert
@@ -7466,21 +7503,40 @@ class MainActivity : Activity() {
         val tabsButton = FrameLayout(this).apply {
             background = browserControlBackground()
             isFocusable = true
-            contentDescription = tr("切换网页")
-            tooltipText = tr("切换网页")
+            contentDescription = tr("网页列表")
+            tooltipText = tr("网页列表")
             setOnClickListener { showBrowserPages() }
             addView(tabsCount, FrameLayout.LayoutParams(dp(23), dp(25), Gravity.CENTER))
         }
-        val minimizeButton = browserIconButton("chevron_down", "收起网页") { minimizeWebPreview() }
-        val closeButton = browserIconButton("close", "关闭当前网页") { browserPages.active?.let(::closeBrowserPage) }
+        fun toolbarAction(icon: String, title: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(52)
+            minimumWidth = dp(52)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            isFocusable = true
+            background = browserControlBackground()
+            contentDescription = tr(title)
+            addView(browserIconView(icon), LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(label(title, 11, TEXT, true).apply {
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(3) })
+        }
+        val returnToChat = toolbarAction("chat", "回聊天").apply {
+            tooltipText = tr("返回聊天并保留网页")
+            setOnClickListener { minimizeWebPreview() }
+        }
+        val hideToolbar = toolbarAction("chevron_down", "隐藏工具栏")
         val cancelAddressButton = browserIconButton("close", "取消编辑网址") {}.apply { visibility = View.GONE }
         val goAddressButton = browserIconButton("chevron_right", "前往") {}.apply {
             visibility = View.GONE
             imageTintList = ColorStateList.valueOf(ACCENT)
         }
         toolbar.addView(addressArea, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(4) })
-        toolbar.addView(minimizeButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-        toolbar.addView(closeButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        toolbar.addView(returnToChat, LinearLayout.LayoutParams(WRAP, WRAP))
+        toolbar.addView(hideToolbar, LinearLayout.LayoutParams(WRAP, WRAP))
         toolbar.addView(cancelAddressButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         toolbar.addView(goAddressButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         val navigation = LinearLayout(this).apply {
@@ -7510,7 +7566,10 @@ class MainActivity : Activity() {
                 setMargins(dp(6), 0, dp(6), dp(4))
             })
         }
-        val controlsToggle = BrowserEdgeHandle("chevron_down", "收起浏览器工具栏") {}
+        val showToolbar = BrowserEdgeHandle("chevron_up", "展开浏览器工具栏", "工具栏").apply {
+            contentDescription = "${tr("展开浏览器工具栏")} · ${tr("可拖动到两侧，避开网页按钮")}"
+            tooltipText = contentDescription
+        }
         fun finishAddressEditing() {
             if (editingPage == null) return
             editingPage = null
@@ -7520,8 +7579,8 @@ class MainActivity : Activity() {
             addressInput.clearFocus()
             addressInput.visibility = View.GONE
             addressDisplay.visibility = View.VISIBLE
-            minimizeButton.visibility = View.VISIBLE
-            closeButton.visibility = View.VISIBLE
+            returnToChat.visibility = View.VISIBLE
+            hideToolbar.visibility = View.VISIBLE
             cancelAddressButton.visibility = View.GONE
             goAddressButton.visibility = View.GONE
             addressView.text = browserAddressLabel(browserPages.active?.address.orEmpty())
@@ -7531,12 +7590,11 @@ class MainActivity : Activity() {
             if (collapsed) finishAddressEditing()
             browserControlsCollapsed = collapsed
             browserControls.visibility = if (collapsed) View.GONE else View.VISIBLE
-            controlsToggle.setHandleIcon(if (collapsed) "chevron_up" else "chevron_down")
-            val description = tr(if (collapsed) "展开浏览器工具栏" else "收起浏览器工具栏")
-            controlsToggle.contentDescription = "$description · ${tr("可拖动到两侧，避开网页按钮")}"
-            controlsToggle.tooltipText = controlsToggle.contentDescription
+            showToolbar.visibility = if (collapsed) View.VISIBLE else View.GONE
+            if (collapsed) showToolbar.reposition()
         }
-        controlsToggle.setOnClickListener { setControlsCollapsed(!browserControlsCollapsed) }
+        hideToolbar.setOnClickListener { setControlsCollapsed(true) }
+        showToolbar.setOnClickListener { setControlsCollapsed(false) }
         setControlsCollapsed(browserControlsCollapsed)
         browserScreenBack = {
             when {
@@ -7566,8 +7624,8 @@ class MainActivity : Activity() {
             addressInput.setText(page.address.takeUnless { it == "about:blank" }.orEmpty())
             addressDisplay.visibility = View.GONE
             addressInput.visibility = View.VISIBLE
-            minimizeButton.visibility = View.GONE
-            closeButton.visibility = View.GONE
+            returnToChat.visibility = View.GONE
+            hideToolbar.visibility = View.GONE
             cancelAddressButton.visibility = View.VISIBLE
             goAddressButton.visibility = View.VISIBLE
             addressInput.requestFocus()
@@ -7596,10 +7654,10 @@ class MainActivity : Activity() {
         val webContent = FrameLayout(this)
         val pageContent = FrameLayout(this).apply {
             addView(webContent, FrameLayout.LayoutParams(MATCH, MATCH))
-            addView(controlsToggle, FrameLayout.LayoutParams(dp(44), dp(56), Gravity.TOP or Gravity.LEFT))
+            addView(showToolbar, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.LEFT))
         }
-        controlsToggle.enableDragging("browser_handle", bounds = { Rect(0, 0, pageContent.width, pageContent.height) })
-        pageContent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> controlsToggle.reposition() }
+        showToolbar.enableDragging("browser_handle", bounds = { Rect(0, 0, pageContent.width, pageContent.height) })
+        pageContent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> showToolbar.reposition() }
         val failureContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -7641,7 +7699,7 @@ class MainActivity : Activity() {
         panel.addView(browserControls, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val screenRoot = root
-        val screen = FrameLayout(this).apply {
+        val screen = BrowserScreenLayout(this, window).apply {
             setBackgroundColor(OPAQUE_PANEL)
             elevation = dp(24).toFloat()
             isClickable = true
@@ -7649,6 +7707,7 @@ class MainActivity : Activity() {
             addView(panel, FrameLayout.LayoutParams(MATCH, MATCH))
         }
         browserScreen = screen
+        applySystemBarTheme()
         val platformBackCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.window.OnBackInvokedCallback { browserScreenBack?.invoke() }
         } else null
@@ -7678,7 +7737,7 @@ class MainActivity : Activity() {
             bookmarkButton.isEnabled = BrowserNavigation.webUrl(page.address) != null
             bookmarkButton.alpha = if (bookmarkButton.isEnabled) 1f else .45f
             tabsCount.text = browserPages.items.size.toString()
-            tabsButton.contentDescription = "${tr("切换网页")} · ${browserPages.items.size}"
+            tabsButton.contentDescription = "${tr("网页列表")} · ${browserPages.items.size}"
             backButton.isEnabled = webView.canGoBack()
             backButton.alpha = if (backButton.isEnabled) 1f else .45f
             forwardButton.isEnabled = webView.canGoForward()
@@ -7730,6 +7789,7 @@ class MainActivity : Activity() {
                     browserScreenBack = null
                     browserScreenCleanup = null
                     webPreviewRefresh = null
+                    applySystemBarTheme()
                 }
                 screenRoot.requestFocus()
                 screenRoot.requestApplyInsets()
@@ -7890,10 +7950,12 @@ class MainActivity : Activity() {
                     dialog.dismiss()
                     if (browserPages.select(page)) showWebPreview()
                 }
-                row.addView(browserIconButton("close", "关闭当前网页") {
+                row.addView(browserIconButton("close", "关闭网页") {
                     dialog.dismiss()
                     closeBrowserPage(page)
                     if (browserPages.items.isNotEmpty()) showBrowserPages()
+                }.apply {
+                    contentDescription = "${tr("关闭网页")} · ${page.title.ifBlank { page.address }}"
                 }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(4) })
                 body.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
             }
@@ -10347,6 +10409,7 @@ class MainActivity : Activity() {
         prefs.edit().putString(KEY_COMPOSER_SEND_MODE, mode.value).apply()
         (composerInput as? ComposerInputView)?.let { input ->
             input.sendMode = mode
+            composerNewline.visibility = if (mode == ComposerSendMode.ENTER) View.VISIBLE else View.GONE
             if (input.hasFocus()) (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)?.restartInput(input)
         }
     }

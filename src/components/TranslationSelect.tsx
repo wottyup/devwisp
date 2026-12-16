@@ -17,14 +17,18 @@ interface TranslationSelectProps {
   hideLabel?: boolean
   className?: string
   menuWidth?: number
+  openRequest?: number
+  placement?: 'side'
+  displayLabel?: string
 }
 
-export function TranslationSelect({ label, value, options, onChange, disabled = false, hideLabel = false, className = '', menuWidth }: TranslationSelectProps) {
+export function TranslationSelect({ label, value, options, onChange, disabled = false, hideLabel = false, className = '', menuWidth, openRequest, placement, displayLabel }: TranslationSelectProps) {
   useUiLanguage()
   const labelId = useId()
   const valueId = useId()
   const listboxId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const nativeSelectRef = useRef<HTMLSelectElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const wasOpenOnPointerDown = useRef(false)
   const [open, setOpen] = useState(false)
@@ -46,6 +50,19 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
     }
     const width = Math.min(Math.max(rect.width, menuWidth ?? rect.width), window.innerWidth - edge * 2)
     menu.style.width = `${width}px`
+    if (placement === 'side') {
+      const viewport = window.visualViewport
+      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0
+      const right = left + (viewport?.width ?? window.innerWidth), bottom = top + (viewport?.height ?? window.innerHeight)
+      const sideWidth = Math.max(0, Math.min(width, right - left - edge * 2))
+      menu.style.width = `${sideWidth}px`
+      menu.style.maxHeight = `${Math.max(0, Math.min(320, bottom - top - edge * 2))}px`
+      const height = Math.min(menu.scrollHeight, bottom - top - edge * 2)
+      const preferred = rect.right + gap + sideWidth <= right - edge ? rect.right + gap : rect.left - gap - sideWidth
+      menu.style.left = `${Math.max(left + edge, Math.min(preferred, right - edge - sideWidth))}px`
+      menu.style.top = `${Math.max(top + edge, Math.min(rect.top, bottom - edge - height))}px`
+      return
+    }
     menu.style.left = `${Math.max(edge, Math.min(rect.left, window.innerWidth - width - edge))}px`
     const below = window.innerHeight - rect.bottom - gap - edge
     const above = rect.top - gap - edge
@@ -55,15 +72,19 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
     const height = Math.min(menu.scrollHeight, maxHeight)
     const top = openAbove ? rect.top - gap - height : rect.bottom + gap
     menu.style.top = `${Math.max(edge, Math.min(top, window.innerHeight - height - edge))}px`
-  }, [menuWidth])
+  }, [menuWidth, placement])
 
   useEffect(() => {
     if (!open) return
     positionMenu()
     window.addEventListener('resize', positionMenu)
+    window.visualViewport?.addEventListener('resize', positionMenu)
+    window.visualViewport?.addEventListener('scroll', positionMenu)
     document.addEventListener('scroll', positionMenu, true)
     return () => {
       window.removeEventListener('resize', positionMenu)
+      window.visualViewport?.removeEventListener('resize', positionMenu)
+      window.visualViewport?.removeEventListener('scroll', positionMenu)
       document.removeEventListener('scroll', positionMenu, true)
     }
   }, [open, positionMenu, options.length, menuWidth])
@@ -75,9 +96,9 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
 
   function focusOption(index: number) {
     setActiveIndex(index)
-    requestAnimationFrame(() => {
-      menuRef.current?.querySelector<HTMLButtonElement>(`[data-option-index="${index}"]`)?.focus()
-    })
+    // The options are already mounted. Route Escape to this menu immediately,
+    // before a surrounding dialog can handle it on the trigger.
+    menuRef.current?.querySelector<HTMLButtonElement>(`[data-option-index="${index}"]`)?.focus()
   }
 
   function showMenu(index = selectedIndex) {
@@ -92,6 +113,14 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
     positionMenu()
     focusOption(target)
   }
+
+  const lastOpenRequest = useRef(openRequest)
+  useEffect(() => {
+    if (openRequest === undefined || openRequest === lastOpenRequest.current || disabled) return
+    lastOpenRequest.current = openRequest
+    if (popoverSupported) showMenu()
+    else nativeSelectRef.current?.focus()
+  }, [openRequest, disabled, popoverSupported])
 
   function hideMenu(restoreFocus = false) {
     const menu = menuRef.current
@@ -128,7 +157,7 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
   if (!popoverSupported) {
     return <label className={`translation-settings__field ${className}`.trim()}>
       <span className={hideLabel ? 'translation-select__label--visually-hidden' : undefined}>{label}</span>
-      <select value={value} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>
+      <select ref={nativeSelectRef} value={value} title={selectedLabel} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>
         {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
       </select>
     </label>
@@ -140,6 +169,7 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
       ref={triggerRef}
       className="translation-select__trigger"
       type="button"
+      title={selectedLabel}
       disabled={disabled}
       aria-haspopup="listbox"
       aria-expanded={open}
@@ -163,7 +193,7 @@ export function TranslationSelect({ label, value, options, onChange, disabled = 
         }
       }}
     >
-      <span id={valueId} className="translation-select__value">{selectedLabel}</span>
+      <span id={valueId} className="translation-select__value">{displayLabel ?? selectedLabel}</span>
       <ChevronDown size={16} aria-hidden="true" />
     </button>
     <div

@@ -1,0 +1,49 @@
+.watchdog-entry { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px; color: inherit; background: none; border: 0; border-radius: 6px; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.watchdog-entry:hover { background: var(--thread-row-hover-surface); }
+.watchdog-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.watchdog-layout { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.watchdog-drawer > .app-drawer__body { display: flex; flex-direction: column; }
+.watchdog-layout button, .watchdog-footer button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-raised); color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.watchdog-layout button:disabled, .watchdog-footer button:disabled { opacity: .55; cursor: default; }
+.watchdog-drawer :is(button, input, summary):focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 3px; }
+.watchdog-health { display: grid; gap: 5px; padding: 18px 24px; font-size: 12px; }
+.watchdog-health strong { font-size: 14px; }
+.watchdog-health span, .watchdog-drawer small, .watchdog-drawer p { color: var(--muted); }
+.watchdog-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 0 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.watchdog-tabs button { flex-shrink: 0; min-height: 42px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; }
+.watchdog-tabs button[aria-pressed=true] { border-bottom-color: currentColor; font-weight: 600; }
+.watchdog-content { flex: 1; min-height: 0; padding: 0 24px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.watchdog-error { margin: 0 24px 14px; padding: 10px 12px; border: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
+.watchdog-empty { padding: 40px 0; max-width: 46ch; }
+.watchdog-empty h3 { font-size: 16px; font-weight: 500; }
+.watchdog-drawer p { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.watchdog-events { margin: 0; padding: 0; list-style: none; }
+.watchdog-events li { padding: 22px 0; border-bottom: 1px solid var(--line); }
+.watchdog-event-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; color: var(--muted); font-size: 11px; }
+.watchdog-event-meta span { overflow-wrap: anywhere; }
+.watchdog-events h3 { margin: 9px 0; font-size: 15px; font-weight: 550; line-height: 1.5; overflow-wrap: anywhere; }
+.watchdog-event-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; }
+.watchdog-event-footer small { font-size: 10px; }
+.watchdog-event-footer button { background: none; }
+.watchdog-brief { padding: 20px 0; border-bottom: 1px solid var(--line); }
+.watchdog-brief h3 { font-size: 15px; }
+.watchdog-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 24px max(12px, env(safe-area-inset-bottom)); font-size: 11px; color: var(--muted); }
+.watchdog-settings fieldset { min-width: 0; margin: 24px 0 0; padding: 0 0 22px; border: 0; border-bottom: 1px solid var(--line); }
+.watchdog-settings legend { margin-bottom: 14px; font-size: 14px; font-weight: 600; }
+.watchdog-settings code { display: block; margin-bottom: 14px; font-size: 11px; overflow-wrap: anywhere; color: var(--muted); }
+.watchdog-settings label { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; }
+.watchdog-settings label:has(input:not([type=checkbox])) { display: grid; gap: 7px; }
+.watchdog-settings input:not([type=checkbox]) { width: 100%; min-width: 0; min-height: 34px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-raised); color: inherit; font: inherit; }
+.watchdog-settings input[type=checkbox] { width: 15px; height: 15px; flex-shrink: 0; }
+.watchdog-field-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.watchdog-field-row > label { flex: 1 1 140px; }
+.watchdog-target { padding: 12px 0 0; border-top: 1px solid var(--line); }
+.watchdog-target > label > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
+.watchdog-target small { font-size: 10px; }
+.watchdog-target details { padding: 0 0 12px 23px; font-size: 12px; }
+.watchdog-target summary { padding: 0 0 12px; cursor: pointer; }
+.watchdog-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 20px; font-size: 12px; }
+.watchdog-secondary { margin-top: 18px; }
+.watchdog-run { padding-top: 20px; }
+.watchdog-run pre { max-height: 50dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); padding: 12px; font-size: 12px; }
+@media (max-width: 480px) { .watchdog-health { padding-inline: 16px; } .watchdog-tabs { padding-inline: 10px; } .watchdog-content, .watchdog-footer { padding-inline: 16px; } }

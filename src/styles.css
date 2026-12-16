@@ -335,6 +335,12 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .remote-workspace { container-name: remote-workspace; container-type: inline-size; display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; background: #101114; }
 .remote-workspace[hidden] { display: none; }
 .remote-workspace--multi-pane { grid-template-rows: auto minmax(0, 1fr) auto; }
+.remote-workspace--mixed { grid-template-columns: repeat(var(--pane-count, 2), minmax(0, 1fr)); grid-template-rows: auto minmax(0, 1fr) auto; }
+.remote-workspace--mixed > .workspace-pane-toolbar { grid-column: 1 / -1; grid-row: 1; }
+.remote-workspace--mixed > .remote-pane-grid { grid-column: 1 / -1; grid-row: 2; }
+.remote-workspace--mixed > .shared-chat-composer { grid-column: var(--active-chat-column, 1); grid-row: 3; min-width: 0; }
+.remote-workspace--mixed.remote-workspace--shared-composer > .shared-chat-composer { grid-column: 1 / -1; }
+.remote-workspace--mixed .remote-pane-slot > .wg-chat { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .workspace-pane-tabs { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 36px; padding: 6px 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; border-bottom: 1px solid var(--line); background: var(--panel); }
 .workspace-pane-tabs::-webkit-scrollbar { display: none; }
 .workspace-pane-tab { display: inline-flex; flex: 0 1 200px; min-width: 84px; max-width: 220px; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--thread-row-panel-surface); color: var(--muted); transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
@@ -362,6 +368,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .remote-shell--theme-retro .workspace-pane-toolbar { border-bottom: 2px groove #fff; background: #d4d0c8; }
 .remote-pane-grid { position: relative; display: grid; min-width: 0; min-height: 0; grid-template-columns: repeat(var(--pane-count, 1), minmax(0, 1fr)); gap: 0; overflow: hidden; background: transparent; }
 .remote-pane-slot { min-width: 0; min-height: 0; overflow: hidden; background: var(--thread-row-panel-surface, #101114); }
+.remote-pane-grid > .remote-pane-slot > .wg-chat.remote-workspace { grid-column: 1 / -1; grid-row: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; }
 @media (min-width: 701px) and (pointer: fine) {
   .remote-workspace:not(.remote-workspace--multi-pane) .chat-message { max-width: var(--chat-content-max-width); margin-inline: auto; }
   .remote-shell:not(.remote-shell--theme-retro) .remote-workspace:not(.remote-workspace--multi-pane) .chat-message--user { padding-inline: 0; }
@@ -1615,7 +1622,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
   .remote-workspace { position: relative; width: 100%; height: 100%; }
   .remote-pane-grid { position: relative; z-index: 8; display: block; width: 100%; height: 100%; background: transparent; }
   .remote-pane-slot { width: 100%; height: 100%; }
-  .remote-pane-slot:not(:has(.conversation-pane--selected)) { display: none; }
+  .remote-pane-slot:not(.remote-pane-slot--active):not(:has(.conversation-pane--selected)) { display: none; }
   .workspace-explorer { position: fixed; z-index: 10; inset: 0 0 0 auto; display: grid; width: min(67vw, 256px); height: var(--app-viewport-height); min-height: 0; grid-column: auto; grid-row: auto; padding-top: max(14px, env(safe-area-inset-top)); transform: translate3d(105%, 0, 0); visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; box-shadow: -14px 0 40px rgba(0, 0, 0, .4); backface-visibility: hidden; touch-action: pan-y; will-change: transform; }
   .remote-shell--android .workspace-explorer { padding-top: max(14px, calc(var(--native-status-bar-inset) + 14px)); }
   .workspace-file-preview__code, .workspace-file-preview__editor, .workspace-file-preview__editor-highlight { font-size: calc(12px + var(--mobile-font-offset)); line-height: 1.55; }
@@ -1716,7 +1723,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
   :where(:root[data-touch-landscape="true"]) .workspace-resize-handle { display: none; }
   :where(:root[data-touch-landscape="true"]) .remote-workspace { grid-column: 2; }
   :where(:root[data-touch-landscape="true"]) .remote-pane-grid { grid-template-columns: minmax(0, 1fr); }
-  :where(:root[data-touch-landscape="true"]) .remote-pane-slot:not(:has(.conversation-pane--selected)) { display: none; }
+  :where(:root[data-touch-landscape="true"]) .remote-pane-slot:not(.remote-pane-slot--active):not(:has(.conversation-pane--selected)) { display: none; }
   :where(:root[data-touch-landscape="true"]) .pane-close-button { display: none; }
   :where(:root[data-touch-landscape="true"]) .workspace-explorer { grid-column: 3; }
   :where(:root[data-touch-landscape="true"]) .file-change-card__path-mobile { display: block; }
@@ -5746,3 +5753,9 @@ html[lang="en"] .remote-shell--theme-retro .workspace-explorer__header-actions .
 .composer-portal-theme.remote-shell--theme-custom .composer-menu__popover,
 .remote-shell--theme-custom .global-requests::backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .composer-portal-theme.remote-shell--theme-custom .composer-menu__popover { background: var(--custom-theme-surface); }
+
+/* Keep the combined model and reasoning control readable without letting long names dominate the composer. */
+.remote-shell.remote-shell .message-composer__footer .composer-preferences .composer-settings__trigger { min-width: 0; max-width: min(196px, 30vw); }
+@media (max-width: 700px), (pointer: coarse) {
+  .remote-shell.remote-shell .message-composer__footer .composer-preferences .composer-settings__trigger { max-width: min(168px, calc(100vw - 155px)); }
+}

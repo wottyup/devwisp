@@ -97,17 +97,19 @@ function useGlobalUsage(token: string, range: 'all' | 'today', dayKey = '') {
 }
 
 /** Read-only conversation and project totals from the same usage ledger. */
-export function ComposerTokenUsage({ token, threadId, engine, isRunning, conversations }: {
+export function ComposerTokenUsage({ token, threadId, engine, isRunning, conversations, conversationLabel }: {
   token: string
   threadId?: string
   engine: UsageEngine
   isRunning: boolean
   conversations?: UsageConversation[]
+  conversationLabel?: string
 }) {
   useUiLanguage()
   const sourcesKey = conversations ? JSON.stringify(uniqueUsageConversations(conversations)) : ''
   const sources = useMemo<UsageConversation[] | undefined>(() => sourcesKey ? JSON.parse(sourcesKey) : undefined, [sourcesKey])
   const usageEngine = sources ? '' : engine
+  const hasConversation = Boolean(threadId || sources?.length)
   const scope = JSON.stringify([token, usageEngine, threadId ?? '', sourcesKey])
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const dayKey = useUsageDay()
@@ -115,7 +117,7 @@ export function ComposerTokenUsage({ token, threadId, engine, isRunning, convers
   const todaySnapshot = useGlobalUsage(token, 'today', dayKey)
 
   useEffect(() => {
-    if (!threadId || !token) return
+    if (!hasConversation || !token) return
     let active = true
     let pending: AbortController | undefined
     let pushes = 0
@@ -173,29 +175,33 @@ export function ComposerTokenUsage({ token, threadId, engine, isRunning, convers
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [token, threadId, usageEngine, isRunning, scope, sources])
+  }, [token, threadId, usageEngine, isRunning, scope, sources, hasConversation])
 
   const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString(getUiLanguage())
+  const currentLabel = conversationLabel ?? ui('当前对话 Token')
   const renderUsage = (current: Snapshot | null, kind: 'conversation' | 'all' | 'today') => {
     const project = kind !== 'conversation', today = kind === 'today'
     const totals = current?.totals
     const totalTokens = today && totals?.turns === 0 ? 0 : totals?.totalTokens
     const partial = Boolean(totals && ((totals.missingTurns ?? 0) > 0 || (totals.partialTurns ?? 0) > 0 || (totals.activeTurns ?? 0) > 0))
     const title = (current?.failed ? ui('暂时无法读取用量，将自动重试。') : !totals?.turns ? ui('尚无已记录用量；仅统计功能启用后本项目发起的聊天。')
-      : `${uiFormat(today ? '今日全部对话累计 · 输入 {0} · 输出 {1}' : project ? '全部对话累计 · 输入 {0} · 输出 {1}' : '当前对话累计 · 输入 {0} · 输出 {1}', number(totals.inputTokens), number(totals.outputTokens))}${partial ? ` · ${ui('部分轮次尚未提供完整用量')}` : ''} · ${ui('仅统计功能启用后的已回传用量')}`
+      : `${project ? uiFormat(today ? '今日全部对话累计 · 输入 {0} · 输出 {1}' : '全部对话累计 · 输入 {0} · 输出 {1}', number(totals.inputTokens), number(totals.outputTokens))
+        : conversationLabel ? uiFormat('{0} · 输入 {1} · 输出 {2}', currentLabel, number(totals.inputTokens), number(totals.outputTokens))
+          : uiFormat('当前对话累计 · 输入 {0} · 输出 {1}', number(totals.inputTokens), number(totals.outputTokens))}${partial ? ` · ${ui('部分轮次尚未提供完整用量')}` : ''} · ${ui('仅统计功能启用后的已回传用量')}`
     ) + (today ? ` · ${ui('按轮次开始日期汇总，使用当前设备时区。')}` : '') + (!project && sources ? ` · ${ui('关联成员及开发子会话累计，包含会话原有用量。')}` : '')
     return <ComposerUsageDetails key={today ? JSON.stringify([token, dayKey]) : project ? token : scope} token={token} range={today ? 'today' : 'all'} engine={project ? '' : usageEngine} threadId={project ? undefined : threadId} conversations={project ? undefined : sources}
-      description={title} label={`${ui(today ? '今日全部对话 Token 用量' : project ? '全部对话 Token 总用量' : '当前对话 Token 用量')}：${number(totalTokens)}${partial ? ` · ${ui('部分用量')}` : ''}`}>
-      {ui(today ? '今日用量' : project ? '总用量' : '当前对话 Token')}：<span className="composer-token-usage__value">{number(totalTokens)}</span>
+      scopeLabel={project ? undefined : conversationLabel}
+      description={title} label={`${project ? ui(today ? '今日全部对话 Token 用量' : '全部对话 Token 总用量') : conversationLabel ?? ui('当前对话 Token 用量')}：${number(totalTokens)}${partial ? ` · ${ui('部分用量')}` : ''}`}>
+      {project ? ui(today ? '今日用量' : '总用量') : currentLabel}：<span className="composer-token-usage__value">{number(totalTokens)}</span>
     </ComposerUsageDetails>
   }
   return <div className="composer-token-usage">
-    {threadId ? renderUsage(snapshot?.scope === scope ? snapshot : null, 'conversation') : null}
+    {hasConversation ? renderUsage(snapshot?.scope === scope ? snapshot : null, 'conversation') : null}
     <span className="composer-token-usage__aggregate">
       {renderUsage(todaySnapshot, 'today')}
       {renderUsage(projectSnapshot, 'all')}
     </span>
-    {threadId ? <ComposerTokenSpeed key={`speed:${scope}`} token={token} sources={sources ?? [{ engine, threadId }]}
+    {hasConversation ? <ComposerTokenSpeed key={`speed:${scope}`} token={token} sources={sources ?? [{ engine, threadId: threadId! }]}
       isRunning={isRunning} /> : null}
   </div>
 }

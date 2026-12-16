@@ -6,11 +6,12 @@ import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 
 internal enum class ComposerSendMode(val value: String, val title: String, val description: String) {
     BUTTON("button", "按钮发送", "回车换行，点击发送按钮发送。"),
-    ENTER("enter", "回车发送", "回车直接发送；外接键盘 Shift + Enter 换行。"),
+    ENTER("enter", "回车发送", "点键盘上的「发送」提交消息，点输入框里的「换行」另起一行。"),
     ;
 
     companion object {
@@ -41,6 +42,21 @@ internal class ComposerInputView(context: Context) : EditText(context) {
                 true
             }
         }
+    }
+
+    fun insertLineBreak() {
+        if (sendMode != ComposerSendMode.ENTER || !isEnabled || !isShown) return
+        sendOnKeyUp = false
+        requestFocus()
+        val start = selectionStart.takeIf { it >= 0 } ?: text.length
+        val end = selectionEnd.takeIf { it >= 0 } ?: start
+        val wasComposing = composing()
+        if (wasComposing) clearComposingText()
+        text.replace(minOf(start, end), maxOf(start, end), "\n")
+        setSelection(minOf(start, end) + 1)
+        val keyboard = context.getSystemService(InputMethodManager::class.java)
+        if (wasComposing) keyboard?.restartInput(this)
+        keyboard?.showSoftInput(this, 0)
     }
 
     private fun editorOptions(options: Int): Int {

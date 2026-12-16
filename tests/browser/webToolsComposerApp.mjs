@@ -16,7 +16,7 @@ const errors = []
 let browser, server
 let capsFail = false
 const caps = {
-  engines: { codex: { search: false, fetch: false }, 'claude-code': { search: true, fetch: true },
+  engines: { codex: { search: true, fetch: true }, 'claude-code': { search: true, fetch: true },
     'deepseek-harness': { search: true, fetch: true }, antigravity: { search: true, fetch: true } },
   group: { search: false, fetch: false },
 }
@@ -47,11 +47,20 @@ const groupTask = { id: 'group-qa', title: 'Web Tools Group', kind: 'group', sta
   members: { member: { name: 'Group Member', engine: 'claude-code', model: '', threadId: 'claude:group-member' } },
   activeMemberThreads: {}, events: [] }
 
-const switchBtns = (page) => page.locator('.composer-web-tools__switch:visible')
+const switchBtns = (page) => page.locator('.composer-web-tools__switch')
 const searchSwitch = (page) => switchBtns(page).nth(0)
 const fetchSwitch = (page) => switchBtns(page).nth(1)
 const noteText = (page) => page.locator('.composer-web-tools__note:visible').innerText()
-const acceptedValue = (page) => page.locator('.composer-web-tools__accepted-value:visible').innerText()
+const acceptedValue = (page) => page.locator('.composer-web-tools__accepted-value').innerText()
+
+async function openWebTools(page) {
+  if (await searchSwitch(page).isVisible()) return
+  if (!await page.getByRole('tab', { name: '网页工具' }).isVisible()) {
+    await page.locator('.composer-settings__trigger').click()
+  }
+  await page.getByRole('tab', { name: '网页工具' }).click()
+  await searchSwitch(page).waitFor()
+}
 
 async function sendMessage(page, text, direct = false) {
   const input = page.locator('.message-composer input[type="text"], .message-composer textarea').first()
@@ -261,13 +270,9 @@ async function newScenario({ width, thread, secondThread, threadPreferences, def
     socket.onClose(() => sockets.delete(socket))
   })
   await installMockApi(context, state)
-  await page.goto(process.env.DEVWISP_BROWSER_URL || server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
+  await page.goto(process.env.DEVWISP_BROWSER_URL || server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded', timeout: 60000 })
   await page.locator('.message-composer textarea:visible').first().waitFor({ timeout: 8000 })
-  if (thread.engine === 'codex' || thread.engine === 'deepseek-harness' || thread.engine === 'claude-code' || Object.values(group?.members ?? {}).some(member => member.threadId === thread.id)) {
-    await page.locator('.composer-web-tools').waitFor({ state: 'detached', timeout: 8000 })
-  } else {
-    await switchBtns(page).first().waitFor({ state: 'attached', timeout: 8000 })
-  }
+  await switchBtns(page).first().waitFor({ state: 'attached', timeout: 8000 })
   await page.waitForTimeout(400)
   const emit = event => { assert(sockets.size > 0); for (const socket of sockets) socket.send(JSON.stringify(event)) }
   state.emit = emit
@@ -282,7 +287,7 @@ try {
   await writeFile(join(qa, 'package.json'), '{"type":"module"}')
   await writeFile(join(qa, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/app.tsx"></script></body></html>')
   server = await createServer({ configFile: false, root: qa, cacheDir: join(qa, '.vite'), plugins: [react()],
-    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
+    optimizeDeps: { include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [qa, dirname(repo)] } } })
   await server.listen()
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
@@ -307,11 +312,12 @@ try {
     const preview = await newScenario({ width, thread: previewThread, previewFixtures })
     try {
       const { page } = preview, panel = page.locator('.workspace-file-preview-panel')
+      await page.waitForFunction(cwd => document.querySelector('input[aria-label="服务端目录路径"]')?.value === cwd, previewFixtures.cwd)
       const initialTreeReads = preview.state.previewTrees.length
       const treeRootBeforePreview = await page.getByRole('textbox', { name: '服务端目录路径', includeHidden: true }).inputValue()
       assert.equal(treeRootBeforePreview, previewFixtures.cwd)
       const openOperation = async path => {
-        const button = page.locator(`.operation-log button[title=${JSON.stringify(path)}]`).first()
+        const button = page.locator(`.operation-log button[data-tooltip=${JSON.stringify(path)}]`).first()
         await button.waitFor({ state: 'attached' })
         if (!await button.isVisible()) await button.locator('xpath=ancestor::details[1]').locator('summary').click()
         if (width < 600) await button.tap()
@@ -327,13 +333,16 @@ try {
         assert.match(await panel.locator('.workspace-explorer__eyebrow').innerText(), /只读预览/)
         if (width === 1280 && path === previewFixtures.text) {
           const line = panel.locator('.workspace-file-preview__line-content').first()
-          await line.evaluate(element => {
+          await line.click({ button: 'right', trial: true })
+          const position = await line.evaluate(element => {
             const range = document.createRange()
             range.selectNodeContents(element)
             window.getSelection().removeAllRanges()
             window.getSelection().addRange(range)
+            const text = range.getBoundingClientRect()
+            return { x: text.left + text.width / 2, y: text.top + text.height / 2 }
           })
-          await line.click({ button: 'right', position: { x: 8, y: 8 } })
+          await page.mouse.click(position.x, position.y, { button: 'right' })
           const menu = page.locator('.workspace-selection-context-menu')
           await menu.waitFor()
           assert.equal(await menu.locator('.workspace-file-context-menu__name').getAttribute('data-tooltip'), previewFixtures.text)
@@ -373,7 +382,7 @@ try {
       await openOperation('inside.txt')
       const edit = panel.getByRole('button', { name: '编辑', exact: true })
       await edit.waitFor()
-      await page.waitForFunction(() => !document.querySelector('.workspace-file-preview__toolbar button[title="编辑并保存文件"]')?.disabled)
+      await page.waitForFunction(() => !document.querySelector('.workspace-file-preview__toolbar button[data-tooltip="编辑并保存文件"]')?.disabled)
       assert.equal(await edit.isEnabled(), true)
       await edit.click()
       await panel.locator('.workspace-file-preview__editor').fill('Edited internal text.\n')
@@ -404,51 +413,41 @@ try {
   } finally { await codexPreview.context.close() }
 
   if (process.env.DEVWISP_BROWSER_SCENARIO !== 'workspace-preview') {
-  // Claude has native tools: legacy shared selections stay stored but cannot
-  // display controls or affect submit/start/steer when the shared service fails.
+  // Each engine uses the same menu, with no extra buttons in the footer.
   for (const width of [1280, 390]) {
-    const native = await newScenario({ width, thread: { ...claudeNativeThread, slot: 0 }, provider: 'none',
-      capabilitiesUnavailable: true,
-      threadPreferences: { [claudeNativeThread.id]: { claudePermissionMode: 'acceptEdits', webTools: { search: true, fetch: true } } } })
-    try {
-      assert.equal(await native.page.locator('.composer-web-tools').count(), 0)
-      if (width === 1280) {
-        // Bug #1: changing the permission mode must not erase webTools.
-        const permissionTrigger = native.page.getByRole('button', { name: /权限模式/ }).first()
-        await permissionTrigger.click()
-        await native.page.locator('.composer-menu__option').filter({ hasText: '本机默认权限' }).click()
-        await native.page.waitForTimeout(250)
-        const saved = await native.page.evaluate((id) => {
-          const raw = localStorage.getItem('devwisp.thread-composer-preferences')
-          return raw ? JSON.parse(raw)[id] : null
-        }, claudeNativeThread.id)
-        assert.equal(saved.claudePermissionMode, 'default')
-        assert.deepEqual(saved.webTools, { search: true, fetch: true })
-        await native.page.getByRole('button', { name: /Claude 模型/ }).click()
-        await native.page.getByRole('option', { name: 'Claude Sonnet' }).click()
-        await native.page.getByRole('option', { name: 'high', exact: true }).click()
-        await native.page.keyboard.press('Escape')
-        const afterModels = await native.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], claudeNativeThread.id)
-        assert.equal(afterModels.claudeModel, 'sonnet')
-        assert.equal(afterModels.claudeEffort, 'high')
-        assert.deepEqual(afterModels.webTools, { search: true, fetch: true })
-      }
-      await sendMessage(native.page, 'Claude native submit')
-      const submits = native.writes.filter(entry => entry.path.endsWith('/submit'))
-      assert.equal(submits.length, 1)
-      assert.deepEqual(submits[0].body.webTools, { search: false, fetch: false })
-      await sendMessage(native.page, 'Claude native start', true)
-      assert.equal(native.startBodies.length, 1)
-      assert.deepEqual(native.startBodies[0].web_tools, { search: false, fetch: false })
-      startMockTurn(native, 'claude-native-running', { search: false, fetch: false })
-      await sendMessage(native.page, 'Claude native steer', true)
-      assert.equal(native.steerBodies.length, 1)
-      assert.deepEqual(native.steerBodies[0].web_tools, { search: false, fetch: false })
-      const saved = await native.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], claudeNativeThread.id)
-      assert.deepEqual(saved.webTools, { search: true, fetch: true })
-      assert.equal(await native.page.locator('.composer-web-tools').count(), 0)
-      assert.equal(await native.page.locator('.composer-attachment-error').count(), 0)
-    } finally { await native.context.close() }
+    for (const thread of [codexThread, claudeNativeThread, harnessThread]) {
+      const chat = await newScenario({ width, thread: { ...thread, slot: 0 }, provider: 'deepseek' })
+      try {
+        assert.equal(await chat.page.locator('.message-composer__footer .composer-web-tools').count(), 0)
+        await openWebTools(chat.page)
+        assert.equal(await searchSwitch(chat.page).getAttribute('aria-checked'), 'false')
+        await searchSwitch(chat.page).click()
+        const policy = { search: true, fetch: false }
+        if (width === 1280 && thread === claudeNativeThread) {
+          // Model, effort and permission updates must preserve the selected web tools.
+          await chat.page.getByRole('tab', { name: /模型/ }).click()
+          await chat.page.getByRole('button', { name: 'Claude Sonnet', exact: true }).click()
+          await chat.page.getByRole('button', { name: 'high', exact: true }).click()
+          await chat.page.getByRole('button', { name: '自动接受编辑', exact: true }).click()
+          const prefs = await chat.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], thread.id)
+          assert.equal(prefs.claudeModel, 'sonnet')
+          assert.equal(prefs.claudeEffort, 'high')
+          assert.equal(prefs.claudePermissionMode, 'acceptEdits')
+          assert.deepEqual(prefs.webTools, policy)
+        } else {
+          await chat.page.keyboard.press('Escape')
+        }
+        await sendMessage(chat.page, 'Search for documentation')
+        assert.deepEqual(chat.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, policy)
+        await sendMessage(chat.page, 'Search now', true)
+        assert.deepEqual(chat.startBodies[0].web_tools, policy)
+        startMockTurn(chat, 'shared-running', policy)
+        await sendMessage(chat.page, 'Search again', true)
+        assert.deepEqual(chat.steerBodies[0].web_tools, policy)
+        const saved = await chat.page.evaluate(id => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences'))[id], thread.id)
+        assert.deepEqual(saved.webTools, policy)
+      } finally { await chat.context.close() }
+    }
   }
 
   // --- Shared tools remain available in Antigravity, with authoritative history.
@@ -472,6 +471,7 @@ try {
     assert.equal(submits().length, 1)
     assert.deepEqual(submits()[0].body.webTools, { search: false, fetch: true })
     // All-off remains explicit in the queued submission.
+    await openWebTools(shared.page)
     await fetchSwitch(shared.page).click()
     await sendMessage(shared.page, '普通消息')
     await shared.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
@@ -499,6 +499,7 @@ try {
     assert.deepEqual(shared.steerBodies[0].web_tools, { search: false, fetch: false })
     assert.equal(await shared.page.locator('.message-composer textarea').inputValue(), '继续追查')
     shared.state.rejectSteer = false
+    await openWebTools(shared.page)
     await fetchSwitch(shared.page).click()
     await shared.page.locator('.message-composer textarea').press('Control+Enter')
     await shared.page.waitForTimeout(250)
@@ -513,6 +514,7 @@ try {
   capsFail = true
   const fail = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 } })
   try {
+    await openWebTools(fail.page)
     assert.equal(await searchSwitch(fail.page).isEnabled(), false)
     assert.match(await noteText(fail.page), /读取共享工具能力失败/)
     assert.equal(await fail.page.locator('.composer-web-tools__retry').count(), 1)
@@ -535,6 +537,7 @@ try {
     await sendMessage(disabledSelection.page, 'Keep this draft')
     assert.equal(disabledSelection.writes.filter(entry => entry.path.endsWith('/submit')).length, 0)
     assert.equal(await disabledSelection.page.locator('.message-composer textarea:visible').inputValue(), 'Keep this draft')
+    await openWebTools(disabledSelection.page)
     await fetchSwitch(disabledSelection.page).click()
     await disabledSelection.page.locator('.message-composer textarea:visible').press('Enter')
     await disabledSelection.page.waitForTimeout(250)
@@ -547,6 +550,7 @@ try {
     assert.equal(await searchSwitch(ag.page).isEnabled(), true)
     assert.equal(await fetchSwitch(ag.page).isEnabled(), true)
     assert.equal(await switchBtns(ag.page).count(), 2)
+    await openWebTools(ag.page)
     await fetchSwitch(ag.page).click()
     await sendMessage(ag.page, 'Read the page')
     assert.deepEqual(ag.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, { search: false, fetch: true })
@@ -554,63 +558,23 @@ try {
     await ag.context.close()
   }
 
-  // All DeepSeek presets use native tools, even with stale shared preferences
-  // and an unavailable/unconfigured shared service.
-  for (const width of [1280, 390]) {
-    for (const preset of ['standard', 'minimal', 'cordis', 'ptc', 'legacy']) {
-      const harness = await newScenario({ width,
-        thread: { ...harnessThread, turns: sharedThread.turns, deepseekAgentPreset: preset, deepseekAgentPresetLocked: true, slot: 0 },
-        secondThread: width === 1280 && preset === 'standard' ? { ...sharedThread, slot: 1 } : undefined,
-        threadPreferences: {
-          [harnessThread.id]: { webTools: { search: true, fetch: true } },
-          [sharedThread.id]: { webTools: { search: false, fetch: true } },
-        },
-        provider: 'none', capabilitiesUnavailable: true,
-      })
-      try {
-        assert.equal(await harness.page.locator('.composer-web-tools').count(), 0)
-        await sendMessage(harness.page, `Native DeepSeek ${width} ${preset}`)
-        const submits = harness.writes.filter(entry => entry.path.endsWith('/submit'))
-        assert.equal(submits.length, 1)
-        assert.deepEqual(submits[0].body.webTools, { search: false, fetch: false })
-        assert.equal(await harness.page.locator('.message-composer textarea').inputValue(), '')
-        const preferences = await harness.page.evaluate(() => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences')))
-        assert.deepEqual(preferences[harnessThread.id].webTools, { search: true, fetch: true })
-        assert.deepEqual(preferences[sharedThread.id].webTools, { search: false, fetch: true })
-        if (width === 1280 && preset === 'standard') {
-          harness.state.capsFail = false
-          await harness.page.getByRole('tab', { name: 'Antigravity Shared QA' }).click()
-          await fetchSwitch(harness.page).waitFor()
-          assert.equal(await fetchSwitch(harness.page).getAttribute('aria-checked'), 'true')
-          await harness.page.getByRole('tab', { name: 'Harness QA' }).click()
-          await harness.page.locator('.composer-web-tools').waitFor({ state: 'detached' })
-        }
-        await harness.page.reload({ waitUntil: 'domcontentloaded' })
-        await harness.page.locator('.message-composer textarea:visible').first().waitFor()
-        assert.equal(await harness.page.locator('.composer-web-tools').count(), 0)
-      } finally { await harness.context.close() }
-    }
+  // Native conversations still send with the default all-off policy if shared tools are offline.
+  for (const thread of [codexThread, claudeNativeThread, harnessThread]) {
+    const chat = await newScenario({ width: 1280, thread: { ...thread, slot: 0 }, provider: 'none', capabilitiesUnavailable: true })
+    try {
+      await sendMessage(chat.page, 'ordinary message')
+      assert.deepEqual(chat.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, { search: false, fetch: false })
+    } finally { await chat.context.close() }
   }
-
-  const codex = await newScenario({ width: 1280, thread: { ...codexThread, slot: 0 } })
-  try {
-    assert.equal(await codex.page.locator('.composer-web-tools').count(), 0)
-    await sendMessage(codex.page, 'ordinary message')
-    assert.equal('webTools' in codex.writes.find(entry => entry.path.endsWith('/submit')).body, false)
-  } finally { await codex.context.close() }
 
   const noSearch = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 }, provider: 'none' })
   try {
+    await openWebTools(noSearch.page)
     assert.match(await noteText(noSearch.page), /尚未配置/)
+    assert.equal(await searchSwitch(noSearch.page).isEnabled(), false)
     assert.equal(await fetchSwitch(noSearch.page).isEnabled(), true)
-    await searchSwitch(noSearch.page).click()
-    await sendMessage(noSearch.page, 'Search for documentation')
-    assert.equal(noSearch.writes.filter(entry => entry.path.endsWith('/submit')).length, 0)
-    assert.equal(await noSearch.page.locator('.message-composer textarea').inputValue(), 'Search for documentation')
-    await searchSwitch(noSearch.page).click()
     await fetchSwitch(noSearch.page).click()
-    await noSearch.page.locator('.message-composer textarea').press('Enter')
-    await noSearch.page.waitForTimeout(250)
+    await sendMessage(noSearch.page, 'Read a page')
     assert.deepEqual(noSearch.writes.find(entry => entry.path.endsWith('/submit')).body.webTools, { search: false, fetch: true })
   } finally { await noSearch.context.close() }
 
@@ -618,9 +582,10 @@ try {
     defaultPreferences: { webTools: { search: true, fetch: true } } })
   try {
     assert.equal(await fetchSwitch(draft.page).getAttribute('aria-checked'), 'false')
+    await openWebTools(draft.page)
     await fetchSwitch(draft.page).click()
     await draft.page.reload({ waitUntil: 'domcontentloaded' })
-    await fetchSwitch(draft.page).waitFor()
+    await openWebTools(draft.page)
     assert.equal(await fetchSwitch(draft.page).getAttribute('aria-checked'), 'true')
     await sendMessage(draft.page, 'Start from this draft')
     const request = draft.writes.find(entry => entry.path.endsWith('/submit'))
@@ -633,7 +598,8 @@ try {
   const freshThread = await newScenario({ width: 1280, thread: { ...sharedThread, slot: 0 },
     threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
-    await freshThread.page.locator('.composer-new-thread-button:not(.composer-schedule-toggle):visible').click()
+    await freshThread.page.locator('.composer-new-thread-trigger').click()
+    await freshThread.page.locator('.composer-new-thread-fan__item[data-engine="antigravity"]').click()
     await freshThread.page.waitForFunction(() => document.querySelector('.composer-web-tools__switch:nth-child(2)')?.getAttribute('aria-checked') === 'false')
     assert.equal(await fetchSwitch(freshThread.page).getAttribute('aria-checked'), 'false')
     await sendMessage(freshThread.page, 'New thread defaults off')
@@ -652,6 +618,7 @@ try {
     await translated.page.locator('.message-composer textarea').fill('翻译后发送原始策略')
     await translated.page.locator('.message-composer textarea').press('Enter')
     await requested
+    await openWebTools(translated.page)
     await fetchSwitch(translated.page).click()
     release()
     await translated.page.waitForFunction(() => !document.querySelector('.message-composer--running'))
@@ -685,11 +652,14 @@ try {
     const second = await tabs.context.newPage()
     second.on('pageerror', error => errors.push(error.stack || error.message))
     await second.goto(process.env.DEVWISP_BROWSER_URL || server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
-    await fetchSwitch(second).waitFor()
+    await fetchSwitch(second).waitFor({ state: 'attached' })
+    await openWebTools(tabs.page)
     await fetchSwitch(tabs.page).click()
     await second.waitForFunction(() => document.querySelector('.composer-web-tools__switch:nth-child(2)')?.getAttribute('aria-checked') === 'true')
     await second.getByRole('tab', { name: 'Antigravity QA' }).click()
+    await openWebTools(second)
     await fetchSwitch(second).click()
+    await openWebTools(tabs.page)
     await fetchSwitch(tabs.page).click()
     assert.equal(await fetchSwitch(second).getAttribute('aria-checked'), 'true')
     const saved = await tabs.page.evaluate(() => JSON.parse(localStorage.getItem('devwisp.thread-composer-preferences')))
@@ -697,14 +667,13 @@ try {
     assert.deepEqual(saved[antigravityThread.id].webTools, { search: false, fetch: true })
     await tabs.page.reload({ waitUntil: 'domcontentloaded' })
     await second.reload({ waitUntil: 'domcontentloaded' })
-    await fetchSwitch(tabs.page).waitFor()
-    await fetchSwitch(second).waitFor()
+    await fetchSwitch(tabs.page).waitFor({ state: 'attached' })
+    await fetchSwitch(second).waitFor({ state: 'attached' })
     assert.equal(await fetchSwitch(tabs.page).getAttribute('aria-checked'), 'false')
     assert.equal(await fetchSwitch(second).getAttribute('aria-checked'), 'true')
   } finally { await tabs.context.close() }
 
-  // An existing Claude queue entry retains its original policy after the
-  // controls are removed, including text edits and manual delivery conflicts.
+  // A Claude queue entry retains its policy through edits and manual delivery conflicts.
   const queued = await newScenario({ width: 1280, thread: { ...claudeNativeThread, slot: 0 },
     initialQueue: [{ id: 'legacy-queued-policy', text: 'Queued policy snapshot', images: [], documents: [],
       webTools: { search: false, fetch: true }, deliveryState: 'pending' }],
@@ -838,6 +807,7 @@ try {
   for (const theme of ['dark', 'light', 'warm', 'custom', 'retro', 'pixel', 'chinese-retro']) {
     const mobile = await newScenario({ width: 390, theme, thread: { ...sharedThread, slot: 0 } })
     try {
+      await openWebTools(mobile.page)
       const search = searchSwitch(mobile.page), fetch = fetchSwitch(mobile.page)
       const searchBox = await search.boundingBox(), fetchBox = await fetch.boundingBox()
       assert.ok(searchBox && fetchBox && searchBox.x >= 0 && fetchBox.x >= 0

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -11,6 +12,7 @@ import { startAnnotationApiMock } from '../features/composer/annotationApiMock.m
 
 const { chromium } = await import(process.env.DEVWISP_PLAYWRIGHT_MODULE || 'playwright')
 const root = resolve(import.meta.dirname, '../..')
+const baseUiRequire = createRequire(createRequire(import.meta.url).resolve('@base-ui/react'))
 const temp = await mkdtemp(join(tmpdir(), 'devwisp-workspace-drawer-'))
 const entries = [{ name: 'docs', path: 'docs', kind: 'directory' }, ...Array.from({ length: 80 }, (_, i) => ({ name: `example-${i}.ts`, path: `example-${i}.ts`, kind: 'file', size: 25 }))]
 const errors = [], results = []
@@ -76,8 +78,9 @@ try {
   await until(async () => { try { return (await fetch(endpoints.api + '/api/v1/workbench/context', { headers: { Authorization: 'Bearer s0-test' } })).ok } catch { return false } }, 'fixture ready')
   const build = process.env.DEVWISP_BROWSER_BUILD_DIR
   server = await createServer({ root: build || root, configFile: false, cacheDir: join(temp, 'vite'), plugins: build ? [] : [react(), tailwindcss()],
+    resolve: { alias: { 'use-sync-external-store': dirname(baseUiRequire.resolve('use-sync-external-store/package.json')) } },
     server: { host: '127.0.0.1', port: 0, watch: null, fs: { allow: [root, ...(build ? [build] : []), '/mnt/data/code/node_modules'] }, proxy: { '/api/v1/execution': endpoints.api, '/api/v1/workbench': endpoints.api, '/api': api.origin } },
-    optimizeDeps: { noDiscovery: true, include: build ? [] : ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base', '@animate-ui/react/primitives/base-ui/drawer'] },
+    optimizeDeps: { noDiscovery: true, include: build ? [] : ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'qrcode', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base', '@animate-ui/react/primitives/base-ui/drawer', 'use-sync-external-store/shim', 'use-sync-external-store/shim/with-selector'] },
   })
   await server.listen()
   browser = await chromium.launch({ headless: true, executablePath: process.env.DEVWISP_CHROMIUM_EXECUTABLE, args: ['--no-sandbox', '--no-proxy-server'] })
@@ -97,7 +100,11 @@ try {
     await context.routeWebSocket('**/api/v1/codex/ws*', socket => socket.onMessage(raw => {
       if (JSON.parse(String(raw)).type === 'codex.client.hello') socket.send(JSON.stringify({ type: 'connection', available: true, connected: true, workspace: project, threadSubscriptions: true }))
     }))
-    const page = await context.newPage(); page.setDefaultTimeout(15000); page.on('pageerror', error => errors.push(error.message))
+    const page = await context.newPage(); page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(60000); page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/api/v1/watchdog', route => route.fulfill({ json: {
+      settings: { enabled: false, until: null }, running: false, events: [],
+    } }))
+    await page.route('**/api/v1/workgroups', route => route.fulfill({ json: [] }))
     await page.route('**/api/v1/codex/workspace/**', async route => {
       const url = new URL(route.request().url()), path = url.searchParams.get('path') || ''
       if (url.pathname.endsWith('/tree')) return route.fulfill({ json: { cwd: project, path, entries: path === 'docs' ? [{ name: 'readme.md', path: 'docs/readme.md', kind: 'file', size: 10 }] : entries, nextOffset: null, truncated: false } })
@@ -106,13 +113,19 @@ try {
       return route.abort()
     })
     await page.goto(server.resolvedUrls.local[0] + (build ? '' : 'tests/features/workbench/app.html'))
-    await page.locator('.message-composer textarea:visible').waitFor()
+    await page.locator('.message-composer textarea:visible').waitFor().catch(async error => {
+      console.error('Workspace drawer startup:', JSON.stringify({ errors, body: (await page.locator('body').innerText()).slice(0, 2000), output }))
+      throw error
+    })
     return { page, context }
   }
   const { page, context } = await open()
   const explorer = page.locator('#workspace-explorer-panel'), drawer = page.getByRole('dialog', { name: '文件浏览器', exact: true })
   const trigger = page.getByRole('button', { name: '打开文件浮窗', exact: true })
-  await explorer.getByRole('button', { name: 'docs', exact: true }).waitFor()
+  await explorer.getByRole('button', { name: 'docs', exact: true }).waitFor().catch(async error => {
+    console.error('Workspace sidebar:', JSON.stringify({ errors, body: (await page.locator('body').innerText()).slice(0, 3000) }))
+    throw error
+  })
   assert.equal(await drawer.count(), 0, 'docked sidebar is not a dialog')
   assert.equal(await page.getByRole('button', { name: '开发工具', exact: true }).count(), 0)
   assert.equal(await page.locator('#workbench-tools-dialog').count(), 0)

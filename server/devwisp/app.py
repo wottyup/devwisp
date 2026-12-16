@@ -62,6 +62,10 @@ from .codex_app_server import (
     CodexThreadNotFoundError,
 )
 from .shared_state import QueueConflictError, SharedQueueService, SharedStateStore
+from .features.workgroups.routes import router as workgroup_router
+from .features.workgroups.service import Workgroups
+from .features.agent_providers.service import AgentError, AgentProviders
+from .features.agent_providers.routes import router as agent_provider_router
 from .project_addresses import install_project_addresses
 from .mcp_approvals import MCPApprovalError, MCPApprovalNotFoundError, MCPApprovalStore
 from .ssh_mcp_settings import SshMcpSettingsError, SshMcpSettingsStore
@@ -78,6 +82,7 @@ from .translation import TranslationError, TranslationService
 from .codex_proxy_usage import CodexProxyUsageError, fetch_usage as fetch_codex_proxy_usage
 from .new_api_usage import NewAPIUsageError, fetch_usage as fetch_new_api_usage
 from .local_usage import LocalUsageStore
+from .codex_web_tools import CodexWebTools
 from .web_tools import WebToolsService
 from .web_tools_api import install_web_tools
 from .web_tools_mcp import WebToolsBroker
@@ -1980,6 +1985,7 @@ def create_app(
             await antigravity.record_web_tool_activity(event)
 
     web_tools_broker = WebToolsBroker(web_tools, on_activity=record_web_tool_activity)
+    app_server.web_tools = CodexWebTools(web_tools_broker, shared_state)
     claude_code.enable_web_tools(web_tools_broker)
     deepseek.enable_web_tools(web_tools_broker)
     antigravity.enable_web_tools(web_tools_broker)
@@ -2004,7 +2010,7 @@ def create_app(
 
     def validate_web_policy(thread_id: str, policy: WebToolsPolicy | dict | None, *,
                             preset: str | None = None, check_preset: bool = False) -> None:
-        if enabled(policy) and not (is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+        if enabled(policy) and thread_id.startswith('collaboration:'):
             raise HTTPException(status_code=422, detail='当前引擎暂不支持 DevWisp 共享网页工具。')
         if enabled(policy) and check_preset and is_deepseek_thread_id(thread_id):
             if reason := deepseek.web_tools_restriction(thread_id, preset):
@@ -2107,16 +2113,22 @@ def create_app(
         if steer:
             result = await deliver_codex_steer(thread_id, SteerRequest(
                 prompt=payload["requestText"], images=images, pdf_attachments=pdf_ids, request_id=payload["id"],
+                **({'web_tools': payload['webTools']} if 'webTools' in payload else {}),
             ))
         else:
             result = await deliver_codex_start(thread_id, TurnRequest(
                 prompt=payload["requestText"], images=images, pdf_attachments=pdf_ids,
                 model=payload.get("model"), effort=payload.get("effort"),
                 approval_policy=payload.get("approvalPolicy"), request_id=payload["id"],
+                **({'web_tools': payload['webTools']} if 'webTools' in payload else {}),
             ))
         return result.get("turn_id")
 
     shared_queue = SharedQueueService(shared_state, app_server, send_queued_turn, claude_code, translation.translate, deepseek=deepseek, antigravity=antigravity)
+    workgroups = Workgroups(shared_queue)
+    agent_database = shared_state.connection.execute("PRAGMA database_list").fetchone()[2]
+    agent_providers = AgentProviders(shared_state.connection, (Path(agent_database).parent if agent_database else Path(workspace)) / "agent-credentials")
+    workgroups.agent_providers = agent_providers
     workspace_download_tickets: dict[str, tuple[Path, str, float]] = {}
 
     def paused_thread_view(thread_id: str, thread: dict[str, Any]) -> dict[str, Any]:
@@ -2175,10 +2187,14 @@ def create_app(
         image_reaper = asyncio.create_task(reap_expired_message_images())
         terminal_reaper = asyncio.create_task(reap_tmux_terminal_sessions())
         shared_queue.start()
+        await workgroups.start()
+        await agent_providers.start()
         await workbench.start(app_server)
+        await watchdog_bridge.start()
         try:
             yield
         finally:
+            await watchdog_bridge.close()
             image_reaper.cancel()
             with suppress(asyncio.CancelledError):
                 await image_reaper
@@ -2186,6 +2202,8 @@ def create_app(
             with suppress(asyncio.CancelledError):
                 await terminal_reaper
             await workbench.close()
+            await workgroups.close()
+            await agent_providers.close()
             await shared_queue.close()
             await antigravity.close()
             await deepseek.close()
@@ -2228,6 +2246,15 @@ def create_app(
     app.state.shared_state = shared_state
     app.state.project_addresses = install_project_addresses(app, shared_state.connection)
     app.state.shared_queue = shared_queue
+    app.state.workgroups = workgroups
+    app.include_router(workgroup_router(workgroups))
+    app.state.agent_providers = agent_providers
+    app.include_router(agent_provider_router(agent_providers))
+
+    @app.exception_handler(AgentError)
+    async def agent_error(_request: Request, error: AgentError):
+        return JSONResponse({"error": {"code": error.code, "message": str(error), "retryable": error.retryable}},
+                            status_code=error.status, headers={"Cache-Control": "no-store"})
     app.state.mcp_approvals = mcp_approvals
     app.state.ssh_mcp_settings = ssh_mcp_settings
     app.state.terminal_handoff = terminal_handoff
@@ -3137,6 +3164,17 @@ def create_app(
     async def read_queued_messages(thread_id: str) -> dict[str, Any]:
         return {"queue": shared_state.queue(thread_id), "paused": shared_state.is_paused(thread_id)}
 
+    @app.get("/api/v1/codex/queue/{thread_id}/delivery/{message_id}")
+    async def read_message_delivery(thread_id: str, message_id: str) -> dict[str, Any]:
+        if shared_state.was_delivered(thread_id, message_id):
+            return {"state": "sent"}
+        message = next((item for item in shared_state.queue(thread_id) if item["id"] == message_id), None)
+        if message is None:
+            return {"state": "missing"}
+        # Recovery must stay small even when the queue contains large attachments.
+        fields = ("id", "deliveryState", "sendAttempt", "editing", "blockedReason", "webTools")
+        return {"state": "queued", "message": {key: message[key] for key in fields if key in message}}
+
     def queue_payload(thread_id: str, body: QueuedMessageRequest) -> dict:
         payload = body.model_dump(exclude_none=True)
         validate_web_policy(thread_id, payload.get('webTools'), preset=payload.get('deepseekAgentPreset'), check_preset=True)
@@ -3424,6 +3462,7 @@ def create_app(
                 body.effort.strip() or None if body.effort else None,
                 body.approval_policy,
                 cwd,
+                **({'web_tools': body.web_tools.model_dump(), 'request_id': body.request_id} if body.web_tools else {}),
             )
             turn = result.get("turn", {})
             turn_id = turn.get("id") if isinstance(turn, dict) else None
@@ -3444,7 +3483,10 @@ def create_app(
         )
         try:
             turn_prompt = prompt_with_original_pdfs(body.prompt.strip(), body.pdf_attachments, pdf_attachments)
-            result = await app_server.steer_turn(thread_id, turn_prompt, image_paths)
+            result = await app_server.steer_turn(
+                thread_id, turn_prompt, image_paths,
+                **({'web_tools': body.web_tools.model_dump()} if body.web_tools else {}),
+            )
             turn_id = result.get("turnId")
             if not isinstance(turn_id, str):
                 turn = result.get("turn")
@@ -3546,13 +3588,14 @@ def create_app(
         interrupted_turn_id = body.get("interrupted_turn_id") if body else None
         if interrupted_turn_id is not None and (not isinstance(interrupted_turn_id, str) or not interrupted_turn_id.strip() or len(interrupted_turn_id) > 512):
             raise HTTPException(status_code=422, detail="中断回复编号无效。")
+        payload = None
         if body is not None and 'webTools' in body:
             try:
                 policy = WebToolsPolicy.model_validate(body['webTools'])
             except ValidationError as error:
                 raise HTTPException(status_code=422, detail='网页工具策略无效。') from error
             validate_web_policy(thread_id, policy, preset=body.get('deepseekAgentPreset'), check_preset=True)
-        payload = None
+            payload = {'webTools': policy.model_dump()}
         if is_local_thread(thread_id):
             try:
                 payload = QueuedMessageRequest.model_validate(body).model_dump(exclude_none=True)
@@ -3621,7 +3664,7 @@ def create_app(
                 body,
                 lambda: run_direct_delivery(thread_id, body.direct, steer),
             )
-        except CodexNoActiveTurnError as error:
+        except (CodexNoActiveTurnError, CodexThreadBusyError) as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         except CodexRuntimeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
@@ -3912,4 +3955,9 @@ def create_app(
     workbench = WorkbenchService(state_path.parent / "workbench", auth, configured_workspace, read_thread, index_threads, shared_state.translated_user_messages)
     workbench.mount(app)
     app.state.workbench = workbench
+    from .features.watchdog.bridge import Bridge as WatchdogBridge
+    watchdog_directory = Path(os.environ.get("DEVWISP_WATCHDOG_DIR") or state_path.parent / "watchdog").expanduser()
+    watchdog_bridge = WatchdogBridge(watchdog_directory, workgroups, shared_queue, workbench.execution)
+    app.state.watchdog = watchdog_bridge
+    app.include_router(watchdog_bridge.router())
     return app

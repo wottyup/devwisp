@@ -318,7 +318,7 @@ class AntigravityWebToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(capabilities['engines']['antigravity'], {'search': True, 'fetch': True})
         self.assertEqual(capabilities['engines']['claude-code'], {'search': True, 'fetch': True})
         self.assertEqual(capabilities['engines']['deepseek-harness'], {'search': True, 'fetch': True})
-        self.assertEqual(capabilities['engines']['codex'], {'search': False, 'fetch': False})
+        self.assertEqual(capabilities['engines']['codex'], {'search': True, 'fetch': True})
         self.assertNotIn('group', capabilities)
         thread = await self.new_thread()
         endpoint = f'/api/v1/codex/threads/{thread}'

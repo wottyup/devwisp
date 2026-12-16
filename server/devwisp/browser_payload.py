@@ -55,7 +55,7 @@ def _operation_paths(value: Any, depth: int = 0) -> list[dict[str, str]]:
 
 
 def browser_changes(changes: Any) -> Any:
-    fields = ("path", "filePath", "filename", "move_path", "movePath", "kind", "type",
+    fields = ("path", "filePath", "filename", "oldPath", "newPath", "move_path", "movePath", "kind", "type", "contentVerified",
               "diff", "patch", "unified_diff", "unifiedDiff", "additions", "deletions")
     if isinstance(changes, list):
         return [_pick(change, fields) if isinstance(change, dict) else change for change in changes]

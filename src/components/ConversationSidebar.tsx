@@ -1,5 +1,5 @@
-import { BookOpen, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, ListFilter, LoaderCircle, MoreHorizontal, Pin, Search, Settings2, Trash2, X } from './common/Icons'
-import type { Dispatch, RefObject, SetStateAction } from 'react'
+import { BookOpen, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, ListFilter, LoaderCircle, MoreHorizontal, Pin, Search, Settings2, Trash2, UsersRound, X } from './common/Icons'
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react'
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import type { DevWispController } from '../hooks/useDevWisp'
 import { threadIsRunning, type SelectThreadOptions } from '../hooks/useDevWisp'
@@ -9,15 +9,26 @@ import type { SidebarChatShortcuts } from '../lib/sidebarChatShortcuts'
 import { formatSidebarChatShortcut } from '../lib/sidebarChatShortcuts'
 import { type ThemePreferences } from '../lib/themePreferences'
 import { ui, uiFormat } from '../lib/uiLanguage'
+import { groupSidebarWorkgroupMembers, sidebarThreadSection, sidebarWorkgroupMemberThreadIds } from '../lib/sidebarThreadGroups.mjs'
 import { EngineBrandIcon, engineLabel, scheduleReplyBreatheSync, syncReplyBreatheOnMount, titleOf } from './chatShared'
 import { type ChatEngine } from './chatTypes'
 import { NewChatMenu } from './NewChatMenu'
 import { ChatCompletionIndicator } from './ChatCompletionIndicator'
 import { ConversationNavigation } from '../features/navigation/ConversationNavigation'
 import type { NavigationHost } from '../features/navigation/CommandPalette'
+import type { Group, Member } from '../features/workgroups/client'
+import '../features/workgroups/GroupMembers.css'
 
 export interface ConversationSidebarProps {
   navigation?: NavigationHost
+  groupNavigation?: ReactNode
+  watchdog?: ReactNode
+  groups?: Group[]
+  allSidebarThreads?: CodexThread[]
+  onPreviewGroupMember?: (member: Member) => void
+  pinnedThreadIds?: ReadonlySet<string>
+  groupOpen?: boolean
+  groupCount?: number
 
   activeRemote: Pick<DevWispController, 'handedOff' | 'connection' | 'loadingHistory'>
   androidEndpointBridgeAvailable: boolean
@@ -107,6 +118,14 @@ export interface ConversationSidebarProps {
 
 export function ConversationSidebar({
   navigation,
+  groupNavigation,
+  watchdog,
+  groups = [],
+  allSidebarThreads,
+  onPreviewGroupMember,
+  pinnedThreadIds,
+  groupOpen,
+  groupCount = 0,
   activeRemote,
   androidEndpointBridgeAvailable,
   attentionEngineStatus,
@@ -187,9 +206,37 @@ export function ConversationSidebar({
 }: ConversationSidebarProps) {
   const [newChatModePickerOpen, setNewChatModePickerOpen] = useState(false)
   const [newChatModePickerCreating, setNewChatModePickerCreating] = useState(false)
+  const [workgroupMembersExpanded, setWorkgroupMembersExpanded] = useState(false)
   const newChatModePickerPending = useRef(false)
   const newChatModePickerId = 'sidebar-new-chat-engine-options'
   const tooltipEnabled = sidebarCollapsed && !mobileSinglePane && themePreferences.theme !== 'retro' && !threadContextMenu
+  const pinnedSection = groupedSidebarThreads.find(section => section.label === '置顶')
+  const inferredPinnedThreads = pinnedSection?.threads.length
+    ? pinnedSection.threads
+    : visibleSidebarThreads.slice(0, pinnedSection?.count ?? 0)
+  const effectivePinnedThreadIds = pinnedThreadIds ?? new Set(inferredPinnedThreads.map(thread => thread.id))
+  const memberThreads = allSidebarThreads ?? visibleSidebarThreads
+  const workgroupMembers = groupSidebarWorkgroupMembers(groups, memberThreads, {
+    search: normalizedSidebarSearch,
+    engineFilter: sidebarEngineFilter,
+    pinnedThreadIds: effectivePinnedThreadIds,
+  })
+  const workgroupMemberThreadIds = sidebarWorkgroupMemberThreadIds(groups, memberThreads)
+  const sidebarThreadSections = groupedSidebarThreads.map(section => {
+    const hiddenCount = sidebarSelectionMode ? 0 : visibleSidebarThreads.filter(thread => workgroupMemberThreadIds.has(thread.id)
+      && sidebarThreadSection(thread, effectivePinnedThreadIds) === section.label).length
+    return {
+      ...section,
+      count: Math.max(0, section.count - hiddenCount),
+      threads: sidebarSelectionMode ? section.threads : section.threads.filter(thread => !workgroupMemberThreadIds.has(thread.id)),
+    }
+  }).filter(section => section.count > 0)
+  const expandedWorkgroupMembers = workgroupMembersExpanded || Boolean(normalizedSidebarSearch)
+  const workgroupMemberIds = new Set(workgroupMembers.threadIds)
+  const sidebarItemCount = new Set([
+    ...visibleSidebarThreads.filter(thread => !workgroupMemberThreadIds.has(thread.id)).map(thread => thread.id),
+    ...workgroupMemberIds,
+  ]).size + groupCount
 
   useEffect(() => {
     if (sidebarCollapsed || mobileSinglePane && !sidebarOpen) setNewChatModePickerOpen(false)
@@ -284,7 +331,7 @@ export function ConversationSidebar({
         <div className="sidebar-selection-bar__actions"><button type="button" onClick={() => void pinSelectedSidebarThreads()} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}>{sidebarSelectionBusy ? <LoaderCircle className="spin" size={14} /> : <Pin size={14} />}{ui("置顶")}</button><button className="sidebar-selection-bar__delete" type="button" onClick={startBulkThreadDelete} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}><Trash2 size={14} />{ui("删除")}</button></div>
       </div> : (
         <div className="thread-list-heading" data-tooltip={uiFormat("上一条：{0}；下一条：{1}", formatSidebarChatShortcut(sidebarChatShortcuts.previous), formatSidebarChatShortcut(sidebarChatShortcuts.next))}>
-          <span>{normalizedSidebarSearch ? ui('搜索结果') : (ui('聊天记录'))}<small className="thread-list-heading__count">{visibleSidebarThreads.length}</small></span>
+          <span>{normalizedSidebarSearch ? ui('搜索结果') : (ui('聊天记录'))}<small className="thread-list-heading__count">{sidebarItemCount}</small></span>
           <div className="thread-list-heading__actions">
             {sidebarHasFilter ? (
               <button
@@ -304,7 +351,49 @@ export function ConversationSidebar({
       )}
 
       <nav className="thread-list">
-        {groupedSidebarThreads.map((section) => <Fragment key={section.label}>
+        {!sidebarSelectionMode && groupNavigation}
+        {!sidebarSelectionMode && workgroupMembers.groups.length > 0 ? <section className={'sidebar-workgroup-members' + (expandedWorkgroupMembers ? ' sidebar-workgroup-members--expanded' : '')}>
+          <button className="sidebar-workgroup-members__summary" type="button" aria-expanded={expandedWorkgroupMembers}
+            aria-label={uiFormat('群成员 {0} 人，对话 {1} 个', workgroupMembers.memberCount, workgroupMembers.conversationCount)}
+            data-tooltip={sidebarCollapsed ? uiFormat('群成员 {0} 人 · 对话 {1} 个', workgroupMembers.memberCount, workgroupMembers.conversationCount) : undefined}
+            onClick={() => {
+              if (sidebarCollapsed) {
+                setSidebarCollapsed(false)
+                setWorkgroupMembersExpanded(true)
+              } else setWorkgroupMembersExpanded(expanded => !expanded)
+            }}>
+            <UsersRound size={15} aria-hidden="true" />
+            <span className="sidebar-workgroup-members__summary-copy"><strong>{ui('群聊成员')}</strong><small>{uiFormat('{0} 位成员 · {1} 个单聊', workgroupMembers.memberCount, workgroupMembers.conversationCount)}</small></span>
+            <ChevronDown className="sidebar-workgroup-members__chevron" size={13} aria-hidden="true" />
+          </button>
+          {expandedWorkgroupMembers ? <div className="sidebar-workgroup-members__list">
+            {workgroupMembers.groups.map(group => <section className="sidebar-workgroup-members__group" key={group.id}>
+              <div className="sidebar-workgroup-members__group-heading">
+                <strong title={group.historical ? ui(group.name) : group.name}>{group.historical ? ui(group.name) : group.name}</strong>
+                <small>{uiFormat('{0} 位成员 · {1} 个单聊', group.memberCount, group.conversationCount)}</small>
+              </div>
+              {group.members.map(({ member, thread, pinned }) => {
+                const paneIndex = paneIndexForThread(thread.id)
+                const threadRemote = paneIndex === undefined ? null : remotes[paneIndex]
+                const isReplying = threadRemote
+                  ? threadRemote.isRunning || threadRemote.runningTurnId !== null || threadRemote.messages.at(-1)?.streaming === true
+                  : threadIsRunning(thread)
+                const isActive = !groupOpen && !sidebarSelectionMode && paneIndex === selectedPaneIndex
+                return <button className={'sidebar-workgroup-member' + (isActive ? ' sidebar-workgroup-member--active' : '') + (isReplying ? ' sidebar-workgroup-member--replying' : '')}
+                  type="button" key={`${group.id}:${member.threadId}`} data-thread-id={member.threadId}
+                  aria-label={uiFormat('{0}，{1}', member.name, titleOf(thread))}
+                  aria-current={isActive ? 'page' : undefined} aria-description={isReplying ? ui('正在回复') : undefined}
+                  onClick={() => onPreviewGroupMember ? onPreviewGroupMember(member) : void selectThread(thread, { refreshHistory: true })}>
+                  <span className="sidebar-workgroup-member__icon"><EngineBrandIcon engine={member.engine} size={14} /></span>
+                  <span className="sidebar-workgroup-member__copy"><strong>{member.name}</strong><small>{titleOf(thread)}</small></span>
+                  {pinned ? <Pin size={12} className="sidebar-workgroup-member__pin" aria-label={ui('已置顶')} /> : null}
+                  {isReplying ? <i className="sidebar-workgroup-member__running" aria-label={ui('正在回复')} /> : null}
+                </button>
+              })}
+            </section>)}
+          </div> : null}
+        </section> : null}
+        {sidebarThreadSections.map((section) => <Fragment key={section.label}>
           {(section.label === '置顶')
             ? <button type="button" className="thread-list__section thread-list__section-toggle" aria-expanded={!section.collapsed}
               disabled={Boolean(normalizedSidebarSearch)}
@@ -319,7 +408,7 @@ export function ConversationSidebar({
             const isReplying = (threadRemote
               ? threadRemote.isRunning || threadRemote.runningTurnId !== null || threadRemote.messages.at(-1)?.streaming === true
               : threadIsRunning(thread))
-            const isActive = !sidebarSelectionMode && (paneIndex === selectedPaneIndex)
+            const isActive = !groupOpen && !sidebarSelectionMode && (paneIndex === selectedPaneIndex)
             const isSelected = sidebarSelectionMode && selectedSidebarThreadIds.has(thread.id)
             const hasScheduledMessage = scheduledThreadIds.has(thread.id)
             const threadEngine = thread.engine ?? 'codex'
@@ -371,7 +460,7 @@ export function ConversationSidebar({
             )
           })}
         </Fragment>)}
-        {visibleSidebarThreads.length === 0 && !remote0.loadingHistory ? <>
+        {sidebarItemCount === 0 && !remote0.loadingHistory ? <>
           <p className="thread-list__empty">{sidebarHasActiveFilter ? ui('没有找到匹配的对话') : ui('还没有聊天记录')}</p>
           </> : null}
         {remote0.loadingHistory && visibleSidebarThreads.length === 0 ? <p className="thread-list__empty"><LoaderCircle className="spin" size={14} />{ui("读取对话中")}</p> : null}
@@ -397,6 +486,7 @@ export function ConversationSidebar({
         </div>
       </div>
       <footer className="remote-sidebar__footer">
+        {watchdog}
         {sidebarStatusesExpanded && !sidebarCollapsed ? (
           <div className="remote-sidebar__engine-statuses" role="group" aria-label={ui("引擎状态")}>
             {sidebarEngineStatuses.map((status) => (

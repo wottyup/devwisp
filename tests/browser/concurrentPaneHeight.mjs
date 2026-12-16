@@ -29,6 +29,7 @@ try {
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     page.on('pageerror', error => errors.push(error.stack || error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     const indexes = Array.from({ length: scenario.count }, (_, i) => i)
     const threads = indexes.map(index => ({ id: `height-${index}`, name: `Window ${index + 1}`,
       engine: 'codex', cwd: '/qa', status: { type: 'idle' } }))
@@ -67,6 +68,10 @@ try {
         else if (path.endsWith('/models')) json = [{ id: 'qa-height-model', model: 'qa-height-model', displayName: 'QA model',
           isDefault: true, defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]
         else if (path.endsWith('/codex/status')) json = { available: true, connected: true, workspace: '/qa' }
+        else if (path.endsWith('/watchdog')) json = { revision: 0,
+          settings: { instanceId: null, paused: true, until: null, timezone: 'UTC', briefingTime: '08:00', targets: [] },
+          events: [], before: null, lastCheckAt: null, nextCheckAt: null, lastSuccessAt: null, stale: true, attention: 0,
+          error: null, observations: [], briefings: [] }
         else if (/\/(claude|deepseek|antigravity)\/status$/.test(path)) json = { available: false, models: [] }
         else if (path.endsWith('/pins')) json = { thread_ids: [] }
         else if (path.endsWith('/mcp/approvals')) json = { approvals: [] }
@@ -84,16 +89,20 @@ try {
     })
     const geometry = () => page.evaluate(() => {
       const box = element => { const r = element.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, width: r.width } }
-      const workspace = document.querySelector('.remote-workspace:not([hidden])')
+      const workspace = document.querySelector('.remote-workspace--shared-composer:not([hidden])')
+      if (!workspace) return { error: 'shared composer workspace is missing', workspaces: [...document.querySelectorAll('.remote-workspace')].map(element => element.className) }
       const grid = workspace.querySelector(':scope > .remote-pane-grid')
+      const dock = workspace.querySelector(':scope > .shared-chat-composer')
+      if (!grid || !dock) return { error: 'workspace grid or shared composer dock is missing', workspace: workspace.className, children: [...workspace.children].map(element => element.className) }
       return { viewportHeight: innerHeight, workspace: box(workspace), grid: box(grid), rows: getComputedStyle(grid).gridTemplateRows,
-        dock: box(workspace.querySelector(':scope > .shared-chat-composer')),
+        dock: box(dock),
         panes: [...grid.querySelectorAll(':scope > .remote-pane-slot')].filter(e => e.getClientRects().length).map(slot => ({
           slot: box(slot), pane: box(slot.querySelector(':scope > .conversation-pane')),
         })) }
     })
     const assertHeight = async state => {
       const g = await geometry()
+      assert.ok(!g.error, `${state}: ${g.error ?? ''} ${JSON.stringify(g)}`)
       assert.ok(g.grid.height > g.viewportHeight / 2, `${state}: conversation area fills the available viewport: ${JSON.stringify(g)}`)
       assert.ok(Math.abs(g.grid.bottom - g.dock.top) <= 1, `${state}: grid reaches the composer`)
       assert.ok(g.dock.bottom <= g.viewportHeight + 1, `${state}: composer stays inside the viewport`)
@@ -143,6 +152,7 @@ try {
       console.log('PASS', checks.at(-1))
     } catch (error) {
       console.error(JSON.stringify({ scenario, geometry: await geometry(), errors }, null, 2))
+      console.error('Rendered application:', await page.locator('#root').evaluate(element => element.innerHTML.slice(0, 3500)).catch(() => 'root unavailable'))
       if (process.env.DEVWISP_PANE_HEIGHT_REPORT_DIR) {
         await mkdir(process.env.DEVWISP_PANE_HEIGHT_REPORT_DIR, { recursive: true })
         await page.screenshot({ path: join(process.env.DEVWISP_PANE_HEIGHT_REPORT_DIR, `height-${scenario.count}-${scenario.width}.png`) })

@@ -1788,12 +1788,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   const queuedTurnStartsInFlight = useRef(new Set<string>())
   const queuedTurnSteersInFlight = useRef(new Set<string>())
   const pendingTurnDeliveries = useRef(new Map<string, PendingTurnDelivery>())
+  const unconfirmedSubmissions = useRef(new Map<string, QueuedTurnPayload>())
   const editingQueuedMessageByThread = useRef<Record<string, string>>({})
   const editingQueuedMessageThreadById = useRef(new Map<string, string>())
   const queuedEditLeases = useRef(new Map<string, symbol>())
   const deferredQueueAdvanceAfterEdit = useRef(new Set<string>())
 
   useEffect(() => {
+    unconfirmedSubmissions.current.clear()
     if (!sharedQueueAuthoritative) return
     const timer = window.setInterval(() => {
       for (const [messageId, threadId] of editingQueuedMessageThreadById.current) {
@@ -2456,6 +2458,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
     setServerQueuedMessagesByThread(nextServerQueues)
     serverQueueFetchVersion.current.set(threadId, (serverQueueFetchVersion.current.get(threadId) ?? 0) + 1)
     pendingServerQueueRemovals.current.delete(threadId)
+    unconfirmedSubmissions.current.delete(threadId)
     queuedTurnStartsInFlight.current.delete(threadId)
     queuedTurnSteersInFlight.current.delete(threadId)
     deferredQueueAdvanceAfterEdit.current.delete(threadId)
@@ -3912,6 +3915,14 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
   }, [enabled, refreshClaudePermissions, refreshDeepseekQuestions])
 
   const handleEvent = useCallback((event: RemoteEvent) => {
+    if (event.type === 'workgroups.progress' || event.type === 'workgroups.detail') {
+      if (persistActiveThread) window.dispatchEvent(new Event(`devwisp:${event.type}:${event.id}`))
+      return
+    }
+    if (persistActiveThread && (event.type === 'workgroups.changed' || (event.type === 'connection' && event.connected))) {
+      window.dispatchEvent(new Event('devwisp:workgroups-changed'))
+    }
+    if (event.type === 'workgroups.changed') return
     if (handedOffRef.current && event.type !== 'connection'
       && event.type !== 'deepseek/question/request' && event.type !== 'deepseek/question/resolved'
       && event.type !== 'claude/permission/request' && event.type !== 'claude/permission/resolved') return
@@ -5193,6 +5204,11 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       }
     }
     if (sharedQueueAuthoritative) {
+      const previousSubmission = unconfirmedSubmissions.current.get(thread.id)
+      if (previousSubmission) {
+        const retryPayload = { ...payload, id: previousSubmission.id, createdAt: previousSubmission.createdAt }
+        if (JSON.stringify(retryPayload) === JSON.stringify(previousSubmission)) payload = retryPayload
+      }
       const delivery: PendingTurnDelivery = {
         threadId: thread.id,
         turnId: null,
@@ -5225,6 +5241,7 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
       }
       try {
         const result = await devwispClient.submitMessage(token, thread.id, payload)
+        unconfirmedSubmissions.current.delete(thread.id)
         let queue = result.queue
         let sent = result.sent
         let immediateAttemptUnverified = false
@@ -5262,14 +5279,54 @@ export function useDevWisp(token: string, onUnauthorized: () => void, options: U
           : !immediateAttemptUnverified && pendingResult && !pendingResult.sendAttempt ? 'queued' : 'unverified')
         return true
       } catch (reason) {
+        let recoveredQueue: QueuedTurnPayload[] | null = null
+        if (!delivery.acknowledged && isAmbiguousNetworkFailure(reason)) {
+          try {
+            const status = await devwispClient.messageDeliveryStatus(token, thread.id, payload.id)
+            if (status.state === 'sent') delivery.acknowledged = true
+            else if (status.state === 'queued' && status.message.id === payload.id) {
+              const message = { ...payload, ...status.message }
+              const current = serverQueuedMessagesByThreadRef.current[thread.id] ?? []
+              recoveredQueue = current.some(item => item.id === payload.id)
+                ? current.map(item => item.id === payload.id ? message : item)
+                : [...current, message]
+            }
+          } catch (recoveryError) {
+            // Paired servers predating delivery status can still confirm a queue entry.
+            if (recoveryError instanceof RemoteApiError && recoveryError.status === 404) {
+              try {
+                const result = await devwispClient.queuedMessages(token, thread.id)
+                if (result.queue.some(message => message.id === payload.id)) recoveredQueue = result.queue
+              } catch {
+                // An unavailable queue leaves the original delivery unconfirmed.
+              }
+            }
+          }
+        }
         if (delivery.acknowledged) {
+          unconfirmedSubmissions.current.delete(thread.id)
           appendQueuedMessageToActiveThread(thread.id, payload, delivery.turnId)
           applyTurnDelivery(thread.id, payload.id, delivery.turnId)
           void refreshServerQueue(thread.id)
+          if (!delivery.turnId && activeThreadId.current === thread.id) {
+            void loadThread(thread.id, ++historyRevision.current, true)
+          }
           setError(null)
           input.onDeliveryStatus?.('sent')
           return true
         }
+        if (recoveredQueue) {
+          unconfirmedSubmissions.current.delete(thread.id)
+          applyServerQueueResponse(thread.id, recoveredQueue)
+          retractPendingMessage()
+          const message = recoveredQueue.find(item => item.id === payload.id)!
+          const unverified = Boolean(message.sendAttempt || message.deliveryState === 'unverified')
+          setError(queuedPolicyMismatch(recoveredQueue, payload) ? queuedPolicyMismatchMessage
+            : unverified ? '消息送达未确认，请先核对聊天记录和排队消息，避免重复发送。' : null)
+          input.onDeliveryStatus?.(unverified ? 'unverified' : 'queued')
+          return true
+        }
+        if (isAmbiguousNetworkFailure(reason)) unconfirmedSubmissions.current.set(thread.id, payload)
         retractPendingMessage()
         if (reason instanceof RemoteApiError && reason.status === 401) onUnauthorized()
         setError(reason instanceof RemoteApiError && reason.status === 404

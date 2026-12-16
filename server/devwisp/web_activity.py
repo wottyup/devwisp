@@ -33,9 +33,12 @@ def shared_claude_tool(name: Any) -> str | None:
 
 
 def shared_claude_result(name: Any, arguments: Any, block: Any) -> dict[str, Any] | None:
+    return _shared_mcp_result(shared_claude_tool(name), arguments, block)
+
+
+def _shared_mcp_result(tool: str | None, arguments: Any, block: Any) -> dict[str, Any] | None:
     """Recover only our exact MCP tool's JSON result, never arbitrary tool text."""
-    tool = shared_claude_tool(name)
-    if tool is None or not isinstance(block, dict):
+    if tool not in ('web_search', 'web_fetch') or not isinstance(block, dict):
         return None
     content = block.get('content')
     if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and content[0].get('type') == 'text':
@@ -245,6 +248,13 @@ def web_activity(item: dict[str, Any]) -> dict[str, Any] | None:
     if existing is not None:
         return existing
     raw_args = item.get('arguments', item.get('args', item.get('input')))
+    if server == 'devwisp_web' and item_type == 'mcptoolcall':
+        result = item.get('result')
+        if isinstance(result, dict):
+            block = result.get('Ok', result)
+            recovered = _shared_mcp_result(tool, raw_args, block)
+            if recovered:
+                return recovered['webActivity']
     args = _arguments(raw_args)
     queries = args.get('queries') if isinstance(args.get('queries'), list) else [args.get('query')]
     if server == 'antigravity' and not _url(args.get('url')):

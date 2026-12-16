@@ -1,6 +1,8 @@
 import { Drawer } from './common/Drawer'
 import { isNewComposerDraft } from '../lib/composerScope'
-import { Check, ChevronDown, ChevronsUpDown, FileText, LoaderCircle, ShieldCheck, X } from './common/Icons'
+import { ChevronDown, FileText, LoaderCircle, ShieldCheck, X } from './common/Icons'
+import { ComposerEditor } from './ComposerEditor'
+import { ComposerSchedule, localDateTimeInputValue, scheduledTimeLabel } from './ComposerSchedule'
 import { ComposerNewThread } from './ComposerNewThread'
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -12,9 +14,10 @@ import { compactLandscapeComposerHeight, defaultComposerHeight, maxComposerHeigh
 import { compareAndSetComposerImageDraft, forgetComposerImageDraftTarget, moveComposerImageDraft, pendingComposerImageDraftTarget, publishImageDraft, readComposerImageDraft, readComposerImageDraftSnapshot, rememberComposerImageDraftTarget, replaceComposerImageDraftImage, sameComposerImages, saveComposerImageDraft, subscribeToComposerImageDraft } from '../lib/composerImageDrafts'
 import { tabIdentity, useComposerDraftShelf } from '../features/composer/drafts/useComposerDraftShelf'
 import { draftUi } from '../features/composer/drafts/draftCopy'
-import { copyDraft, deleteDraftItem, deleteDraftItemIfUnchanged, readDraftItem, sameDraft, validateDraft, type DraftPayload } from '../features/composer/drafts/draftShelfStore'
+import { copyDraft, deleteDraftItem, deleteDraftItemIfUnchanged, readDraftItem, readWorkingDraft, sameDraft, saveWorkingDraft, validateDraft, type DraftPayload } from '../features/composer/drafts/draftShelfStore'
 import { attachmentJobId, attachmentJobRunning, beginAttachmentJob, createAttachmentJob, deleteAttachmentJob, endAttachmentJob, moveAttachmentJobs, readAttachmentJob, readAttachmentJobs, updateAttachmentJob, type AttachmentJob } from '../features/composer/attachments/attachmentJobs'
 import { AttachmentJobList } from '../features/composer/attachments/AttachmentJobList'
+import { ComposerFileDrop } from '../features/composer/attachments/ComposerFileDrop'
 import type { TranslationPreferences } from '../lib/translationPreferences'
 import { ImageAnnotationEditor, type ImageAnnotationTarget } from '../features/composer/annotation/ImageAnnotationEditor'
 import type { PreviewImage } from './ImagePreviewButton'
@@ -25,7 +28,7 @@ import { maxImagesPerTurn } from '../lib/imageAttachmentRules'
 import { invalidMessageQuote, maxMessageQuoteCharacters, readMessageQuote } from '../lib/messageQuote'
 import { isCompactLandscape, isMobileLayout, mobileLayoutChangedEvent, mobileLayoutMediaQuery } from '../lib/mobileLayout'
 import { containsChinese, readTranslationPreferencesIfAvailable, selectedTranslationProfileId } from '../lib/translationPreferences'
-import { getUiLanguage, ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
+import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { isWorkspaceSelectionDocument, numberWorkspaceSelectionDocument, sameWorkspaceSelectionDocument } from '../lib/workspaceSelection'
 import { composerDraftScopeForThread, composerTableDraftStorageKeyFor, deletedTableDraftScopes, EngineBrandIcon, engineLabel, longPasteThreshold, maxComposerTableDraftStorageLength, newThreadComposerDraftScope, readComposerDraft, saveComposerDraft, saveComposerTableDraft, scheduleReplyBreatheSync, syncReplyBreatheOnMount, workspacePathsMissingFromDraft } from './chatShared'
 import { type ComposerHandle, type MessageComposerProps, type QueuedMessageEditPreferences } from './chatTypes'
@@ -33,6 +36,7 @@ import { ComposerActions } from './ComposerActions'
 import { ComposerAttachments } from './ComposerAttachments'
 import { ComposerFileList } from './ComposerFileList'
 import { ComposerPreferences } from './ComposerPreferences'
+import { ComposerTemporaryPreferences } from './ComposerTemporaryPreferences'
 import { ComposerQueue } from './ComposerQueue'
 import { ComposerTokenUsage } from './ComposerTokenUsage'
 import { ComposerWebTools, type WebToolsAvailability } from './ComposerWebTools'
@@ -131,18 +135,6 @@ function readLocalImage(file: File, signal?: AbortSignal): Promise<CodexImageAtt
   })
 }
 
-function localDateTimeInputValue(date: Date) {
-  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return localDate.toISOString().slice(0, 16)
-}
-
-function scheduledTimeLabel(value?: string) {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat(getUiLanguage(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date)
-}
-
 const queuedEditReleaseWarning = '已返回输入框，但队列解除暂停尚未确认；联网后请点“解除编辑”。'
 
 const savedQueuedEditReleaseWarning = '修改已保存，但队列解除暂停尚未确认；请点“解除编辑”重试。'
@@ -226,6 +218,19 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   createThreadDisabled,
   createThreadTitle,
   showModelPreferences = true,
+  composerFooterControls,
+  composerQueueContent,
+  composerStatus,
+  composerVariant = 'chat',
+  translationEnabled = true,
+  allowScheduling = true,
+  allowNewThread = true,
+  showTokenUsage = true,
+  allowImageAnnotation = true,
+  submissionAllowed = true,
+  editorPlaceholder,
+  editorAriaLabel,
+  sendButtonLabel,
   activePane = true,
   targetLabel,
   targetEngine,
@@ -234,7 +239,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   useUiLanguage()
   const [restoredTranslation, setRestoredTranslation] = useState<TranslationPreferences>()
   const restoredPreview = useRef<{ key: string; text?: string; error?: string } | null>(null)
-  const activeTranslation = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+  const selectedTranslation = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+  const activeTranslation = translationEnabled ? selectedTranslation : { ...selectedTranslation, enabled: false }
   useEffect(() => { setRestoredTranslation(undefined) }, [translationRevision, token, draftScope])
   const translationProfileId = selectedTranslationProfileId(activeTranslation)
   const sharedComposerHeight = useSyncExternalStore(composerHeightStore.subscribe, composerHeightStore.getSnapshot)
@@ -248,6 +254,10 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const [imagesReady, setImagesReady] = useState(false)
   const [readingImages, setReadingImages] = useState(false)
   const [attachedDocuments, setAttachedDocuments] = useState<CodexDocumentAttachment[]>(() => readComposerTableDraft(draftScope))
+  const groupAttachmentWorkingKey = composerVariant === 'group'
+    ? JSON.stringify(['workgroup-composer', draftScope, tabIdentity()])
+    : null
+  const [groupDocumentsHydrated, setGroupDocumentsHydrated] = useState(composerVariant !== 'group')
   const [readingDocuments, setReadingDocuments] = useState(false)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [annotationTarget, setAnnotationTarget] = useState<ImageAnnotationTarget | null>(null)
@@ -283,8 +293,6 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   const [schedulePanelOpen, setSchedulePanelOpen] = useState(false)
   const [scheduleDateTime, setScheduleDateTime] = useState('')
   const scheduleButton = useRef<HTMLButtonElement>(null)
-  const schedulePanel = useRef<HTMLDivElement>(null)
-  const scheduleDateTimeInputId = useId()
   const composer = useRef<HTMLTextAreaElement>(null)
   const composerMounted = useRef(false)
   const draftRef = useRef(draft)
@@ -299,6 +307,42 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   attachedImagesRef.current = attachedImages
   const attachedDocumentsRef = useRef(attachedDocuments)
   attachedDocumentsRef.current = attachedDocuments
+
+  useEffect(() => {
+    if (!groupAttachmentWorkingKey) {
+      setGroupDocumentsHydrated(true)
+      return
+    }
+    let active = true
+    setGroupDocumentsHydrated(false)
+    void readWorkingDraft(groupAttachmentWorkingKey).then(saved => {
+      if (!active) return
+      const restored = mergeComposerDocuments(saved?.documents ?? [], attachedDocumentsRef.current)
+      attachedDocumentsRef.current = restored
+      setAttachedDocuments(restored)
+      setGroupDocumentsHydrated(true)
+    }).catch((reason: unknown) => {
+      if (!active) return
+      setGroupDocumentsHydrated(true)
+      setAttachmentError(reason instanceof Error ? `群聊附件恢复失败：${reason.message}` : '群聊附件恢复失败。')
+    })
+    return () => { active = false }
+  }, [groupAttachmentWorkingKey])
+
+  useLayoutEffect(() => {
+    if (!groupAttachmentWorkingKey || !groupDocumentsHydrated) return
+    let active = true
+    const payload: DraftPayload = {
+      text: '',
+      images: [],
+      documents: attachedDocumentsRef.current,
+      translation: { preferences: translation },
+    }
+    void saveWorkingDraft(groupAttachmentWorkingKey, payload).catch((reason: unknown) => {
+      if (active) setAttachmentError(reason instanceof Error ? `群聊附件草稿暂未保存：${reason.message}` : '群聊附件草稿暂未保存。')
+    })
+    return () => { active = false }
+  }, [groupAttachmentWorkingKey, groupDocumentsHydrated, attachedDocuments])
   const editingQueuedMessageIdRef = useRef<string | null>(null)
   const queuedImageEditGeneration = useRef(0)
   const endingQueuedMessageIdRef = useRef<string | null>(null)
@@ -995,6 +1039,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
   }, [])
 
   useImperativeHandle(ref, () => ({
+    beginQueuedEdit,
     focusInput() {
       const textarea = composer.current
       if (!textarea) return
@@ -1130,7 +1175,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       if (!sendingRef.current) void finishQueuedEdit()
       return true
     },
-  }), [closeComposerPreferences, draftScope, fileChangeSummaryExpanded, imagesReady, modelSupportsImages, onEndQueuedEdit, readingDocuments, readingImages, schedulePanelOpen, updateAttachedImages, updateDraft])
+  }))
 
   useEffect(() => {
     if (draftSaveTimer.current !== undefined) window.clearTimeout(draftSaveTimer.current)
@@ -1229,29 +1274,24 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
 
   const canCompose = !sending && !writerConflict && connection === 'connected'
   const canConfigure = canCompose
-  const readyToSubmit = attachmentJobsReady && !unresolvedAttachments && !stagingAttachments && !applyingAttachmentId
+  const readyToSubmit = groupDocumentsHydrated && attachmentJobsReady && !unresolvedAttachments && !stagingAttachments && !applyingAttachmentId
     && !readingDocuments
     && !readingImages
     && imagesReady
     && (editingQueuedMessageId ? !sending : canCompose)
   const canSend = (draft.trim().length > 0 || attachedDocuments.length > 0 || attachedImages.length > 0)
-    && !attachedDocuments.some(invalidMessageQuote) && readyToSubmit
+    && !attachedDocuments.some(invalidMessageQuote) && readyToSubmit && submissionAllowed
   const keyboardSendSettings = JSON.stringify([selectedModel, selectedEffort, selectedApprovalPolicy,
     selectedClaudePermissionMode, selectedDeepseekAgentPreset, selectedDeepseekPermissionMode, selectedDeepseekTeamEnabled,
     webTools.search, webTools.fetch, activeTranslation.enabled, activeTranslation.provider,
     translationProfileId, activeTranslation.style, translationRevision, temporaryPreferences])
-  const canAttachFiles = (editingQueuedMessageId ? !sending : canCompose) && attachmentJobsReady && !stagingAttachments && !readingDocuments && !readingImages
+  const canAttachFiles = groupDocumentsHydrated && (editingQueuedMessageId ? !sending : canCompose) && attachmentJobsReady && !stagingAttachments && !readingDocuments && !readingImages
   const stopWithSendButton = isRunning && canInterrupt && !writerConflict && !editingQueuedMessageId
   const continueWithSendButton = continuationPending && !isRunning && !writerConflict && !editingQueuedMessageId && !unresolvedAttachments
     && !draft.trim() && attachedDocuments.length === 0 && attachedImages.length === 0
   const temporaryPreferencesToggle = (
-    <button className="composer-menu__option composer-menu__temporary" type="button" role="switch"
-      aria-checked={temporaryPreferences} disabled={!canConfigure}
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={() => onTemporaryPreferencesChange(!temporaryPreferences)}>
-      <span className="composer-menu__option-copy"><strong>{ui("仅本次")}</strong><small>{ui("发送后恢复原模型和思考等级")}</small></span>
-      {temporaryPreferences ? <Check size={14} aria-hidden="true" /> : null}
-    </button>
+    <ComposerTemporaryPreferences enabled={temporaryPreferences} disabled={!canConfigure}
+      onChange={onTemporaryPreferencesChange} />
   )
   const composerSelectedModel = editingQueuedMessageId
     ? showCodexPreferences ? editingQueuedPreferences?.model ?? selectedModel : editingQueuedPreferences?.claudeModel ?? 'default'
@@ -1430,30 +1470,21 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     return stageAttachmentFiles(files, 'document')
   }
 
-  async function attachSelectedFiles(files: File[]) {
-    if (!mobileLayout) {
-      await attachDocuments(files)
-      return
-    }
-
+  async function attachSelectedFiles(files: File[], warning?: string) {
     const selectionKey = attachmentJobKey
     const imageFiles = files.filter(isImageAttachmentFile)
     const documentFiles = files.filter((file) => !isImageAttachmentFile(file))
-    const notices: string[] = []
-    if (imageFiles.length > 0) {
-      const notice = await attachImages(imageFiles)
-      if (notice) notices.push(notice)
-    }
-    if (documentFiles.length > 0) {
-      const notice = await attachDocuments(documentFiles)
-      if (notice) notices.push(notice)
-    }
-    if (attachmentJobKeyRef.current === selectionKey) setAttachmentError(notices.length > 0 ? notices.join(' ') : null)
+    // Capture both targets before the first storage write can change the active draft.
+    const notices = await Promise.all([attachImages(imageFiles), attachDocuments(documentFiles)])
+    if (attachmentJobKeyRef.current !== selectionKey) return
+    const messages = [warning, ...notices].filter(text => text != null)
+    setAttachmentError(messages.length > 1 ? messages.map(uiMessage).join(' ') : messages[0] ?? null)
   }
 
   async function send(event?: FormEvent<HTMLFormElement>, scheduledAt?: string, sendDirectly = false) {
     event?.preventDefault()
     if (sendingRef.current) return
+    if (!submissionAllowed) return
     if (!attachmentJobsReady || unresolvedAttachments || stagingAttachments || applyingAttachmentId) {
       setAttachmentError('请先完成或移除待处理附件。')
       return
@@ -1482,12 +1513,9 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     if ((!prompt && attachedImagesRef.current.length === 0 && attachedDocumentsRef.current.length === 0) || !canCompose) return
     // Copy the shared-tool policy before any async work so a later toggle (or
     // another window) can never change what this submission requested.
-    const webToolsSnapshot: WebToolsPolicy = composerEngine === 'deepseek-harness' || composerEngine === 'claude-code'
-      ? { search: false, fetch: false }
-      : { search: webTools.search, fetch: webTools.fetch }
+    const webToolsSnapshot: WebToolsPolicy = { search: webTools.search, fetch: webTools.fetch }
     const submittedContext = submissionContext.current
-    if (composerEngine !== 'codex'
-      && (webToolsSnapshot.search || webToolsSnapshot.fetch)
+    if ((webToolsSnapshot.search || webToolsSnapshot.fetch)
       && (webToolsAvailability?.engine !== composerEngine || webToolsAvailability.token !== token
         || (webToolsSnapshot.search && !webToolsAvailability.search)
         || (webToolsSnapshot.fetch && !webToolsAvailability.fetch))) {
@@ -1500,7 +1528,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     }
     let outgoingPrompt = prompt
     let backgroundTranslation: QueuedTranslationConfig | undefined
-    const translationForSend = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+    const selectedTranslationForSend = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+    const translationForSend = translationEnabled ? selectedTranslationForSend : { ...selectedTranslationForSend, enabled: false }
     const activeProfileId = selectedTranslationProfileId(translationForSend)
     const previewKey = `${translationRevision}:${translationForSend.provider}:${activeProfileId ?? 'default'}:${translationForSend.style}:${prompt}`
     const readyPreview = translationPreview?.key === previewKey && translationPreview.text
@@ -1586,7 +1615,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
         claudeModel: !showCodexPreferences && selectedModel !== 'default' ? selectedModel : undefined,
         claudeEffort: !showCodexPreferences && selectedEffort !== 'default' ? selectedEffort : undefined,
         claudePermissionMode: showCodexPreferences ? undefined : selectedClaudePermissionMode,
-        ...(composerEngine !== 'codex' ? { webTools: webToolsSnapshot } : {}),
+        webTools: webToolsSnapshot,
         submitScope: draftScope,
         submitTarget: submittedContext.target,
         ...(sendDirectly ? { sendDirectly: true } : {}),
@@ -1779,7 +1808,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
     setSending(true)
     try {
       let outgoingPrompt = prompt
-      const translationForSend = restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
+      const translationForSend = composerVariant === 'group'
+        ? translation : restoredTranslation ?? readTranslationPreferencesIfAvailable() ?? translation
       if (translationForSend.enabled && containsChinese(prompt)) {
         const result = await devwispClient.translateText(token, {
           provider: translationForSend.provider, profileId: selectedTranslationProfileId(translationForSend), source: 'zh', target: 'en', style: translationForSend.style, text: prompt,
@@ -2072,7 +2102,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
       {(targetLabel || hasFileChanges) ? (
         <div className={`composer-target-bar${targetLabel ? ' composer-target-bar--multi' : ''}`}>
           {targetLabel ? (
-            <button type="button" className="composer-target-pill" onClick={onFocusTarget} data-tooltip={uiFormat('当前发送目标：{0}', targetLabel)}>
+            <button type="button" className="composer-target-pill" aria-live="polite" onClick={onFocusTarget} data-tooltip={uiFormat('当前发送目标：{0}', targetLabel)}>
               {targetEngine ? <EngineBrandIcon engine={targetEngine} size={12} /> : null}
               <span>{ui('发送到')}</span>
               <strong>{targetLabel}</strong>
@@ -2117,14 +2147,19 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
           ) : null}
         </div>
       ) : null}
+      {composerStatus ? <div className="composer-status-slot">{composerStatus}</div> : null}
       <form inert={shelf.appending}
-        className={`message-composer${isReplying ? ' message-composer--running' : ''}`}
+        className={`message-composer${isReplying ? ' message-composer--running' : ''}${composerVariant === 'group' ? ' message-composer--group' : ''}`}
         ref={isReplying ? syncReplyBreatheOnMount : undefined}
         onKeyDownCapture={handleQueueKeyboardShortcut}
         onAnimationStart={(event) => { if (event.animationName === 'composer-fill-breathe') scheduleReplyBreatheSync() }}
         onSubmit={(event) => void send(event)}
       >
         <span className="message-composer__breath" data-reply-breath-layer aria-hidden="true" />
+        <ComposerFileDrop enabled={canAttachFiles && !shelf.appending} onFiles={(files, warning) => {
+          if (files.length && !mobileLayout) composer.current?.focus({ preventScroll: true })
+          void attachSelectedFiles(files, warning)
+        }} />
         {editingQueuedMessageId ? (
           <div className="composer-edit-bar">
             <span>{ui("正在修改排队消息")}</span>
@@ -2155,7 +2190,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
           sending,
           setAttachedDocuments,
           updateAttachedImages,
-          onAnnotateImage,
+          onAnnotateImage: allowImageAnnotation ? onAnnotateImage : undefined,
           originalFiles: new Map([...originalJobs, ...currentJobs, ...referencedOriginals].map(job => [job.id, job.file])),
           onForgetOriginal: (id: string) => { void removeAttachmentJob(id) },
           onForgetImage: (image: CodexImageAttachment) => {
@@ -2172,6 +2207,7 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
             </div>
           ) : null}
           <div className="composer-input-stack__body">
+            {composerQueueContent}
             {queuedMessages.length > 0 ? (
               <ComposerQueue {...{
                 activeTranslation,
@@ -2209,47 +2245,44 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
                   ? <p className="composer-translation-preview__error">{uiMessage(translationPreview.error)}</p>
                   : <p>{ui("正在翻译最新内容…")}</p>}
             </div> : null}
-            <div className="composer-editor" style={{ height: `${composerHeight}px` }}>
-              <button className="composer-resize" type="button" onPointerDown={startComposerResize} aria-label={ui("调整输入框高度")} data-tooltip={ui("上下拖动调整输入框高度")}><ChevronsUpDown size={14} /></button>
-              <textarea
-                ref={composer}
-                data-chat-composer
-                value={draft}
-                onChange={(event) => { updateDraft(event.target.value) }}
-                onCompositionStart={() => { deferredKeyboardSend.current = null; inputIsComposing.current = true }}
-                onCompositionEnd={() => { inputIsComposing.current = false }}
-                onBlur={() => { inputIsComposing.current = false }}
-                onKeyDownCapture={(event) => {
-                  if (inputIsComposing.current && event.key === 'Escape') event.stopPropagation()
-                }}
-                onKeyDown={handleInputKey}
-                onPaste={handlePaste}
-                onFocus={requestComposerKeyboard}
-                onPointerDown={(event) => {
-                  if (document.activeElement === event.currentTarget) {
-                    requestComposerKeyboard()
-                  }
-                }}
-                placeholder={editingQueuedMessageId ? ui('编辑排队消息…') : uiFormat("给{0}发送消息…", ` ${engineLabel(composerEngine)}`)}
-                aria-label={editingQueuedMessageId ? ui('编辑排队消息') : uiFormat("发送消息给{0}", ` ${engineLabel(composerEngine)}`)}
-                aria-keyshortcuts={[
-                  stableQueueHeight ? 'Control+ArrowLeft Control+ArrowRight' : '',
-                  editingQueuedMessageId ? '' : 'Control+Enter',
-                ].filter(Boolean).join(' ') || undefined}
-                aria-description={`${editingQueuedMessageId ? ui('Enter 确认编辑；请先结束编辑再使用 Ctrl+Enter') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('Ctrl+Enter 立即发送；回复时插队') : ui('Ctrl+Enter 提交到当前 Claude 会话；当前回复结束后处理')}${stableQueueHeight ? ui('；Ctrl+←/→ 切换并发窗口') : ''}`}
-                inputMode="text"
-                enterKeyHint="send"
-              />
-            </div>
+            <ComposerEditor
+              height={composerHeight}
+              onResizeStart={startComposerResize}
+              ref={composer}
+              value={draft}
+              onChange={(event) => { updateDraft(event.target.value) }}
+              onCompositionStart={() => { deferredKeyboardSend.current = null; inputIsComposing.current = true }}
+              onCompositionEnd={() => { inputIsComposing.current = false }}
+              onBlur={() => { inputIsComposing.current = false }}
+              onKeyDownCapture={(event) => {
+                if (inputIsComposing.current && event.key === 'Escape') event.stopPropagation()
+              }}
+              onKeyDown={handleInputKey}
+              onPaste={handlePaste}
+              onFocus={requestComposerKeyboard}
+              onPointerDown={(event) => {
+                if (document.activeElement === event.currentTarget) {
+                  requestComposerKeyboard()
+                }
+              }}
+              placeholder={editingQueuedMessageId ? ui('编辑排队消息…') : editorPlaceholder ?? uiFormat("给{0}发送消息…", ` ${engineLabel(composerEngine)}`)}
+              aria-label={editingQueuedMessageId ? ui('编辑排队消息') : editorAriaLabel ?? uiFormat("发送消息给{0}", ` ${engineLabel(composerEngine)}`)}
+              aria-keyshortcuts={[
+                stableQueueHeight ? 'Control+ArrowLeft Control+ArrowRight' : '',
+                editingQueuedMessageId ? '' : 'Control+Enter',
+              ].filter(Boolean).join(' ') || undefined}
+              aria-description={`${editingQueuedMessageId ? ui('Enter 确认编辑；请先结束编辑再使用 Ctrl+Enter') : composerEngine === 'deepseek-harness' ? ui('回复结束后依次发送；Ctrl+Enter 追加到当前任务') : showCodexPreferences ? ui('Ctrl+Enter 立即发送；回复时插队') : ui('Ctrl+Enter 提交到当前 Claude 会话；当前回复结束后处理')}${stableQueueHeight ? ui('；Ctrl+←/→ 切换并发窗口') : ''}`}
+            />
           </div>
         </div>
         <div className="message-composer__footer">
           <div className="composer-footer-start">
-            <ComposerNewThread engine={composerEngine} disabled={createThreadDisabled || sending || Boolean(editingQueuedMessageId)} title={createThreadTitle} unavailable={createThreadUnavailable} onCreate={onCreateThread} theme={portalTheme} themeStyle={portalThemeStyle} contextKey={`${draftScope}:${submissionTarget ?? ''}:${activePane}`} />
+            {allowNewThread ? <ComposerNewThread engine={composerEngine} disabled={createThreadDisabled || sending || Boolean(editingQueuedMessageId)} title={createThreadTitle} unavailable={createThreadUnavailable} onCreate={onCreateThread} theme={portalTheme} themeStyle={portalThemeStyle} contextKey={`${draftScope}:${submissionTarget ?? ''}:${activePane}`} /> : null}
             <div className="composer-preferences">
               {settingsMenus}
               <span className="composer-hint">{imagesReady ? <ShieldCheck size={14} /> : <LoaderCircle className="spin" size={14} />}{!imagesReady ? ui('正在恢复待发送图片…') : editingQueuedMessageId ? ui('Enter 确定 · Shift+Enter 换行') : continuationPending ? (continuationHint ?? ui('继续会另起一轮；再次 Esc 取消续接')) : ui('Enter 发送 · Shift+Enter 换行')}</span>
             </div>
+            {composerFooterControls}
           </div>
           <ComposerActions {...{
             attachSelectedFiles,
@@ -2258,6 +2291,8 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
             canContinue,
             canSend,
             composerEngine,
+            sendButtonLabel,
+            allowScheduling,
             continuationLabel,
             continueWithSendButton,
             editingQueuedMessageId,
@@ -2278,25 +2313,23 @@ export const MessageComposer = memo(forwardRef<ComposerHandle, MessageComposerPr
             writerConflict,
           }} />
         </div>
-        {createPortal(
+        {allowScheduling ? createPortal(
           <div className={`composer-portal-theme remote-shell--theme-${portalTheme}`} style={{ ...portalThemeStyle, display: 'contents' }}>
-            <Drawer open={schedulePanelOpen} placement="anchor" anchorRef={scheduleButton} title={ui('定时发送')} returnFocusRef={scheduleButton} onClose={() => setSchedulePanelOpen(false)} className="app-drawer--panel" defaultWidth={284}>
-            <div ref={schedulePanel} className="composer-schedule-panel">
-              <label className="composer-schedule-panel__label" htmlFor={scheduleDateTimeInputId}>{ui("发送时间")}</label>
-              <input id={scheduleDateTimeInputId} className="composer-schedule-panel__input" type="datetime-local" min={localDateTimeInputValue(new Date())} value={scheduleDateTime} onChange={(event) => setScheduleDateTime(event.currentTarget.value)} />
-              <small>{ui("本地时间；无会话时先创建，到点自动发送。")}</small>
-              <div className="composer-schedule-panel__actions">
-                <button className="composer-schedule-panel__button" type="button" onClick={() => setSchedulePanelOpen(false)}>{ui("取消")}</button>
-                <button className="composer-schedule-panel__button composer-schedule-panel__button--primary" type="button" disabled={!scheduleDateTime || !canCompose || !canSend || Boolean(editingQueuedMessageId) || readingImages || readingDocuments || !imagesReady} onClick={submitScheduledMessage}>{ui("加入排队")}</button>
-              </div>
-            </div>
-            </Drawer>
+            <ComposerSchedule
+              open={schedulePanelOpen}
+              anchor={scheduleButton}
+              value={scheduleDateTime}
+              onChange={setScheduleDateTime}
+              onClose={() => setSchedulePanelOpen(false)}
+              disabled={!canCompose || !canSend || Boolean(editingQueuedMessageId) || readingImages || readingDocuments || !imagesReady}
+              onConfirm={submitScheduledMessage}
+            />
           </div>,
           document.body,
-        )}
+        ) : null}
       </form>
-      <ComposerTokenUsage token={token} threadId={threadId} engine={composerEngine} isRunning={isReplying} conversations={usageConversations} />
-      {annotationTarget ? <ImageAnnotationEditor target={annotationTarget} theme={portalTheme} themeStyle={portalThemeStyle} onClose={() => setAnnotationTarget(null)} /> : null}
+      {showTokenUsage ? <ComposerTokenUsage token={token} threadId={threadId} engine={composerEngine} isRunning={isReplying} conversations={usageConversations} /> : null}
+      {allowImageAnnotation && annotationTarget ? <ImageAnnotationEditor target={annotationTarget} theme={portalTheme} themeStyle={portalThemeStyle} onClose={() => setAnnotationTarget(null)} /> : null}
     </div>
   )
 }))

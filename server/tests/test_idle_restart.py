@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import io
+import os
 import sys
 from contextlib import redirect_stdout
 import sqlite3
@@ -42,6 +43,28 @@ class IdleRestartTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_parked_group_file_waiter_can_restart_only_when_native_work_is_idle(self):
+        module = self.load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared-state.sqlite3"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE workgroup_rounds (status TEXT, data TEXT)")
+                db.execute("CREATE TABLE workgroup_session_claims (job_id TEXT)")
+                db.execute("CREATE TABLE queued_messages (state TEXT)")
+                waiter = {"status": "pending", "phase": "waitingFiles"}
+                db.execute("INSERT INTO workgroup_rounds VALUES ('active', ?)", (json.dumps({"jobs": [waiter]}),))
+                db.commit()
+                self.assertFalse(module.group_work_active(path))
+                db.execute("INSERT INTO workgroup_session_claims VALUES ('running')")
+                db.commit()
+                self.assertTrue(module.group_work_active(path))
+                db.execute("DELETE FROM workgroup_session_claims")
+                for job in ({"status": "pending"}, {"status": "running"}, {"status": "sending"},
+                            {"status": "done", "checkingDelivery": True}):
+                    db.execute("UPDATE workgroup_rounds SET data=?", (json.dumps({"jobs": [waiter, job]}),))
+                    db.commit()
+                    self.assertTrue(module.group_work_active(path))
+
     def test_rollout_lifecycle_ignores_messages_and_partial_completion(self):
         module = self.load_script()
         with tempfile.TemporaryDirectory() as directory:
@@ -75,6 +98,31 @@ class IdleRestartTests(unittest.TestCase):
                 self.assertEqual(module.active_turns(), ["new-thread"])
                 rollout.unlink()
                 self.assertEqual(module.active_turns(), ["new-thread"], "unreadable history blocks activation")
+
+    @unittest.skipUnless(Path("/proc/self/stat").is_file(), "requires Linux process start time")
+    def test_only_unchanged_missing_histories_from_before_start_are_ignored(self):
+        module = self.load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old.jsonl"
+            live = root / "live.jsonl"
+            live.write_text("")
+            with sqlite3.connect(root / "state_5.sqlite") as db, patch.object(module, "CODEX_HOME", root), \
+                    patch.object(module, "CLAUDE_DATABASES", ()):
+                db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER)")
+                db.executemany("INSERT INTO threads VALUES (?, ?, ?)", [
+                    ("old", str(old), 1), ("live", str(live), 1), ("recent", str(root / "new.jsonl"), 4102444800),
+                ])
+                db.commit()
+                historical = module.missing_histories(os.getpid())
+                self.assertEqual(module.active_turns(historical), ["recent"])
+                old.write_text(json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "a"}}) + "\n")
+                self.assertEqual(set(module.active_turns(historical)), {"old", "recent"})
+                old.unlink()
+                live.unlink()
+                db.execute("UPDATE threads SET updated_at=2 WHERE id='old'")
+                db.commit()
+                self.assertEqual(set(module.active_turns(historical)), {"old", "live", "recent"})
 
     def test_activation_requires_new_backend_version_in_addition_to_health(self):
         module = self.load_script()

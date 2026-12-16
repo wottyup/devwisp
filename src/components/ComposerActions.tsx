@@ -11,6 +11,8 @@ export interface ComposerActionsProps {
   canContinue: boolean
   canSend: boolean
   composerEngine: ChatEngine
+  sendButtonLabel?: string
+  allowScheduling?: boolean
   continuationLabel: string | undefined
   continueWithSendButton: boolean
   editingQueuedMessageId: string | null
@@ -38,6 +40,8 @@ export function ComposerActions({
   canContinue,
   canSend,
   composerEngine,
+  sendButtonLabel,
+  allowScheduling = true,
   continuationLabel,
   continueWithSendButton,
   editingQueuedMessageId,
@@ -57,12 +61,12 @@ export function ComposerActions({
   toggleSchedulePanel,
   writerConflict,
 }: ComposerActionsProps) {
-  const actionLabel = stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? (continuationLabel ?? ui('继续刚才中断的任务')) : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? ui('将消息加入发送队列') : ui('发送消息')
+  const actionLabel = stopWithSendButton ? (isInterrupting ? ui('正在中断回复') : showCodexPreferences ? ui('暂时中断回复，之后可继续') : ui('停止回复')) : continueWithSendButton ? (canContinue ? (continuationLabel ?? ui('继续刚才中断的任务')) : ui('当前无法继续，请稍后重试')) : editingQueuedMessageId ? ui('确定编辑消息') : isRunning ? ui('将消息加入发送队列') : sendButtonLabel ?? ui('发送消息')
   return (
     <div className="composer-actions">
-      <button ref={scheduleButton} className="composer-new-thread-button composer-schedule-toggle" type="button" onClick={toggleSchedulePanel} disabled={!canCompose || !canSend || Boolean(editingQueuedMessageId) || readingImages || readingDocuments || !imagesReady} aria-label={ui("定时发送")} data-tooltip={ui("定时发送")}>
+      {allowScheduling ? <button ref={scheduleButton} className="composer-new-thread-button composer-schedule-toggle" type="button" onClick={toggleSchedulePanel} disabled={!canCompose || !canSend || Boolean(editingQueuedMessageId) || readingImages || readingDocuments || !imagesReady} aria-label={ui("定时发送")} data-tooltip={ui("定时发送")}>
         <CalendarClock size={16} aria-hidden="true" />
-      </button>
+      </button> : null}
       <span className={`attach-button attach-button--native${canAttachFiles ? '' : ' attach-button--disabled'}`} data-tooltip={readingDocuments || readingImages ? ui('正在处理附件') : mobileLayout ? ui('附加图片、文档或源码文件') : ui('附加文档或源码文件')}>
         {readingDocuments || readingImages ? <LoaderCircle className="spin" size={16} /> : <Plus size={17} />}
         <input className="image-input" type="file" accept={attachmentAcceptForLayout(mobileLayout)} multiple disabled={!canAttachFiles} onChange={(event) => { void attachSelectedFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} aria-label={mobileLayout ? ui('附加图片、文档或源码文件') : ui('附加文档或源码文件')} />

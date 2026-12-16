@@ -17,7 +17,9 @@ android/local.properties
 # Internal development records stay local; do not force-add them.
 /docs/*
 # Keep the explicitly requested feature plans in version control.
+!/docs/AI_WATCHDOG_FEATURE_PLAN.md
 !/docs/DEEPSEEK_CHAT_DEMO_FEATURE_PLAN.md
+!/docs/外部Agent接入接口规范.md
 !/docs/FEATURE_REQUIREMENTS.md
 !/docs/FEATURE_PARALLEL_DEVELOPMENT.md
 !/docs/feature-workstreams/

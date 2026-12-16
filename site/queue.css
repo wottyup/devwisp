@@ -1,0 +1,165 @@
+@devwisp-composer;
+
+.queue {
+  align-items: center;
+  padding-top: clamp(68px, 8vw, 130px);
+}
+.queue-copy { overflow-anchor: none; }
+.queue-copy > p:not(.section-label) {
+  margin-top: 20px;
+  max-width: 28em;
+  color: var(--copy);
+  font-size: clamp(.94rem, 1.04vw, 1.05rem);
+  line-height: 1.9;
+  text-wrap: balance;
+}
+.queue-preview {
+  min-width: 0;
+  isolation: isolate;
+  container-type: inline-size;
+  line-height: 1.6;
+}
+.queue-question {
+  width: fit-content;
+  max-width: 88%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin-left: auto;
+  padding: 11px 17px;
+  color: var(--ink);
+  background: var(--wash-strong);
+  border-radius: 16px 16px 4px 16px;
+}
+.queue-reply {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  gap: 7px;
+  margin: 24px 0 20px;
+}
+.queue-reply strong { font: 650 .91rem var(--latin); }
+.queue-reply span:last-child { color: var(--copy); margin-left: 5px; }
+.queue-reply .engine-brand-icon { flex: none; }
+
+/* The queue grows upwards, keeping the editor under the pointer. */
+#composer-demo {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 610px;
+}
+#composer-demo > .queue-question { margin-top: auto; }
+#composer-demo .file-change-card { margin: 0 0 20px; }
+#composer-demo .file-change-card--expanded { max-height: none; overflow: visible; }
+#composer-demo .file-change-card__heading, #composer-demo .file-change-card__file-row { position: static; }
+#composer-demo .file-change-card__file > pre { max-height: none; }
+#composer-demo .file-change-card__file > pre, .review-preview pre {
+  font: 13px/1.7 ui-monospace, 'SFMono-Regular', Consolas, monospace;
+}
+.composer-portal-theme .app-drawer.review-preview {
+  height: auto;
+  max-height: min(80dvh, 580px);
+  border-radius: 18px;
+}
+.review-preview pre { overflow: auto; padding: 16px; }
+.review-preview pre > span { display: block; }
+.review-preview pre span[aria-hidden] {
+  display: inline-block;
+  width: 3ch;
+  color: var(--copy);
+  user-select: none;
+}
+#composer-demo .remote-shell, .composer-portal-theme {
+  --mobile-font-offset: 0px;
+  --chat-font-size: 14.5px;
+  --muted: #464b56;
+  --panel: #fff;
+  --panel-raised: #fff;
+  color: #202020;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.35;
+}
+[data-night] #composer-demo .remote-shell, .composer-portal-theme.remote-shell--theme-dark {
+  --muted: #e8e9ed;
+  --panel: #17181d;
+  --panel-raised: #26272b;
+  color: #fff;
+}
+[data-night] #composer-demo .message-composer__breath { filter: opacity(.45); }
+#composer-demo .message-composer textarea::placeholder { color: inherit; opacity: 1; }
+#composer-demo .composer-resize { color: inherit; touch-action: none; }
+#composer-demo .composer-token-usage { margin-top: 2px; }
+#composer-demo .composer-queue__list {
+  grid-auto-rows: 42px;
+  max-height: calc(6 * 42px + 5 * 3px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 24%, transparent) transparent;
+}
+[data-night] #composer-demo .composer-queue :is(small, .composer-queue__remove) {
+  color: #c2c9db;
+}
+#composer-demo button:focus-visible { outline-offset: -2px; outline-width: 2px; }
+#composer-demo .composer-menu__trigger { font-weight: 500; }
+#composer-demo .composer-file {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 6px;
+  font-size: 12px;
+}
+.composer-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-file button { display: grid; place-items: center; width: 24px; height: 24px; }
+.composer-portal-theme .app-drawer { font-size: 14px; }
+.engine-brand-icon {
+  display: inline-block;
+  background: center / contain no-repeat;
+}
+.engine-brand-icon--codex { background-color: currentColor; mask: url('../public/brands/codex.svg') center / contain no-repeat; }
+.engine-brand-icon--claude-code { background-color: #d97756; mask: url('../public/brands/claude.svg') center / contain no-repeat; }
+.engine-brand-icon--deepseek-harness { background-image: url('../public/brands/deepseek.svg'); }
+.engine-brand-icon--antigravity { background-image: url('../public/brands/antigravity.svg'); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer-queue__item { animation: queue-in .24s var(--ease); }
+  @keyframes queue-in {
+    from { opacity: 0; transform: translateY(5px); }
+  }
+}
+@media (max-width: 939px) {
+  .queue { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .queue-copy { text-align: center; }
+  .queue-copy .section-label { justify-content: center; }
+  .queue-copy br { display: none; }
+  .queue .queue-copy h2 { font-size: clamp(1.55rem, 6.5vw, 2rem); }
+  .queue-copy > p:not(.section-label) { max-width: 34em; margin: 14px auto 0; text-wrap: balance; }
+  .queue-preview { width: min(100%, 600px); }
+}
+@media (max-width: 700px) {
+  #composer-demo { min-height: 570px; }
+  #composer-demo .remote-shell { --chat-font-size: 16px; }
+  #composer-demo .composer-queue__list {
+    grid-auto-rows: 79px;
+    max-height: calc(3 * 79px + 2 * 3px);
+  }
+}
+@container (max-width: 460px) {
+  .queue-question, .queue-reply { font-size: .93rem; }
+  .queue-question { padding: 10px 14px; }
+  .queue-reply { margin-block: 18px; flex-wrap: wrap; gap: 6px; }
+  .queue-reply span:last-child { margin: 0; }
+  #composer-demo .file-change-card__file-row { padding-inline: 9px; gap: 6px; }
+  #composer-demo .file-change-card__review, #composer-demo .file-change-card__insert { min-height: 32px; }
+  #composer-demo .file-change-card__file > pre { font-size: 12px; }
+  #composer-demo .file-change-card__line-number { width: 3ch; flex-basis: 3ch; padding-right: .4ch; }
+}
+@container (max-width: 370px) {
+  #composer-demo .composer-queue__item { gap: 3px; }
+  #composer-demo .composer-queue__item button { padding-inline: 4px; }
+  #composer-demo .composer-menu__trigger { max-width: 100%; padding-inline: 7px; gap: 3px; }
+  #composer-demo .composer-menu { min-width: 0; }
+}
+@container (max-width: 310px) {
+  #composer-demo .composer-settings__separator, #composer-demo .composer-settings__effort { display: none; }
+  #composer-demo .composer-queue__item button { padding-inline: 2px; }
+}

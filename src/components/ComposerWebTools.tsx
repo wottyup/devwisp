@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { devwispClient, type WebToolsCapabilities, type WebToolsSettings } from '../lib/devwispClient'
-import { gateWebTools, WEB_TOOLS_DEFAULT, type WebToolsGate, type WebToolsPolicy } from '../lib/webToolsPolicy'
+import { devwispClient, webToolsSettingsChanged, type WebToolsCapabilities, type WebToolsSettings } from '../lib/devwispClient'
+import { gateWebTools, type WebToolsGate, type WebToolsPolicy } from '../lib/webToolsPolicy'
 import { ui } from '../lib/uiLanguage'
-import './ComposerWebTools.css'
+import { ComposerWebToolsSwitches } from './ComposerWebToolsSwitches'
 
 export interface ComposerWebToolsProps {
   token: string
@@ -84,86 +84,52 @@ export function ComposerWebTools({
 
   useLayoutEffect(() => {
     load()
-    return () => { requestGeneration.current += 1 }
+    window.addEventListener(webToolsSettingsChanged, load)
+    return () => {
+      requestGeneration.current += 1
+      window.removeEventListener(webToolsSettingsChanged, load)
+    }
   }, [load])
 
   const gate: WebToolsGate = gateWebTools({
     engine,
-      harnessPreset,
+    harnessPreset,
     capabilities: capabilities.value,
     capabilitiesError: capabilities.error,
   })
-  // Native-tool composers do not expose the extra shared-tool controls.
-  const unavailableContext = engine === 'codex' || engine === 'deepseek-harness' || engine === 'claude-code'
-  const displayedPolicy = unavailableContext ? WEB_TOOLS_DEFAULT : policy
-  const searchReady = Boolean(gate.searchEnabled && settings.value && !settings.error && settings.value.provider !== 'none')
+  const searchReady = gate.searchEnabled && settings.value?.configured === true
   useLayoutEffect(() => {
-    onAvailabilityChange?.({ engine, token, search: !unavailableContext && searchReady, fetch: !unavailableContext && gate.fetchEnabled })
-  }, [engine, token, unavailableContext, searchReady, gate.fetchEnabled, onAvailabilityChange])
+    onAvailabilityChange?.({ engine, token, search: searchReady, fetch: gate.fetchEnabled })
+  }, [engine, token, searchReady, gate.fetchEnabled, onAvailabilityChange])
 
-  const toggle = (kind: 'search' | 'fetch') => {
-    if (disabled || unavailableContext) return
-    const enabled = gate[kind === 'search' ? 'searchEnabled' : 'fetchEnabled']
-    const current = policy[kind]
-    if (!enabled && !current) return
-    onChange(kind === 'search' ? { ...policy, search: !current } : { ...policy, fetch: !current })
-  }
+  const searchDisabled = disabled || (!searchReady && !policy.search)
+  const fetchDisabled = disabled || (!gate.fetchEnabled && !policy.fetch)
 
-  const searchDisabled = disabled || unavailableContext || (!gate.searchEnabled && !policy.search)
-  const fetchDisabled = disabled || unavailableContext || (!gate.fetchEnabled && !policy.fetch)
-
-  const searchUnconfigured = gate.searchEnabled && !settings.error && settings.value
-    && settings.value.provider === 'none'
-  const acceptedLabel = unavailableContext ? '' : acceptedWebTools === 'unknown' ? ui('策略未知，无法确认')
+  const searchUnconfigured = gate.searchEnabled && settings.value && !settings.value.configured
+  const acceptedLabel = acceptedWebTools === 'unknown' ? ui('策略未知，无法确认')
     : typeof acceptedWebTools?.search === 'boolean' && typeof acceptedWebTools?.fetch === 'boolean'
       ? (acceptedWebTools.search && acceptedWebTools.fetch ? ui('共享搜索+读取')
         : acceptedWebTools.search ? ui('共享搜索') : acceptedWebTools.fetch ? ui('网页读取') : ui('全关'))
       : ''
-  const note = gate.reason === 'codex' ? ui('Codex 暂不支持共享搜索/读取')
-      : gate.reason === 'harness-preset' ? ui('当前 Harness 预设不支持共享搜索/读取')
-        : gate.reason === 'capabilities-failed' ? ui('读取共享工具能力失败')
-          : gate.reason === 'no-capabilities' ? ui('正在读取共享工具能力…')
-            : gate.reason === 'engine-unsupported' ? ui('当前引擎不支持共享搜索/读取')
-              : settings.error && gate.searchEnabled ? ui('读取共享搜索配置失败')
-              : ''
-
-  // Report availability without modifying another conversation's selection.
-  if (unavailableContext) return null
+  const note = gate.reason === 'harness-preset' ? ui('当前 Harness 预设不支持共享搜索/读取')
+    : gate.reason === 'capabilities-failed' ? ui('读取共享工具能力失败')
+    : gate.reason === 'no-capabilities' ? ui('正在读取共享工具能力…')
+    : gate.reason === 'engine-unsupported' ? ui('当前引擎不支持共享搜索/读取')
+    : settings.error && gate.searchEnabled ? ui('读取共享搜索配置失败')
+    : ''
 
   return (
-    <div className={`composer-web-tools${gate.reason === 'codex' || gate.reason === 'harness-preset' ? ' composer-web-tools--unavailable' : ''}`}>
-      <div className="composer-web-tools__switches" role="group" aria-label={ui("共享搜索/读取")}>
-        <button
-          className={`composer-web-tools__switch${displayedPolicy.search ? ' composer-web-tools__switch--on' : ''}`}
-          type="button"
-          role="switch"
-          aria-checked={displayedPolicy.search}
-          disabled={searchDisabled}
-          onClick={() => toggle('search')}
-        >
-          <span className="composer-web-tools__label">{ui("共享搜索")}</span>
-          <span className="composer-web-tools__state" aria-hidden="true" />
-        </button>
-        <button
-          className={`composer-web-tools__switch${displayedPolicy.fetch ? ' composer-web-tools__switch--on' : ''}`}
-          type="button"
-          role="switch"
-          aria-checked={displayedPolicy.fetch}
-          disabled={fetchDisabled}
-          onClick={() => toggle('fetch')}
-        >
-          <span className="composer-web-tools__label">{ui("网页读取")}</span>
-          <span className="composer-web-tools__state" aria-hidden="true" />
-        </button>
-      </div>
-      {(note || searchUnconfigured || (continuationPending && !unavailableContext)) ? (
+    <div className={`composer-web-tools${gate.reason === 'harness-preset' ? ' composer-web-tools--unavailable' : ''}`}>
+      <ComposerWebToolsSwitches policy={policy} onChange={onChange}
+        searchDisabled={searchDisabled} fetchDisabled={fetchDisabled} />
+      {(note || searchUnconfigured || continuationPending) ? (
         <div className="composer-web-tools__note" role="status">
           {gate.reason === 'capabilities-failed' || (settings.error && gate.searchEnabled) ? (
             <button type="button" className="composer-web-tools__retry" onClick={() => load()}>{ui("重试")}</button>
           ) : null}
           {note && <span>{note}</span>}
           {searchUnconfigured && !note && <span>{ui("共享搜索尚未配置；网页读取不受影响。")}</span>}
-          {continuationPending && !unavailableContext && <span>{ui("继续沿用被中断轮策略；插队使用消息自己的策略。")}</span>}
+          {continuationPending && <span>{ui("继续沿用被中断轮策略；插队使用消息自己的策略。")}</span>}
         </div>
       ) : null}
       {acceptedLabel ? (

@@ -1,9 +1,10 @@
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { writeFile, mkdtemp, cp, symlink, mkdir, rm } from 'node:fs/promises'
+import { writeFile, readFile, readdir, mkdtemp, cp, symlink, mkdir, rm } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 // Optional browser tools are supplied by the workspace; this command never installs dependencies.
 const { chromium } = await import(process.env.DEVWISP_PLAYWRIGHT_MODULE || 'playwright')
@@ -24,18 +25,34 @@ const scenarios = [],
 try {
   await mkdir(state.recoveryDir, { recursive: true })
   await cp(join(sourceRoot, 'src'), join(qaDir, 'src'), { recursive: true })
-  await symlink(join(repo, 'node_modules'), join(qaDir, 'node_modules'), 'dir')
+  const modules = join(qaDir, 'node_modules')
+  await mkdir(modules)
+  for (const name of await readdir(join(repo, 'node_modules'))) {
+    if (name === 'use-sync-external-store') continue
+    await symlink(join(repo, 'node_modules', name), join(modules, name), 'dir')
+  }
+  const baseUi = createRequire(import.meta.resolve('@base-ui/react'))
+  await symlink(dirname(baseUi.resolve('use-sync-external-store/package.json')), join(modules, 'use-sync-external-store'), 'dir')
   await writeFile(join(qaDir, 'package.json'), JSON.stringify({ type: 'module' }))
   await writeFile(
     join(qaDir, 'qa.html'),
     '<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/qa.tsx"></script></body></html>'
   )
-  await cp(new URL('./queuedEditRecovery.fixture.tsx', import.meta.url), join(qaDir, 'qa.tsx'))
+  // The old collaboration component was removed; exercise the live single-chat
+  // composer here. Group queue editing is covered by workgroupQueueEdit.mjs.
+  const oldFixture = await readFile(new URL('./queuedEditRecovery.fixture.tsx', import.meta.url), 'utf8')
+  const singleFixture = oldFixture
+    .replace("import './src/components/collaboration.css'\n", '')
+    .replace("import { CollaborationComposer } from './src/components/CollaborationComposer'\n", '')
+    .replace(/function Group\(\) \{[\s\S]*?\n\}\nfunction App\(\)/, 'function App()')
+    .replace("{mode === 'group' ? <Group /> : <Single />}", '<Single />')
+    .replace("  token: 'qa',", "  token: 'qa', webTools: { search: false, fetch: false }, onWebToolsChange: noop,")
+  await writeFile(join(qaDir, 'qa.tsx'), singleFixture)
   server = await createServer({
     configFile: false,
     root: state.qaDir,
     plugins: [react()],
-    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
+    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base', 'use-sync-external-store/shim', 'use-sync-external-store/shim/with-selector'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [state.qaDir, dirname(repo)] } },
   })
   await server.listen()
@@ -46,7 +63,7 @@ try {
       : {}),
     args: ['--no-sandbox'],
   })
-  for (const mode of ['group', 'single']) {
+  for (const mode of ['single']) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.addInitScript(() => {
       const timers = new Map(),

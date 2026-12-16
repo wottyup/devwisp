@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .codex_app_server import CodexAppServer, CodexRuntimeError
+from .codex_app_server import CodexAppServer, CodexRuntimeError, CodexWebToolsUnavailable
 from .claude_code import ClaudeCodeError, ClaudeCodeServer, is_claude_thread_id
 from .deepseek_harness import is_deepseek_thread_id
 from .antigravity import is_antigravity_thread_id
@@ -107,6 +107,10 @@ class SharedStateStore:
             CREATE TABLE IF NOT EXISTS paused_threads (thread_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS pinned_threads (thread_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS thread_workspaces (thread_id TEXT PRIMARY KEY, cwd TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS codex_web_policies (
+                thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, search INTEGER NOT NULL, fetch INTEGER NOT NULL,
+                PRIMARY KEY (thread_id, turn_id)
+            );
             CREATE TABLE IF NOT EXISTS translated_user_messages (
                 request_id TEXT PRIMARY KEY,
                 thread_id TEXT NOT NULL,
@@ -445,6 +449,13 @@ class SharedStateStore:
     def unverified(self, message_id: str) -> None:
         self.connection.execute("UPDATE queued_messages SET state = 'unverified' WHERE id = ?", (message_id,))
 
+    def release_unsent(self, thread_id: str, message_id: str) -> None:
+        self.connection.execute(
+            "UPDATE queued_messages SET state = 'pending', attempt_at = NULL "
+            "WHERE thread_id = ? AND id = ? AND state = 'sending'",
+            (thread_id, message_id),
+        )
+
     def delivered(self, thread_id: str, message_id: str, turn_id: str | None, *, new_turn: bool) -> None:
         row = self.connection.execute("SELECT payload FROM queued_messages WHERE thread_id = ? AND id = ?", (thread_id, message_id)).fetchone()
         if not row:
@@ -537,6 +548,29 @@ class SharedStateStore:
             else:
                 self.connection.execute("DELETE FROM pinned_threads WHERE thread_id = ?", (thread_id,))
 
+    def record_codex_web_policy(self, thread_id: str, turn_id: str, policy: dict[str, bool]) -> None:
+        self.connection.execute(
+            "INSERT OR IGNORE INTO codex_web_policies VALUES (?, ?, ?, ?)",
+            (thread_id, turn_id, policy['search'], policy['fetch']),
+        )
+
+    def codex_web_policy(self, thread_id: str, turn_id: str) -> dict[str, bool] | None:
+        row = self.connection.execute(
+            "SELECT search, fetch FROM codex_web_policies WHERE thread_id = ? AND turn_id = ?", (thread_id, turn_id),
+        ).fetchone()
+        return {'search': bool(row['search']), 'fetch': bool(row['fetch'])} if row else None
+
+    def apply_codex_web_policies(self, thread_id: str, turns: list[dict[str, Any]]) -> None:
+        by_id = {turn['id']: turn for turn in turns if isinstance(turn, dict) and isinstance(turn.get('id'), str)}
+        ids = list(by_id)
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            placeholders = ','.join('?' for _ in batch)
+            for row in self.connection.execute(
+                f"SELECT * FROM codex_web_policies WHERE thread_id = ? AND turn_id IN ({placeholders})", (thread_id, *batch),
+            ):
+                by_id[row['turn_id']]['webTools'] = {'search': bool(row['search']), 'fetch': bool(row['fetch'])}
+
     def thread_workspace(self, thread_id: str) -> str | None:
         row = self.connection.execute("SELECT cwd FROM thread_workspaces WHERE thread_id = ?", (thread_id,)).fetchone()
         return row["cwd"] if row else None
@@ -565,6 +599,7 @@ class SharedStateStore:
                 "paused_threads",
                 "pinned_threads",
                 "thread_workspaces",
+                "codex_web_policies",
                 "translated_user_messages",
             ):
                 self.connection.execute(f"DELETE FROM {table} WHERE thread_id = ?", (thread_id,))
@@ -619,6 +654,7 @@ class SharedQueueService:
         self._locks: dict[str, asyncio.Lock] = {}
         self._translation_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._advance_tasks: dict[str, asyncio.Task[None]] = {}
+        self._web_retry_after: dict[str, tuple[str, float]] = {}
         self._runner: asyncio.Task[None] | None = None
         self._listener: asyncio.Task[None] | None = None
         self._closed = False
@@ -635,7 +671,7 @@ class SharedQueueService:
             policy = policy_snapshot(payload.get('webTools'))
         except ValueError:
             return '排队消息的网页工具策略无效，请编辑后重试。'
-        if (policy['search'] or policy['fetch']) and not (is_claude_thread_id(thread_id) or is_deepseek_thread_id(thread_id) or is_antigravity_thread_id(thread_id)):
+        if (policy['search'] or policy['fetch']) and thread_id.startswith('collaboration:'):
             return '当前引擎暂不支持 DevWisp 共享网页工具。'
         if (policy['search'] or policy['fetch']) and is_deepseek_thread_id(thread_id) and isinstance(self.deepseek, ClaudeCodeServer):
             restriction = getattr(self.deepseek, 'web_tools_restriction', None)
@@ -669,6 +705,7 @@ class SharedQueueService:
             else:
                 await self.codex.delete_thread(thread_id)
             self.store.delete_thread(thread_id)
+            self._web_retry_after.pop(thread_id, None)
             await self.changed(thread_id)
 
     async def _read_thread(
@@ -861,7 +898,14 @@ class SharedQueueService:
             else:
                 # Codex accepts an empty input turn after interruption. It
                 # continues from thread context without a synthetic user item.
-                result = await self.codex.start_turn(thread_id, "", allow_empty=True)
+                source_turn = interrupted_turn_id
+                if not source_turn:
+                    source_turn = self.continuation_turn_id(thread_id, await self._read_thread(thread_id))
+                original = self.store.codex_web_policy(thread_id, source_turn) if source_turn else None
+                if payload and 'webTools' in payload and policy_snapshot(payload['webTools']) != policy_snapshot(original):
+                    raise QueueConflictError('续接回复的网页工具策略必须与中断的轮次一致。')
+                result = await self.codex.start_turn(thread_id, "", allow_empty=True,
+                                                     **({'web_tools': original} if original else {}))
                 turn = result.get("turn")
                 turn_id = turn.get("id") if isinstance(turn, dict) else None
             if not turn_id:
@@ -959,6 +1003,10 @@ class SharedQueueService:
     async def advance(self, thread_id: str) -> None:
         async with self._lock(thread_id):
             queue = self.store.queue(thread_id)
+            retry = self._web_retry_after.get(thread_id)
+            if retry and queue and retry[0] == queue[0]['id'] and asyncio.get_running_loop().time() < retry[1]:
+                return
+            self._web_retry_after.pop(thread_id, None)
             is_claude = self._local_engine(thread_id) is not None
             if not queue or self.store.is_paused(thread_id) or queue[0].get("editing") or queue[0].get("sendAttempt") or (self.codex.handed_off and not is_claude):
                 return
@@ -1037,6 +1085,14 @@ class SharedQueueService:
             turn_id = await self.send(thread_id, payload, not new_turn)
             if not turn_id:
                 raise RuntimeError("对话引擎未确认消息所属的回复轮次")
+        except CodexWebToolsUnavailable:
+            # Only this preflight failure proves turn/start was never sent.
+            # Manual send can retry immediately, automatic delivery waits one poll.
+            self.store.release_unsent(thread_id, payload['id'])
+            self.store.set_block(thread_id, 'Codex 共享网页工具暂不可用，消息将自动重试。')
+            self._web_retry_after[thread_id] = (payload['id'], asyncio.get_running_loop().time() + 15)
+            await self.changed(thread_id)
+            return False
         except asyncio.CancelledError:
             self.store.unverified(payload["id"])
             await self.changed(thread_id)
@@ -1050,6 +1106,7 @@ class SharedQueueService:
             thread_id, payload["id"], turn_id,
             new_turn=new_turn or bool(previous_turn_id and turn_id != previous_turn_id),
         )
+        self._web_retry_after.pop(thread_id, None)
         self.store.set_block(thread_id, None)
         await self.changed(thread_id)
         return True
@@ -1146,6 +1203,9 @@ class SharedQueueService:
         if (active_turn and is_deepseek_thread_id(thread_id) and isinstance(self.deepseek, ClaudeCodeServer)
                 and policy_snapshot(candidate.get('webTools')) != self.deepseek.turn_web_tools(thread_id, active_turn)):
             # A queued snapshot must never change an active native grant.
+            return False
+        if (active_turn and self._local_engine(thread_id) is None and
+                policy_snapshot(candidate.get('webTools')) != policy_snapshot(self.store.codex_web_policy(thread_id, active_turn))):
             return False
         if busy and not active_turn:
             await self._block(thread_id, "正在确认当前回复，暂时无法立即发送；确认后可重试")

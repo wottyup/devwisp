@@ -1,6 +1,9 @@
 .message-quote-menu { display: inline-flex; flex: 0 0 auto; }
 .chat-message__actions .message-quote-menu .message-quote-menu__trigger { display: inline-flex; justify-content: center; width: 28px; min-height: 28px; padding: 0; touch-action: manipulation; }
 .message-quote-menu__trigger:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.message-quote-menu--labeled .message-quote-menu__trigger { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: .84em; cursor: pointer; touch-action: manipulation; }
+.message-quote-menu--labeled .message-quote-menu__trigger:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.message-quote-menu--labeled .message-quote-menu__trigger:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .message-quote-menu__popover { position: fixed; z-index: 160; box-sizing: border-box; width: max-content; max-width: calc(100vw - 16px); padding: 5px; overflow: auto; border: 1px solid #454b58; border-radius: 9px; background: #24272e; color: #e6e9ef; box-shadow: 0 5px 20px rgba(0, 0, 0, .18); font-family: inherit; font-size: calc(12px + var(--mobile-font-offset)); }
 .message-quote-menu__action { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; touch-action: manipulation; }
 .message-quote-menu__action > svg { flex: 0 0 auto; }

@@ -1,10 +1,14 @@
 import { ArrowDown, ArrowUp, ChevronDown, LoaderCircle, Pencil, RotateCcw, X } from './common/Icons'
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { type QueuedMessageSendMode, type QueuedTurnMessage } from '../hooks/useDevWisp'
 import type { TranslationPreferences } from '../lib/translationPreferences'
 import { ui, uiFormat, uiMessage } from '../lib/uiLanguage'
 import type { ChatEngine, ComposerMenuOption } from './chatTypes'
 import { ImagePreviewButton } from './ImagePreviewButton'
+
+export function ComposerQueueCopy({ summary, detail, children }: { summary: string; detail?: ReactNode; children?: ReactNode }) {
+  return <span className="composer-queue__copy"><strong title={summary}>{summary}</strong>{detail != null && <small>{detail}</small>}{children}</span>
+}
 
 export interface ComposerQueueProps {
   activeTranslation: TranslationPreferences
@@ -131,7 +135,7 @@ export function ComposerQueue({
           return (
             <div className={`composer-queue__item${isEditing ? ' composer-queue__item--editing' : ''}`} key={message.id}>
               <span className="composer-queue__index">{index + 1}</span>
-              <span className="composer-queue__copy"><strong>{summary}</strong><small data-tooltip={translationFailed && message.translationError ? uiMessage(message.translationError) : undefined}>{queuedPreferencesLabel ? `${queuedPreferencesLabel} · ` : ''}{uiMessage(queueStatus)}</small>{message.images.length > 0 ? <span className="composer-queue__images">{message.images.map((image, imageIndex) => <ImagePreviewButton key={`${image.name}-${imageIndex}`} className="composer-queue__image" src={`data:${image.mediaType};base64,${image.data}`} name={image.name} gallery={previewImages} imageIndex={imageIndex} />)}</span> : null}</span>
+              <ComposerQueueCopy summary={summary} detail={<span data-tooltip={translationFailed && message.translationError ? uiMessage(message.translationError) : undefined}>{queuedPreferencesLabel ? `${queuedPreferencesLabel} · ` : ''}{uiMessage(queueStatus)}</span>}>{message.images.length > 0 ? <span className="composer-queue__images">{message.images.map((image, imageIndex) => <ImagePreviewButton key={`${image.name}-${imageIndex}`} className="composer-queue__image" src={`data:${image.mediaType};base64,${image.data}`} name={image.name} gallery={previewImages} imageIndex={imageIndex} />)}</span> : null}</ComposerQueueCopy>
               <span className="composer-queue__order" role="group" aria-label={uiFormat("调整第 {0} 条发送顺序", index + 1)}>
                 <button className="composer-queue__move" type="button" disabled={!canMoveUp} onClick={() => previousMessage && void moveQueuedMessage(message.id, previousMessage.id, 'up')} aria-label={uiFormat("上移第 {0} 条排队消息", index + 1)} data-tooltip={ui("上移一位")}><ArrowUp size={14} /></button>
                 <button className="composer-queue__move" type="button" disabled={!canMoveDown} onClick={() => nextMessage && void moveQueuedMessage(message.id, nextMessage.id, 'down')} aria-label={uiFormat("下移第 {0} 条排队消息", index + 1)} data-tooltip={ui("下移一位")}><ArrowDown size={14} /></button>

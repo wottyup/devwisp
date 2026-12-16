@@ -58,7 +58,7 @@ const publicSettings = (token) => {
     allowPrivateNetwork: serverState.allowPrivateNetwork,
     hasApiKey: Boolean(serverState.apiKey),
     configured: serverState.provider !== 'none' && Boolean(serverState.endpoint)
-      && (serverState.provider !== 'tavily' || Boolean(serverState.apiKey)),
+      && (!['tavily', 'deepseek'].includes(serverState.provider) || Boolean(serverState.apiKey)),
   }
 }
 
@@ -99,7 +99,7 @@ try {
   await writeFile(join(qa, 'package.json'), '{"type":"module"}')
   await writeFile(join(qa, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/app.tsx"></script></body></html>')
   server = await createServer({ configFile: false, root: qa, cacheDir: join(qa, '.vite'), plugins: [react()],
-    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
+    optimizeDeps: { include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [qa, dirname(repo)] } } })
   await server.listen()
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
@@ -178,7 +178,7 @@ try {
   async function open(width) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 701 })
     page.setDefaultTimeout(12000)
-    page.on('pageerror', (error) => { errors.push(error.message); console.log('Browser error:', error.stack) })
+    page.on('pageerror', (error) => { errors.push(error.message); console.log('Browser error:', error.message, error.stack) })
     await page.addInitScript(() => {
       window.qaTasks = []
       localStorage.setItem('devwisp.workspace-explorer-collapsed', 'true')
@@ -232,6 +232,23 @@ try {
   assert.equal(capText.includes('DeepSeek Harness'), true)
   assert.equal(capText.includes('搜索支持'), true)
   assert.equal(capText.includes('搜索不支持'), true)
+
+  await selectProvider('DeepSeek')
+  assert.equal(await endpointInput().inputValue(), 'https://api.deepseek.com/v1/tools/search')
+  assert.equal(await endpointInput().isDisabled(), true)
+  await keyInput().fill('draft-key')
+  await selectProvider('Tavily')
+  assert.equal(await keyInput().inputValue(), '')
+  assert.equal(await endpointInput().inputValue(), '')
+  await selectProvider('DeepSeek')
+  await keyInput().fill('test-deepseek-key')
+  await saveButton().click()
+  await card.locator('.native-config__message').waitFor()
+  assert.equal(putBodies.at(-1).provider, 'deepseek')
+  assert.equal(await keyInput().inputValue(), '')
+  await testButton().click()
+  await card.locator('.native-config__message').waitFor()
+  assert.equal(await messageText(), '测试通过：获取 3 条来源。')
 
   // A2. Save a new config (searxng + endpoint + private + key).
   await selectProvider('SearXNG')
@@ -377,7 +394,7 @@ try {
   async function openDirectCard() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
     page.setDefaultTimeout(12000)
-    page.on('pageerror', (error) => { errors.push(error.message); console.log('Browser error:', error.stack) })
+    page.on('pageerror', (error) => { errors.push(error.message); console.log('Browser error:', error.message, error.stack) })
     await page.addInitScript(() => {
       window.qaTasks = []
       localStorage.setItem('devwisp.workspace-explorer-collapsed', 'true')
@@ -664,7 +681,7 @@ try {
     delete capsFailByToken['qa-new']
     await cardQ.getByRole('button', { name: /重试读取能力/ }).click()
     await cardQ.locator('.web-tools-capability').first().waitFor()
-    assert.equal(await cardQ.locator('.web-tools-capability').count(), 5, 'new matrix loaded')
+    assert.equal(await cardQ.locator('.web-tools-capability').count(), Object.keys(capsByToken['qa-new'].engines).length, 'new matrix loaded')
     assert.equal(await cardQ.locator('.web-tools-load-error').count(), 0)
     assert.deepEqual(errors, [])
     await pageQ.close()

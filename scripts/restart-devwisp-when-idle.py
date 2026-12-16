@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
 CLAUDE_DATABASES = tuple(CODEX_HOME / directory / filename
     for directory in ("devwisp", "codex-remote")
-    for filename in ("claude-code.sqlite3", "deepseek-harness.sqlite3"))
+    for filename in ("claude-code.sqlite3", "deepseek-harness.sqlite3", "antigravity.sqlite3"))
 
 
 def service_pid(unit: str) -> int:
@@ -70,13 +70,76 @@ def rollout_active(path: Path) -> bool:
     return False
 
 
-def active_turns() -> list[str]:
+def group_work_active(path: Path) -> bool:
+    """A parked file waiter can resume on startup, a native turn cannot."""
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5) as database:
+        tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "workgroup_session_claims" in tables and database.execute(
+                "SELECT 1 FROM workgroup_session_claims LIMIT 1").fetchone():
+            return True
+        if "queued_messages" in tables and database.execute(
+                "SELECT 1 FROM queued_messages WHERE state IN ('submitting','sending') LIMIT 1").fetchone():
+            return True
+        if "workgroup_rounds" not in tables:
+            return False
+        for status, data in database.execute(
+                "SELECT status,data FROM workgroup_rounds WHERE status IN ('active','stopping')"):
+            if status == "stopping":
+                return True
+            jobs = json.loads(data)["jobs"]
+            pending = [job for job in jobs if job["status"] == "pending"]
+            if not pending or any(job.get("phase") != "waitingFiles" for job in pending):
+                return True
+            if any(job["status"] in ("running", "sending", "unknown") or job.get("checkingDelivery")
+                   or job.get("checkingReview") for job in jobs):
+                return True
+    return False
+
+
+def native_threads() -> list[tuple[str, str, int | None]]:
     with sqlite3.connect(f"file:{(CODEX_HOME / 'state_5.sqlite').as_posix()}?mode=ro", uri=True, timeout=5) as database:
-        threads = list(database.execute("SELECT id, rollout_path FROM threads"))
+        columns = {row[1] for row in database.execute("PRAGMA table_info(threads)")}
+        updated = "updated_at" if "updated_at" in columns else "NULL"
+        return list(database.execute(f"SELECT id, rollout_path, {updated} FROM threads"))
+
+
+def missing_histories(pid: int) -> set[tuple[str, str, int]]:
+    """Remember only absent histories whose last update predates this service."""
+    try:
+        with Path("/proc/stat").open() as stats:
+            boot = next(int(line.split()[1]) for line in stats if line.startswith("btime "))
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        started = boot + int(fields[19]) // os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return set()
+    if not (CODEX_HOME / "state_5.sqlite").is_file():
+        return set()
+    missing = set()
+    for thread_id, path, updated in native_threads():
+        if not path or not isinstance(updated, int) or not 0 < updated < started:
+            continue
+        try:
+            Path(path).stat()
+        except FileNotFoundError:
+            missing.add((thread_id, path, updated))
+        except OSError:
+            continue
+    return missing
+
+
+def active_turns(historical: set[tuple[str, str, int]] | None = None) -> list[str]:
     active = []
-    for thread_id, rollout_path in threads:
+    for thread_id, rollout_path, updated in native_threads():
         path = Path(rollout_path) if rollout_path else None
-        # Missing history is not evidence that a native task has finished.
+        # A newly missing, changed or unreadable rollout still blocks restart.
+        if path and historical and (thread_id, rollout_path, updated) in historical:
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                active.append(thread_id)
+                continue
         if path is None or not path.is_file() or rollout_active(path):
             active.append(thread_id)
     for path in dict.fromkeys(path.resolve() for path in CLAUDE_DATABASES if path.is_file()):
@@ -84,6 +147,10 @@ def active_turns() -> list[str]:
             active.extend(row[0] for row in database.execute(
                 "SELECT thread_id FROM claude_threads WHERE running_turn_id IS NOT NULL AND running_turn_id != ''"
             ))
+    for state in {(CODEX_HOME / directory / "shared-state.sqlite3").resolve()
+                  for directory in ("devwisp", "codex-remote")}:
+        if state.is_file() and group_work_active(state):
+            active.append("pending-work")
     return active
 
 
@@ -108,8 +175,9 @@ def main() -> None:
         temporary.write_text(json.dumps(data, indent=2))
         temporary.replace(args.report_path)
 
+    historical = missing_histories(args.expected_pid)
     if args.check_only:
-        print(f"active_turn_count={len(active_turns())}")
+        print(f"active_turn_count={len(active_turns(historical))}")
         return
 
     deadline = time.monotonic() + args.wait_seconds
@@ -119,13 +187,13 @@ def main() -> None:
             report("service_changed", actualPid=service_pid(args.unit))
             print("Service changed before activation; skipping restart.")
             return
-        active_count = len(active_turns())
+        active_count = len(active_turns(historical))
         if active_count != last_count:
             report("waiting_for_idle", activeTurnCount=active_count)
             last_count = active_count
         if not active_count:
             time.sleep(2)
-            if service_pid(args.unit) == args.expected_pid and not active_turns():
+            if service_pid(args.unit) == args.expected_pid and not active_turns(historical):
                 report("restarting", activeTurnCount=0)
                 try:
                     subprocess.run(["systemctl", "restart", args.unit], check=True, timeout=90)

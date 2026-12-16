@@ -20,10 +20,13 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from watchfiles import Change, DefaultFilter, awatch
 from websockets.asyncio.client import connect as websocket_connect
 from .codex_history import CodexHistoryStore
+from .codex_web_tools import CodexWebTools
+from .web_tools_policy import enabled, policy_snapshot
 from .thread_activity import LiveThreadActivity
 from .mcp_approvals import MCPApprovalError, MCPApprovalStore, mcp_tool_confirmation
 from .ssh_mcp_settings import SSH_MCP_SERVER_NAME, SshMcpSettingsError, SshMcpSettingsStore
@@ -37,6 +40,8 @@ class CodexRuntimeError(RuntimeError):
     pass
 
 
+class CodexWebToolsUnavailable(CodexRuntimeError):
+    """The requested web tools could not be loaded before sending turn/start."""
 
 
 class CodexHandoffBusyError(CodexRuntimeError):
@@ -116,6 +121,7 @@ class WorkspaceSnapshot:
     text_files: dict[str, bytes]
     complete: bool
     metadata: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+    digests: dict[str, bytes] = field(default_factory=dict)
 
 
 @dataclass
@@ -131,6 +137,8 @@ def snapshot_workspace(workspace: Path, *, exclude_paths: tuple[Path, ...] = ())
     paths: set[str] = set()
     text_files: dict[str, bytes] = {}
     metadata: dict[str, tuple[int, int, int]] = {}
+    digests: dict[str, bytes] = {}
+    digest_budget = _WORKSPACE_DIFF_MAX_TOTAL_BYTES
     total_bytes = 0
     complete = True
     deadline = time.monotonic() + 0.5
@@ -162,6 +170,12 @@ def snapshot_workspace(workspace: Path, *, exclude_paths: tuple[Path, ...] = ())
                 size = stat.st_size
                 metadata[relative] = (stat.st_mtime_ns, stat.st_ctime_ns, size)
                 if size > _WORKSPACE_DIFF_MAX_FILE_BYTES or total_bytes + size > _WORKSPACE_DIFF_MAX_TOTAL_BYTES:
+                    # A dependency tool can rewrite a large lockfile byte for
+                    # byte. Compare content without retaining it for a diff.
+                    if size <= min(digest_budget, 8 * _WORKSPACE_DIFF_MAX_FILE_BYTES):
+                        digest_budget -= size
+                        with open(entry.path, "rb") as source:
+                            digests[relative] = hashlib.sha256(source.read(size + 1)).digest()
                     continue
                 with open(entry.path, "rb") as source:
                     content = source.read(_WORKSPACE_DIFF_MAX_FILE_BYTES + 1)
@@ -179,7 +193,8 @@ def snapshot_workspace(workspace: Path, *, exclude_paths: tuple[Path, ...] = ())
             complete = False
             break
         pending.extend(reversed(next_directories))
-    return WorkspaceSnapshot(paths=frozenset(paths), text_files=text_files, complete=complete, metadata=metadata)
+    return WorkspaceSnapshot(paths=frozenset(paths), text_files=text_files, complete=complete,
+                             metadata=metadata, digests=digests)
 
 
 def workspace_snapshot_changes(before: WorkspaceSnapshot, after: WorkspaceSnapshot) -> dict[str, str]:
@@ -192,6 +207,8 @@ def workspace_snapshot_changes(before: WorkspaceSnapshot, after: WorkspaceSnapsh
     for path in before.paths & after.paths:
         if path in before.text_files and path in after.text_files:
             modified = before.text_files[path] != after.text_files[path]
+        elif path in before.digests and path in after.digests:
+            modified = before.digests[path] != after.digests[path]
         else:
             modified = before.metadata.get(path) != after.metadata.get(path)
         if modified:
@@ -277,6 +294,11 @@ def workspace_change_entries(
             diff = _workspace_text_diff(path, before, after)
             if diff:
                 entry["diff"], entry["additions"], entry["deletions"] = diff
+        elif kind == "update" and after_snapshot is not None:
+            if path in baseline.digests and path in after_snapshot.digests:
+                entry["contentVerified"] = True
+            elif path in baseline.metadata and path in after_snapshot.metadata:
+                entry["contentVerified"] = baseline.metadata[path][2] != after_snapshot.metadata[path][2]
         entries.append(entry)
     return entries
 
@@ -333,11 +355,13 @@ class CodexAppServer:
         self._mcp_approval_store: MCPApprovalStore | None = None
         self._terminal_handoff: TerminalHandoffBroker | None = None
         self._ssh_mcp_settings: SshMcpSettingsStore | None = None
+        self.web_tools: CodexWebTools | None = None
         # thread/start creates an in-memory thread before its first rollout
         # exists. Such a thread can accept turn/start but not thread/resume.
         self._fresh_thread_cwds: dict[str, Path] = {}
         self._loaded_thread_workspaces: dict[str, Path] = {}
         self._thread_setup_locks: dict[str, asyncio.Lock] = {}
+        self._resume_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._thread_approval_policies: dict[str, ApprovalPolicy] = {}
         self._pending_thread_settings: dict[tuple[str, ApprovalPolicy], asyncio.Future[dict[str, Any]]] = {}
         self._last_completed_turn_ids: dict[str, str] = {}
@@ -374,8 +398,10 @@ class CodexAppServer:
     def enable_ssh_mcp(self, settings: SshMcpSettingsStore) -> None:
         self._ssh_mcp_settings = settings
 
-    def _thread_mcp_config(self, terminal_context: str | None) -> dict[str, Any] | None:
+    def _thread_mcp_config(self, terminal_context: str | None, web_client: str | None = None) -> dict[str, Any] | None:
         servers: dict[str, Any] = {}
+        if web_client and self.web_tools:
+            servers['devwisp_web'] = self.web_tools.config(web_client)
         if self._ssh_mcp_settings is not None:
             try:
                 ssh_server = self._ssh_mcp_settings.codex_server_config()
@@ -667,6 +693,10 @@ class CodexAppServer:
             and (status_type in {"idle", "notLoaded"} or cached_turn_ended)
         ):
             self._active_turn_ids.pop(thread_id, None)
+            if self.web_tools:
+                await self.web_tools.finish(thread_id, active_before)
+        if self.web_tools and isinstance(turns, list):
+            self.web_tools.store.apply_codex_web_policies(thread_id, turns)
         workspace_changes = self._workspace_change_results.get(thread_id, {})
         turn_ids = {
             turn.get("id")
@@ -763,10 +793,13 @@ class CodexAppServer:
                 self._history.delete_thread(thread_id)
             except OSError as error:
                 raise CodexRuntimeError(str(error)) from error
-        self._forget_thread_runtime_state(thread_id)
+        await self._forget_thread_runtime_state(thread_id)
         await self.notify_threads_changed()
 
-    def _forget_thread_runtime_state(self, thread_id: str) -> None:
+    async def _forget_thread_runtime_state(self, thread_id: str) -> None:
+        if self.web_tools:
+            await self.web_tools.finish(thread_id)
+            self.web_tools.clients.pop(thread_id, None)
         self._live_activity.forget(thread_id)
         self._active_turn_ids.pop(thread_id, None)
         self._fresh_thread_cwds.pop(thread_id, None)
@@ -854,7 +887,10 @@ class CodexAppServer:
             "serviceName": "devwisp_web",
         }
         terminal_context = secrets.token_hex(16) if self._terminal_handoff else None
-        mcp_config = self._thread_mcp_config(terminal_context)
+        # Loaded threads ignore a later MCP config, including empty threads
+        # without a rollout. Install an unprivileged transport at creation.
+        web_client = secrets.token_urlsafe(32) if self.web_tools and self.web_tools.broker.port else None
+        mcp_config = self._thread_mcp_config(terminal_context, web_client)
         if mcp_config:
             params["config"] = mcp_config
         if model:
@@ -866,6 +902,8 @@ class CodexAppServer:
         thread = result.get("thread")
         if not isinstance(thread, dict) or not isinstance(thread.get("id"), str):
             raise CodexRuntimeError("Codex 没有返回新对话编号")
+        if web_client and self.web_tools:
+            self.web_tools.clients[thread['id']] = web_client
         self._usage_models[thread['id']] = result.get('model') or thread.get('model') or model
         if terminal_context and self._terminal_handoff:
             self._terminal_handoff.bind_context(terminal_context, thread["id"])
@@ -883,6 +921,12 @@ class CodexAppServer:
                 await self.resume_thread(thread_id, cwd=cwd)
 
     async def resume_thread(self, thread_id: str, cwd: Path | None = None) -> dict[str, Any]:
+        # Concurrent windows must reuse the MCP client from the first resume.
+        # Codex ignores replacement MCP configs once the thread is loaded.
+        async with self._resume_locks.setdefault(thread_id, asyncio.Lock()):
+            return await self._resume_thread_locked(thread_id, cwd)
+
+    async def _resume_thread_locked(self, thread_id: str, cwd: Path | None) -> dict[str, Any]:
         await self._prepare_runtime_thread(thread_id)
         if self._runtime_home != self._history_home and not self._database_has_thread(
             self._runtime_home / "thread_history_1.sqlite", thread_id,
@@ -890,7 +934,10 @@ class CodexAppServer:
             raise CodexRuntimeError("本机 Codex 历史数据库没有该对话，无法在隔离运行时中恢复。")
         params: dict[str, Any] = {"threadId": thread_id}
         terminal_context = secrets.token_hex(16) if self._terminal_handoff else None
-        mcp_config = self._thread_mcp_config(terminal_context)
+        web_client = None
+        if self.web_tools and self.web_tools.broker.port:
+            web_client = self.web_tools.clients.get(thread_id) or secrets.token_urlsafe(32)
+        mcp_config = self._thread_mcp_config(terminal_context, web_client)
         if mcp_config:
             params["config"] = mcp_config
         if cwd is not None:
@@ -899,6 +946,10 @@ class CodexAppServer:
         thread = result.get("thread")
         if not isinstance(thread, dict):
             raise CodexRuntimeError("Codex 无法恢复该对话")
+        if web_client and self.web_tools:
+            self.web_tools.clients[thread_id] = web_client
+        if self.web_tools and isinstance(thread.get('turns'), list):
+            self.web_tools.store.apply_codex_web_policies(thread_id, thread['turns'])
         self._usage_models[thread_id] = result.get('model') or thread.get('model')
         if terminal_context and self._terminal_handoff:
             self._terminal_handoff.bind_context(terminal_context, thread_id)
@@ -1020,6 +1071,21 @@ class CodexAppServer:
             await self._stop_workspace_change_watch(thread_id)
         self._workspace_change_results.clear()
 
+    async def _require_web_tools(self, thread_id: str, cwd: Path | None, policy: dict[str, bool]) -> None:
+        if not self.web_tools or not self.web_tools.broker.port:
+            raise CodexWebToolsUnavailable('共享网页工具服务尚未启动。')
+        unavailable = '当前 Codex 对话未能加载共享网页工具，请重新打开对话或关闭网页工具。'
+        try:
+            if thread_id not in self.web_tools.clients:
+                await self.resume_thread(thread_id, cwd)
+            inventory = await self.request('mcpServerStatus/list', {
+                'threadId': thread_id, 'serverName': 'devwisp_web', 'detail': 'toolsAndAuthOnly',
+            })
+        except (CodexRuntimeError, asyncio.TimeoutError) as error:
+            raise CodexWebToolsUnavailable(unavailable) from error
+        if not self.web_tools.ready(thread_id, inventory, policy):
+            raise CodexWebToolsUnavailable(unavailable)
+
     async def start_turn(
         self,
         thread_id: str,
@@ -1031,7 +1097,10 @@ class CodexAppServer:
         cwd: Path | None = None,
         allow_empty: bool = False,
         sandbox_policy: dict[str, Any] | None = None,
+        web_tools: dict[str, bool] | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
+        policy = policy_snapshot(web_tools)
         images = image_paths or []
         if not allow_empty and not prompt.strip() and not images:
             raise CodexRuntimeError("请填写消息或附加图片")
@@ -1065,10 +1134,32 @@ class CodexAppServer:
                 params["cwd"] = str(cwd)
             elif resolved_cwd is not None and fresh_cwd is None and self._loaded_thread_workspaces.get(thread_id) != resolved_cwd:
                 await self.resume_thread(thread_id, cwd)
+            if enabled(policy):
+                await self._require_web_tools(thread_id, cwd, policy)
+                names = ', '.join(f'web_{kind}' for kind, allowed in policy.items() if allowed)
+                params['additionalContext'] = {'devwisp_web': {'kind': 'application', 'value': (
+                    f'For this turn prefer the devwisp_web MCP tools for web tasks. Enabled tools: {names}. '
+                    'Use only enabled tools, concise search terms (up to 128 characters), and cite the source URLs.'
+                )}}
+            elif self.web_tools and thread_id in self.web_tools.clients:
+                # Codex retains earlier application context in conversation history.
+                params['additionalContext'] = {'devwisp_web': {
+                    'kind': 'application', 'value': 'The devwisp_web MCP tools are disabled for this turn.',
+                }}
             await self._start_workspace_change_watch(thread_id, cwd)
+            if self.web_tools:
+                await self.web_tools.begin(thread_id, policy)
             result = await self.request("turn/start", params)
             turn = result.get("turn")
             turn_id = turn.get("id") if isinstance(turn, dict) and isinstance(turn.get("id"), str) else None
+            completed = isinstance(turn, dict) and turn.get("status") in {"completed", "interrupted", "failed"}
+            if self.web_tools:
+                if turn_id:
+                    turn['webTools'] = policy
+                    await self.web_tools.accept(thread_id, turn_id, request_id, policy,
+                                                completed or self._last_completed_turn_ids.get(thread_id) == turn_id)
+                else:
+                    await self.web_tools.finish(thread_id)
             if turn_id:
                 await track(self._usage_store, "begin", "codex", thread_id, turn_id, self._usage_models.get(thread_id))
                 self._usage_owners[(thread_id, turn_id)] = (thread_id, turn_id)
@@ -1079,13 +1170,14 @@ class CodexAppServer:
                 self._loaded_thread_workspaces[thread_id] = (
                     resolved_cwd or (fresh_cwd.expanduser().resolve() if fresh_cwd is not None else self.workspace)
                 )
-            completed = isinstance(turn, dict) and turn.get("status") in {"completed", "interrupted", "failed"}
             if turn_id and not completed and self._last_completed_turn_ids.get(thread_id) != turn_id:
                 self._active_turn_ids[thread_id] = turn_id
             if not pending_start.done():
                 pending_start.set_result(turn_id)
             return result
         except (Exception, asyncio.CancelledError):
+            if self.web_tools:
+                await self.web_tools.finish(thread_id)
             await self._stop_workspace_change_watch(thread_id)
             if not pending_start.done():
                 pending_start.set_result(None)
@@ -1136,6 +1228,7 @@ class CodexAppServer:
         thread_id: str,
         prompt: str,
         image_paths: list[Path] | None = None,
+        web_tools: dict[str, bool] | None = None,
     ) -> dict[str, Any]:
         """Append input to the current turn without starting a concurrent turn."""
         images = image_paths or []
@@ -1144,6 +1237,10 @@ class CodexAppServer:
         active_turn_id = await self._active_turn_id(thread_id)
         if not active_turn_id:
             raise CodexNoActiveTurnError("Codex 当前没有可立即发送的回复")
+        if web_tools is not None:
+            original = self.web_tools.store.codex_web_policy(thread_id, active_turn_id) if self.web_tools else None
+            if policy_snapshot(web_tools) != policy_snapshot(original):
+                raise CodexThreadBusyError('立即发送的网页工具策略必须与当前回复一致，请排队发送。')
         input_items: list[dict[str, Any]] = []
         if prompt.strip():
             input_items.append({"type": "text", "text": prompt})
@@ -1163,6 +1260,8 @@ class CodexAppServer:
         active_turn_id = await self._active_turn_id(thread_id) or turn_id
         if not active_turn_id:
             raise CodexRuntimeError("Codex 当前没有可中断的任务")
+        if self.web_tools:
+            await self.web_tools.finish(thread_id, active_turn_id)
         try:
             return await self.request("turn/interrupt", {"threadId": thread_id, "turnId": active_turn_id})
         except CodexRuntimeError as error:
@@ -1197,6 +1296,9 @@ class CodexAppServer:
         self._active_turn_ids.pop(thread_id, None)
         self._last_completed_turn_ids[thread_id] = turn_id
         turn: dict[str, Any] = {"id": turn_id, "status": "interrupted"}
+        if self.web_tools:
+            await self.web_tools.finish(thread_id, turn_id)
+            self.web_tools.store.apply_codex_web_policies(thread_id, [turn])
         if completed_at is not None:
             turn["completedAt"] = completed_at
         await self._emit({
@@ -1288,6 +1390,8 @@ class CodexAppServer:
                 return await self._request(method, params, timeout=90)
 
     async def close(self) -> None:
+        if self.web_tools:
+            await self.web_tools.reset()
         process = self._process
         self._initialized = False
         self._server_requests.clear()
@@ -1468,6 +1572,8 @@ class CodexAppServer:
                 error = CodexRuntimeError("Codex app-server WebSocket 已断开")
                 self._last_error = str(error)
                 self._fail_pending(str(error))
+                if self.web_tools:
+                    await self.web_tools.reset()
                 await track(self._usage_store, "interrupt", "codex")
                 await self._emit({"type": "connection", **self.status()})
 
@@ -1926,6 +2032,8 @@ class CodexAppServer:
                 error = CodexRuntimeError("Codex app-server 已断开")
                 self._last_error = str(error)
                 self._fail_pending(str(error))
+                if self.web_tools:
+                    await self.web_tools.reset()
                 await track(self._usage_store, "interrupt", "codex")
                 await self._emit({"type": "connection", **self.status()})
 
@@ -2061,6 +2169,10 @@ class CodexAppServer:
                 )
             if isinstance(thread_id, str) and params.get("threadId") != thread_id:
                 params = {**params, "threadId": thread_id}
+            if self.web_tools and isinstance(thread_id, str) and turn_id:
+                self.web_tools.observe(method, thread_id, turn_id, params)
+                if method == 'turn/completed' and isinstance(turn, dict) and 'webTools' not in turn:
+                    self.web_tools.store.apply_codex_web_policies(thread_id, [turn])
             if method == "thread/started":
                 native_thread = params.get("thread", {})
                 native_thread = native_thread if isinstance(native_thread, dict) else {}
@@ -2112,6 +2224,8 @@ class CodexAppServer:
                             completed_thread_id = active_thread_id
                             break
             if method == "turn/completed" and completed_thread_id:
+                if self.web_tools:
+                    await self.web_tools.finish(completed_thread_id, completed_turn_id)
                 if completed_turn_id:
                     await track(self._usage_store, "finish", "codex", completed_thread_id, completed_turn_id,
                                 turn.get("status", "completed") if isinstance(turn, dict) else "completed")
@@ -2124,7 +2238,7 @@ class CodexAppServer:
                     task.add_done_callback(lambda completed: self._workspace_completion_tasks.pop(completed, None))
                 self._schedule_runtime_thread_sync(completed_thread_id)
             elif method == "thread/deleted" and thread_id:
-                self._forget_thread_runtime_state(thread_id)
+                await self._forget_thread_runtime_state(thread_id)
             await self._emit({"type": "notification", "method": method, "params": params})
 
     async def _emit(self, event: dict[str, Any]) -> None:
@@ -2159,6 +2273,8 @@ class CodexAppServer:
         self._stderr_task = None
 
     async def _stop_process(self) -> None:
+        if self.web_tools:
+            await self.web_tools.reset()
         process = self._process
         self._process = None
         websocket = self._websocket

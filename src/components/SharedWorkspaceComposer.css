@@ -1,0 +1,47 @@
+.shared-workspace-composer { min-width: 0; }
+.shared-workspace-composer__host-anchor { min-width: 0; }
+.shared-workspace-composer__content { display: grid; width: 100%; min-width: 0; }
+.shared-workspace-composer__usage {
+  width: min(calc(100% - 2 * var(--chat-content-gutter)), var(--chat-content-max-width));
+  min-width: 0;
+  margin: -2px auto 4px;
+}
+.shared-workspace-composer__content .message-composer__footer {
+  min-block-size: max(36px, calc(var(--chat-font-size) * 1.6 + 12px));
+}
+.shared-workspace-composer__content .composer-queue__heading { line-height: 1.5; }
+.shared-workspace-composer__content .composer-queue--collapsed .wg-queue__toggle {
+  min-height: 0;
+  padding-block: 0;
+  font-size: calc(11px + var(--mobile-font-offset));
+}
+.shared-workspace-composer__availability { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.shared-workspace-composer__availability button { border: 0; padding: 2px 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.shared-workspace-composer__content .composer-dock {
+  width: min(calc(100% - 2 * var(--chat-content-gutter)), var(--chat-content-max-width));
+  margin: 0 auto 4px;
+}
+.shared-workspace-composer__content .composer-status-slot {
+  width: min(calc(100% - 2 * var(--chat-content-gutter)), var(--chat-content-max-width));
+  min-width: 0;
+  margin: 0 auto 4px;
+}
+.remote-workspace--shared-composer .remote-pane-slot > .wg-chat > .wg-composer {
+  display: none;
+}
+.shared-workspace-composer__content .message-composer--group .message-composer__footer {
+  display: flex;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.shared-workspace-composer__content .message-composer--group .composer-footer-start {
+  width: auto;
+  flex: 1 1 auto;
+}
+.shared-workspace-composer__content .message-composer--group .composer-footer-start > .composer-preferences { display: none; }
+.shared-workspace-composer__content .message-composer--group .wg-shared-composer-controls .wg-modes { width: auto; flex: 0 0 auto; }
+.shared-workspace-composer__content .message-composer--group .composer-actions { margin-left: auto; }
+@media (max-width: 560px) {
+  .shared-workspace-composer__content .composer-dock { width: calc(100% - 2 * var(--chat-content-gutter)); }
+}

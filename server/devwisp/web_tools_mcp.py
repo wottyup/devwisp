@@ -16,7 +16,7 @@ import weakref
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from .web_activity import MAX_URL, normalize_activity
 from .web_tools import MAX_QUERIES, MAX_QUERY_LENGTH, WebToolsError, WebToolsService
@@ -74,6 +74,7 @@ class WebToolsBroker:
             raise ValueError('Invalid concurrent request limit.')
         self.service = service
         self.on_activity = on_activity
+        self.codex_call: Callable[[str, Any, Any, Any], Awaitable[dict[str, Any]]] | None = None
         self._semaphore = asyncio.Semaphore(max_in_flight)
         self._server: asyncio.AbstractServer | None = None
         self._closed = False
@@ -201,12 +202,14 @@ class WebToolsBroker:
             return False
         return bool(state.registrations) and state.tools_listed.is_set() and self._authorized(capability, state)
 
-    def stdio_config(self, capability: str) -> dict[str, Any]:
+    def stdio_config(self, capability: str, *, codex: bool = False) -> dict[str, Any]:
         """Return an explicit minimal child environment, not the parent environment."""
-        if self._closed or self.port is None or (capability not in self._thread_tokens and capability not in self._turn_tokens):
+        if self._closed or self.port is None or (not codex and capability not in self._thread_tokens and capability not in self._turn_tokens):
             raise ValueError('The capability is unknown or expired.')
         env = {'DEVWISP_WEB_BROKER_PORT': str(self.port), 'DEVWISP_WEB_CAPABILITY': capability,
                'PYTHONIOENCODING': 'utf-8'}
+        if codex:
+            env['DEVWISP_WEB_CODEX'] = '1'
         # Windows needs SystemRoot to load system libraries; do not inherit secrets.
         if os.name == 'nt' and os.environ.get('SystemRoot'):
             env['SystemRoot'] = os.environ['SystemRoot']
@@ -250,6 +253,18 @@ class WebToolsBroker:
             url = arguments.get('url')
             return set(arguments) == {'url'} and isinstance(url, str) and 0 < len(url) <= MAX_URL
         return False
+
+    def native_call(self, capability: str, name: str, arguments: dict[str, Any]) -> asyncio.Task | None:
+        """Run one independently verified native item under its exact turn grant."""
+        state = self._turn_tokens.get(capability)
+        if not state or not self._authorized(capability, state) or not self._valid_arguments(name, arguments):
+            return None
+        if not (state.grant.search if name == 'web_search' else state.grant.fetch):
+            return None
+        task = asyncio.create_task(self._execute(state, capability, name, arguments, secrets.token_hex(16)))
+        state.tasks.add(task)
+        task.add_done_callback(state.tasks.discard)
+        return task
 
     async def _execute(self, state: _Turn, token: str, name: str, arguments: dict[str, Any], call_id: str) -> dict[str, Any]:
         grant = state.grant
@@ -338,6 +353,10 @@ class WebToolsBroker:
                 await self._send(writer, {'ok': False, 'code': 'invalid_request', 'message': 'Invalid or oversized request.'})
                 return
             token = data.get('token') if isinstance(data, dict) else None
+            if isinstance(token, str) and 'codex' in data and self.codex_call is not None:
+                result = await self.codex_call(token, data['codex'], data.get('name'), data.get('arguments'))
+                await self._send(writer, result)
+                return
             state = self._turn_tokens.get(token) if isinstance(token, str) else None
             if state is None and isinstance(token, str) and token in self._thread_tokens:
                 state = self._thread_bindings.get(token)

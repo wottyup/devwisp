@@ -6,7 +6,6 @@ import { type CodexDocumentAttachment, type CodexImageAttachment, type CodexMess
 import { isMobileLayout } from '../lib/mobileLayout'
 import { readMessageQuote } from '../lib/messageQuote'
 import { ui, type UiLanguage } from '../lib/uiLanguage'
-import { type ChatEngine } from './chatTypes'
 
 let replyBreathSyncFrame: number | null = null
 
@@ -104,13 +103,7 @@ export function syncReplyBreatheOnMount(element: HTMLElement | null) {
 
 export const TerminalDialog = lazy(() => import('./TerminalDialog').then(({ TerminalDialog: component }) => ({ default: component })))
 
-export function engineLabel(engine: ChatEngine) {
-  return engine === 'antigravity' ? 'Antigravity' : engine === 'deepseek-harness' ? 'DeepSeek Harness' : engine === 'claude-code' ? 'Claude Code' : 'Codex'
-}
-
-export function EngineBrandIcon({ engine, size = 16 }: { engine: ChatEngine; size?: number }) {
-  return <span className={`engine-brand-icon engine-brand-icon--${engine}`} style={{ width: size, height: size }} aria-hidden="true" />
-}
+export { EngineBrandIcon, engineLabel } from './EngineBrandIcon'
 
 export function ShortcutContextMenuButton({ shortcut, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { shortcut: number | 'Del' }) {
   return <button {...props} type="button" role="menuitem" data-context-menu-key={shortcut}>
@@ -168,55 +161,7 @@ export const maxComposerTableDraftStorageLength = 2_000_000
 
 export const deletedTableDraftScopes = new Set<string>()
 
-export function workspaceAbsolutePath(cwd: string | undefined, path: string) {
-  if (!cwd) return path
-  const trimmed = cwd.replace(/[\\/]+$/, '')
-  const separator = cwd.includes('\\') && !cwd.includes('/') ? '\\' : '/'
-  const base = trimmed || (cwd.startsWith('\\') ? '\\' : '/')
-  const rootedDrive = /^[a-z]:$/i.test(base) ? `${base}${separator}` : base
-  if (!path) return cwd
-  return `${rootedDrive}${rootedDrive.endsWith('/') || rootedDrive.endsWith('\\') ? '' : separator}${path}`
-}
-
-export function workspaceParentPath(path: string) {
-  const drivePath = /^([a-z]:)[\\/]*(.*)$/i.exec(path)
-  const separator = path.includes('\\') && !path.includes('/') ? '\\' : '/'
-  if (drivePath) {
-    const segments = drivePath[2].split(/[\\/]+/).filter(Boolean)
-    if (segments.length === 0) return `${drivePath[1]}${separator}`
-    segments.pop()
-    return `${drivePath[1]}${separator}${segments.join(separator) || ''}`
-  }
-  const normalized = path.replace(/[\\/]+$/, '')
-  if (!normalized) return path.startsWith('\\') ? '\\' : '/'
-  const lastSeparator = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
-  if (lastSeparator < 0) return path
-  if (lastSeparator === 0) return normalized[0]
-  return normalized.slice(0, lastSeparator)
-}
-
-export function draftContainsWorkspacePath(draft: string, path: string) {
-  if (!draft || !path) return false
-  let index = draft.indexOf(path)
-  while (index >= 0) {
-    const previous = draft[index - 1]
-    const next = draft[index + path.length]
-    const startsAtBoundary = previous === undefined || /[\s"'`([{<]/.test(previous)
-    const endsAtBoundary = next === undefined || /[\s"'`)\]}>]/.test(next)
-    if (startsAtBoundary && endsAtBoundary) return true
-    index = draft.indexOf(path, index + path.length)
-  }
-  return false
-}
-
-export function workspacePathsMissingFromDraft(draft: string, paths: string[]) {
-  const seen = new Set<string>()
-  return paths.filter((path) => {
-    if (!path || seen.has(path) || draftContainsWorkspacePath(draft, path)) return false
-    seen.add(path)
-    return true
-  })
-}
+export { draftContainsWorkspacePath, workspaceAbsolutePath, workspaceParentPath, workspacePathsMissingFromDraft } from '../lib/workspacePaths'
 
 export function composerDraftScopeForThread(threadId?: string) {
   return threadId ? scopedComposerDraft(`thread:${threadId}`) : newThreadComposerDraftScope

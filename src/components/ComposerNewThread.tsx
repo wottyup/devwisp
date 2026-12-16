@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { LoaderCircle, Plus } from './common/Icons'
-import { EngineBrandIcon, engineLabel } from './chatShared'
+import { EngineBrandIcon, engineLabel } from './EngineBrandIcon'
 import { ui, uiFormat, uiMessage } from '../lib/uiLanguage'
 import type { AppTheme } from '../lib/themePreferences'
 import type { ChatEngine } from './chatTypes'

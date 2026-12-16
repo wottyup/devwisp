@@ -16,6 +16,11 @@ export function isMobileLayout() {
     && (window.matchMedia('(max-width: 700px)').matches || isCompactLandscape())
 }
 
+export function isSinglePaneLayout() {
+  return isMobileLayout()
+    || (typeof window !== 'undefined' && Boolean((window as Window & { DevWispAndroid?: { changeEndpoint?: unknown } }).DevWispAndroid?.changeEndpoint))
+}
+
 export function syncMobileLayout() {
   const landscape = String(isCompactLandscape())
   if (document.documentElement.dataset.touchLandscape === landscape) return

@@ -42,9 +42,12 @@ test('isWebToolsPolicy rejects everything except exact two booleans', () => {
   assert.equal(isWebToolsPolicy([]), false)
 })
 
-test('codex shared tools stay disabled', () => {
+test('Codex follows the server capability matrix, including older servers', () => {
   const gate = gateWebTools({ engine: 'codex', capabilities: caps, capabilitiesError: false })
-  assert.deepEqual(gate, { searchEnabled: false, fetchEnabled: false, reason: 'codex' })
+  assert.deepEqual(gate, { searchEnabled: false, fetchEnabled: false, reason: 'engine-unsupported' })
+  const upgraded = { engines: { codex: { search: true, fetch: true } } }
+  assert.deepEqual(gateWebTools({ engine: 'codex', capabilities: upgraded, capabilitiesError: false }),
+    { searchEnabled: true, fetchEnabled: true })
 })
 
 test('harness PTC/legacy presets are disabled, others stay gated by capabilities', () => {

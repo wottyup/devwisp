@@ -12,7 +12,7 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
       const path = file.path.replace(/\\/g, '/')
       const slash = path.lastIndexOf('/')
       const name = path.slice(slash + 1)
-      return <li key={file.path}>
+      return <li key={`${file.cwd ?? ''}:${file.path}`}>
         <button className="composer-file-change-summary__file" type="button" data-tooltip={file.path}
           aria-label={uiFormat('预览文件 {0}', file.path)} disabled={!onOpenFile} onClick={() => onOpenFile?.(file)}>
           <WorkspaceFileTypeIcon path={file.path} size={16} />

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException
 
 from devwisp.app import PinRequest, PinsInitializeRequest, QueueMessageIdRequest, QueuedMessageRequest, create_app
-from devwisp.codex_app_server import CodexAppServer, CodexExternalTurnError, CodexRuntimeError
+from devwisp.codex_app_server import CodexAppServer, CodexExternalTurnError, CodexRuntimeError, CodexWebToolsUnavailable
 from devwisp.claude_code import ClaudeCodeServer
 from devwisp.deepseek_harness import DeepSeekHarnessServer
 from devwisp.shared_state import QueueConflictError, SharedQueueService, SharedStateStore
@@ -114,6 +114,36 @@ class SharedQueueServiceTests(unittest.IsolatedAsyncioTestCase):
         self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": "inProgress"}]}
         self.send = AsyncMock(side_effect=["turn-one", "turn-two"])
         self.service = SharedQueueService(self.store, self.codex, self.send)
+
+    async def test_codex_web_preflight_leaves_an_unsent_message_retryable(self) -> None:
+        payload = {**message('web-queued', 'search'), 'webTools': {'search': True, 'fetch': False}}
+        self.codex.read_thread.return_value = {'status': {'type': 'idle'}, 'turns': []}
+        self.send.side_effect = [CodexWebToolsUnavailable('missing tools'), 'turn-one']
+        self.assertFalse(await self.service.submit('thread', payload))
+        queued, = self.store.queue('thread')
+        self.assertEqual(queued['deliveryState'], 'pending')
+        self.assertNotIn('sendAttempt', queued)
+        self.assertIn('自动重试', queued['blockedReason'])
+        await self.service.advance('thread')
+        self.assertEqual(self.send.await_count, 1)
+        self.assertTrue(await self.service.send_now('thread', 'web-queued'))
+        self.assertEqual(self.send.await_args.args[1], payload)
+        self.assertTrue(self.store.was_delivered('thread', 'web-queued'))
+        self.assertEqual(self.store.queue('thread'), [])
+
+    async def test_codex_steer_with_different_web_tools_waits_for_a_new_turn(self) -> None:
+        self.store.record_codex_web_policy('thread', 'active', {'search': True, 'fetch': False})
+        self.codex._active_turn_id.return_value = 'active'
+        self.codex.read_thread.return_value = {'status': {'type': 'active'}}
+        self.store.enqueue('thread', {**message('web-queued', 'later'), 'webTools': {'search': False, 'fetch': False}})
+        self.assertFalse(await self.service.send_now('thread', 'web-queued'))
+        self.send.assert_not_awaited()
+        self.assertEqual(self.store.queue('thread')[0]['deliveryState'], 'pending')
+        self.codex._active_turn_id.return_value = None
+        self.codex.read_thread.return_value = {'status': {'type': 'idle'}, 'turns': [{'id': 'active', 'status': 'completed'}]}
+        await self.service.advance('thread')
+        self.assertEqual(self.send.await_args.args[1]['webTools'], {'search': False, 'fetch': False})
+        self.assertFalse(self.send.await_args.args[2])
 
     async def test_stalled_queue_does_not_delay_another_conversation(self) -> None:
         self.store.enqueue('a-stalled', message('stalled-first', 'wait'))
@@ -439,11 +469,16 @@ class SharedQueueServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_interruption_continues_without_a_manual_pause(self) -> None:
         self.store.enqueue("thread", message("queued-first", "wait"))
+        policy = {'search': True, 'fetch': False}
+        self.store.record_codex_web_policy('thread', 'original', policy)
         self.codex.read_thread.return_value = {"turns": [{"id": "original", "status": "interrupted"}]}
         self.codex.start_turn.return_value = {"turn": {"id": "continued-turn"}}
         self.assertEqual(self.service.continuation_turn_id("thread", self.codex.read_thread.return_value), "original")
+        with self.assertRaises(QueueConflictError):
+            await self.service.continue_paused('thread', {'webTools': {'search': True, 'fetch': True}},
+                                               interrupted_turn_id='original')
         self.assertEqual(await self.service.continue_paused("thread", interrupted_turn_id="original"), "continued-turn")
-        self.codex.start_turn.assert_awaited_once_with("thread", "", allow_empty=True)
+        self.codex.start_turn.assert_awaited_once_with("thread", "", allow_empty=True, web_tools=policy)
         self.assertIsNone(self.service.continuation_turn_id("thread", self.codex.read_thread.return_value))
         await self.service.advance("thread")
         self.send.assert_not_awaited()
@@ -791,6 +826,34 @@ class SharedQueueEndpointTests(unittest.IsolatedAsyncioTestCase):
     def endpoint(self, path: str):
         return next(route.endpoint for route in self.app.routes if getattr(route, "path", None) == path)
 
+    async def test_delivery_status_is_small_and_scoped_to_the_original_request(self) -> None:
+        read = self.endpoint("/api/v1/codex/queue/{thread_id}/delivery/{message_id}")
+        store = self.app.state.shared_state
+        payload = {
+            **message("queued-recovery", "large attachment"),
+            "images": [{"name": "large.png", "mediaType": "image/png", "data": "A" * 2_000_000}],
+            "webTools": {"search": False, "fetch": False},
+        }
+        store.enqueue("thread", payload)
+
+        pending = await read("thread", payload["id"])
+        self.assertEqual(pending, {"state": "queued", "message": {
+            "id": payload["id"], "deliveryState": "pending", "editing": False,
+            "webTools": payload["webTools"],
+        }})
+        self.assertLess(len(json.dumps(pending)), 300)
+        self.assertEqual(await read("other-thread", payload["id"]), {"state": "missing"})
+
+        store.claim("thread", payload["id"])
+        sending = await read("thread", payload["id"])
+        self.assertEqual(sending["message"]["deliveryState"], "sending")
+        self.assertIn("at", sending["message"]["sendAttempt"])
+        store.unverified(payload["id"])
+        self.assertEqual((await read("thread", payload["id"]))["message"]["deliveryState"], "unverified")
+        store.delivered("thread", payload["id"], "confirmed-turn", new_turn=True)
+        self.assertEqual(await read("thread", payload["id"]), {"state": "sent"})
+        self.assertEqual(await read("other-thread", payload["id"]), {"state": "missing"})
+
     async def test_explicit_steer_with_saved_preferences_keeps_turn_and_remaining_queue(self) -> None:
         send_now = self.endpoint("/api/v1/codex/queue/{thread_id}/send-now")
         codex = self.app.state.codex
@@ -980,13 +1043,15 @@ class SharedQueueEndpointTests(unittest.IsolatedAsyncioTestCase):
         }
         codex.start_turn = AsyncMock(return_value={"turn": {"id": "new-turn"}})
         store = self.app.state.shared_state
-        store.enqueue("thread", message("queued-background", "send after the previous reply"))
+        policy = {'search': True, 'fetch': False}
+        store.enqueue("thread", {**message("queued-background", "send after the previous reply"), 'webTools': policy})
 
         await asyncio.wait_for(self.app.state.shared_queue.advance("thread"), timeout=2)
 
         self.assertEqual(store.queue("thread"), [])
         self.assertTrue(store.was_delivered("thread", "queued-background"))
         codex.start_turn.assert_awaited_once()
+        self.assertEqual(codex.start_turn.await_args.kwargs, {'web_tools': policy, 'request_id': 'queued-background'})
         self.assertFalse(self.app.state.shared_queue.delivery_lock("thread").locked())
 
     async def test_paused_idle_claude_new_submit_clears_pause_and_sends(self) -> None:

@@ -6,6 +6,7 @@ environment contains an ephemeral broker capability and local connection info.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -20,12 +21,19 @@ MAX_PENDING = 32
 PROTOCOLS = {'2024-11-05', '2025-03-26', '2025-06-18'}
 TOOLS = [
     {'name': 'web_search', 'description': 'Search the web. Results are source metadata and snippets, not full page text.',
+     'annotations': {'readOnlyHint': True, 'openWorldHint': True},
      'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['queries'], 'properties': {
          'queries': {'type': 'array', 'minItems': 1, 'maxItems': 4, 'items': {'type': 'string', 'minLength': 1, 'maxLength': 300}}}}},
     {'name': 'web_fetch', 'description': 'Read the actual text of an HTTP(S) page; the result reports truncation.',
+     'annotations': {'readOnlyHint': True, 'openWorldHint': True},
      'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['url'], 'properties': {
          'url': {'type': 'string', 'minLength': 1, 'maxLength': 2048}}}},
 ]
+
+
+def codex_version(capability: str) -> str:
+    # Identify the configured peer on loaded threads without exposing its token.
+    return '1.0.0+' + hashlib.sha256(capability.encode()).hexdigest()[:24]
 
 
 def _encoded(value: Any) -> bytes:
@@ -102,12 +110,19 @@ async def serve(port: int, capability: str) -> None:
                 with suppress(OSError):
                     await stream.wait_closed()
 
-    async def call(message_id: Any, name: str, arguments: dict[str, Any]) -> None:
+    async def call(message_id: Any, name: str, arguments: dict[str, Any], meta: Any) -> None:
         stream = None
         incoming = None
         try:
             incoming, stream = await asyncio.open_connection('127.0.0.1', port, limit=MAX_RESPONSE_BYTES)
-            raw = _encoded({'token': capability, 'name': name, 'arguments': arguments})
+            request = {'token': capability, 'name': name, 'arguments': arguments}
+            if os.environ.get('DEVWISP_WEB_CODEX') == '1':
+                meta = meta if isinstance(meta, dict) else {}
+                turn = meta.get('x-codex-turn-metadata')
+                turn = turn if isinstance(turn, dict) else {}
+                request['codex'] = {'threadId': meta.get('threadId'), 'turnId': turn.get('turn_id'),
+                                    'callId': meta.get('callId')}
+            raw = _encoded(request)
             if len(raw) > MAX_REQUEST_BYTES:
                 await send({'id': message_id, 'result': _error_result('request_too_large', 'The tool request exceeds the allowed size.')})
                 return
@@ -194,8 +209,9 @@ async def serve(port: int, capability: str) -> None:
             elif method == 'initialize':
                 version = params.get('protocolVersion')
                 initialized = True
+                peer_version = codex_version(capability) if os.environ.get('DEVWISP_WEB_CODEX') == '1' else '1.0.0'
                 await send({'id': message_id, 'result': {'protocolVersion': version if isinstance(version, str) and version in PROTOCOLS else '2025-03-26',
-                    'capabilities': {'tools': {}}, 'serverInfo': {'name': NAME, 'version': '1.0.0'}}})
+                    'capabilities': {'tools': {}}, 'serverInfo': {'name': NAME, 'version': peer_version}}})
             elif not initialized:
                 await send({'id': message_id, 'error': {'code': -32002, 'message': 'Initialize the server first.'}})
             elif method == 'ping':
@@ -211,7 +227,7 @@ async def serve(port: int, capability: str) -> None:
                 elif len(pending) >= MAX_PENDING:
                     await send({'id': message_id, 'result': _error_result('busy', 'Too many pending web tool requests.')})
                 else:
-                    pending[message_id] = asyncio.create_task(call(message_id, name, arguments))
+                    pending[message_id] = asyncio.create_task(call(message_id, name, arguments, params.get('_meta')))
             else:
                 await send({'id': message_id, 'error': {'code': -32601, 'message': 'Method not found.'}})
     finally:

@@ -16,7 +16,7 @@ import httpx
 from devwisp.app import create_app
 from devwisp.web_activity import normalize_activity
 from devwisp.web_tools import MAX_RESPONSE_BYTES, MAX_TEXT_LENGTH, WebToolsError, WebToolsService, _address_allowed
-from devwisp.web_tools_settings import WebToolsSettingsError, WebToolsSettingsStore
+from devwisp.web_tools_settings import DEEPSEEK_SEARCH_ENDPOINT, WebToolsSettingsError, WebToolsSettingsStore
 
 
 class WebToolsTests(unittest.IsolatedAsyncioTestCase):
@@ -188,6 +188,41 @@ class WebToolsTests(unittest.IsolatedAsyncioTestCase):
             await self.service.search(['search'])
         self.assertEqual(err.exception.code, 'authentication_failed')
         self.assertNotIn('SECRET_KEY_NOT_FOR_CLIENT', str(err.exception))
+
+    async def test_deepseek_key_destination_bounds_and_source_projection(self):
+        self.configure('tavily', '/tavily', 'previous-key')
+        public = self.settings.update({'provider': 'deepseek'})
+        self.assertEqual(public['endpoint'], DEEPSEEK_SEARCH_ENDPOINT)
+        self.assertFalse(public['hasApiKey'])
+        self.assertFalse(public['configured'])
+        with self.assertRaises(WebToolsError):
+            await self.service.search(['test'])
+        with self.assertRaises(WebToolsSettingsError):
+            self.settings.update({'endpoint': self.base + '/search', 'apiKey': 'other-key'})
+        self.assertTrue(self.settings.update({'apiKey': 'private-secret'})['configured'])
+        results = [
+            {'title': 'News', 'url': 'https://example.org/1', 'snippet': 'short private-secret',
+             'summary': 'long', 'site_name': 'Example', 'date': '2026-12-11T12:00:00Z'},
+            {'url': 'https://example.org/2', 'summary': 'summary only'},
+            {'url': 'https://example.org/private-secret'},
+        ]
+        with patch.object(self.service, '_request', return_value=('', 200, {}, json.dumps({'results': results}).encode(), False)) as http:
+            with self.assertRaises(WebToolsError) as error:
+                await self.service.search(['查' * 129])
+            self.assertEqual(error.exception.code, 'invalid_queries')
+            query = '查' * 128
+            response = await self.service.search([query, query])
+            http.assert_awaited_once_with(DEEPSEEK_SEARCH_ENDPOINT, method='POST',
+                payload={'query': query, 'count': 5, 'need_content': False},
+                headers={'Authorization': 'Bearer private-secret', 'Accept': 'application/json'},
+                allow_private=True, same_origin_redirects=True)
+        self.assertNotIn('private-secret', json.dumps(response))
+        first, second = response['webActivity']['sources']
+        self.assertEqual(first['snippet'], 'short [redacted]')
+        self.assertEqual(first['siteName'], 'Example')
+        self.assertEqual(first['publishedAt'], results[0]['date'])
+        self.assertEqual(second['snippet'], 'summary only')
+        self.assertFalse(self.settings.update({'provider': 'none'})['hasApiKey'])
 
     async def test_fetch_html_text_redirect_size_and_unsupported(self):
         html = await self.service.fetch(self.base + '/redirect')

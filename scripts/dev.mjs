@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { localEngineOrigin, readLocalEndpoint } from './local-endpoints.mjs'
@@ -49,6 +50,44 @@ const python = configuredPython
   || (existsSync(virtualEnvironmentPython) ? virtualEnvironmentPython : null)
   || (isWindows ? 'python' : null)
 
+// Keep in sync with the Vite build stamp. The paths and contents determine
+// which source tree a production index was built from.
+function sourceDigest() {
+  const hash = createHash('sha256')
+  function visit(relative) {
+    const path = join(projectRoot, relative)
+    if (!existsSync(path)) return
+    const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))
+    for (const entry of entries) {
+      if (entry.isDirectory() && /^(?:\.controls-fixture-|devwisp-workgroup-|playwright-artifacts-|playwright_chromiumdev_profile-)/.test(entry.name)) continue
+      const child = `${relative}/${entry.name}`
+      if (entry.isDirectory()) visit(child)
+      else if (entry.isFile()) add(child)
+    }
+  }
+  function add(relative) {
+    const content = readFileSync(join(projectRoot, relative))
+    hash.update(`${relative}\0${content.length}\0`)
+    hash.update(content)
+  }
+  for (const file of ['index.html', 'package.json', 'vite.config.ts']) add(file)
+  for (const directory of ['src', 'public']) visit(directory)
+  return hash.digest('hex')
+}
+
+function validateBuild() {
+  const indexPath = join(projectRoot, 'dist', 'index.html')
+  if (!existsSync(indexPath)) throw new Error('没有找到网页构建产物，请先执行 pnpm build，或使用 pnpm start 自动构建后启动。')
+  const html = readFileSync(indexPath, 'utf8')
+  const stamp = /<meta name="devwisp-source-digest" content="([a-f0-9]{64})"\s*\/>/.exec(html)?.[1]
+  if (!stamp || stamp !== sourceDigest()) throw new Error('网页构建产物与当前源码不一致，请重新构建后启动。')
+  const resources = [...html.matchAll(/(?:src|href)="\/(assets\/[^"?#]+)"/g)].map(match => match[1])
+  if (!resources.length || resources.some(path => !existsSync(join(projectRoot, 'dist', path)))) {
+    throw new Error('网页构建产物不完整，请重新构建后启动。')
+  }
+  return html
+}
+
 let engine = null
 let vite = null
 let ownsEngine = false
@@ -91,6 +130,15 @@ async function webReady() {
   } catch {
     return false
   }
+}
+
+async function ensureCurrentWeb(expectedHtml) {
+  if (!await webReady()) return false
+  const response = await readLocalEndpoint(webOrigin)
+  if (!production || response.text !== expectedHtml) {
+    throw new Error('已运行的网页服务与本次启动的源码或构建产物不一致；请检查服务目录并在适当时重启网页服务。')
+  }
+  return true
 }
 
 function stopProcess(child) {
@@ -265,9 +313,7 @@ async function main() {
   if (!existsSync(viteEntrypoint)) {
     throw new Error(`找不到 Vite 启动文件：${viteEntrypoint}。请先在 workspace 根目录完成依赖安装。`)
   }
-  if (production && !existsSync(join(projectRoot, 'dist', 'index.html'))) {
-    throw new Error('没有找到网页构建产物，请先执行 pnpm build，或使用 pnpm start 自动构建后启动。')
-  }
+  const expectedHtml = production ? validateBuild() : undefined
 
   if (!configuredCodex && windowsCodexCandidates.some((candidate) => existsSync(candidate))) {
     process.env.DEVWISP_COMMAND = windowsCodexCandidates.find((candidate) => existsSync(candidate))
@@ -275,7 +321,7 @@ async function main() {
   cleanCodexEnvironment()
 
   const existingEngineReady = await engineReady()
-  if (existingEngineReady && await webReady()) {
+  if (existingEngineReady && await ensureCurrentWeb(expectedHtml)) {
     console.log('DevWisp 网页和后端已在运行，跳过重复启动。')
     // Keep installed Restart=always services alive without a restart loop.
     watchExistingEngine()
@@ -301,7 +347,7 @@ async function main() {
     await waitForEngine()
   }
 
-  if (await webReady()) {
+  if (await ensureCurrentWeb(expectedHtml)) {
     console.log('DevWisp 网页已在运行，复用现有网页服务。')
     return
   }

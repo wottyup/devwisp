@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlsplit
 
 from .web_activity import _url
 
+DEEPSEEK_SEARCH_ENDPOINT = 'https://api.deepseek.com/v1/tools/search'
+
 
 class WebToolsSettingsError(ValueError):
     pass
@@ -40,8 +42,12 @@ class WebToolsSettingsStore:
         endpoint = data.get('endpoint', '')
         private = data.get('allowPrivateNetwork', False)
         key = data.get('apiKey', '')
-        if provider not in ('none', 'searxng', 'tavily') or not isinstance(endpoint, str) or not isinstance(key, str):
+        if provider not in ('none', 'searxng', 'tavily', 'deepseek') or not isinstance(endpoint, str) or not isinstance(key, str):
             raise WebToolsSettingsError('网页工具配置字段无效。')
+        if provider == 'deepseek':
+            if endpoint and endpoint != DEEPSEEK_SEARCH_ENDPOINT:
+                raise WebToolsSettingsError('DeepSeek 搜索仅支持官方服务地址。')
+            endpoint = DEEPSEEK_SEARCH_ENDPOINT
         if type(private) is not bool or len(key) > 4096 or any(not 33 <= ord(c) <= 126 for c in key):
             raise WebToolsSettingsError('网页工具配置字段无效。')
         if endpoint:
@@ -66,7 +72,7 @@ class WebToolsSettingsStore:
         return {'provider': data['provider'], 'endpoint': data['endpoint'],
                 'allowPrivateNetwork': data['allowPrivateNetwork'], 'hasApiKey': bool(data['apiKey']),
                 'configured': data['provider'] != 'none' and bool(data['endpoint'])
-                and (data['provider'] != 'tavily' or bool(data['apiKey']))}
+                and (data['provider'] not in ('tavily', 'deepseek') or bool(data['apiKey']))}
 
     def public_settings(self) -> dict[str, Any]:
         return self._public(self.snapshot())
@@ -76,6 +82,10 @@ class WebToolsSettingsStore:
             current = self._read()
             candidate = dict(current)
             candidate.update(fields)
+            if candidate['provider'] == 'deepseek' and ('endpoint' not in fields or fields['endpoint'] == ''):
+                candidate['endpoint'] = DEEPSEEK_SEARCH_ENDPOINT
+            elif current['provider'] == 'deepseek' and candidate['provider'] != 'deepseek' and 'endpoint' not in fields:
+                candidate['endpoint'] = ''
             endpoint = candidate.get('endpoint')
             if isinstance(endpoint, str) and current['apiKey'] and current['apiKey'] in unquote(endpoint):
                 raise WebToolsSettingsError('搜索服务地址不能包含 API 密钥。')

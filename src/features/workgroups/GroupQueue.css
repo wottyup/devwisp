@@ -1,0 +1,60 @@
+.wg-queue {
+  display: grid;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.wg-queue[data-empty="true"] { display: none; }
+.wg-queue__toggle {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wg-queue__toggle:hover { color: var(--accent); }
+.wg-queue__toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 7px; }
+.wg-queue__chevron { flex: 0 0 auto; color: var(--muted); }
+.wg-queue__chevron--expanded { transform: rotate(90deg); }
+.wg-queue__title { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: 8px; font-size: .9em; font-weight: 620; }
+.wg-queue__title strong { overflow: hidden; color: var(--muted); font-size: .86em; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }
+.wg-queue__toggle > small { flex: 0 0 auto; color: var(--muted); font-size: .8em; }
+.wg-queue__list {
+  display: grid;
+  max-height: min(28dvh, 15rem);
+  gap: 0;
+  margin: 0;
+  padding: 3px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.wg-queue__list[hidden], .wg-queue__entry[hidden] { display: none; }
+.wg-queue__entry { display: grid; min-width: 0; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 0; }
+.wg-queue__entry + .wg-queue__entry { border-top: 1px solid color-mix(in srgb, currentColor 10%, var(--line)); }
+.wg-queue__position { display: grid; width: 21px; height: 21px; place-items: center; margin-top: 4px; border-radius: 50%; background: color-mix(in srgb, currentColor 7%, transparent); color: var(--muted); font-size: .76em; font-variant-numeric: tabular-nums; }
+.wg-queue__message { min-width: 0; }
+.wg-queue__message .composer-queue__copy { max-width: 100%; }
+.wg-queue__message > .wg-round { margin: 0; }
+
+@container remote-workspace (max-width: 520px) {
+  .wg-queue { margin-bottom: 5px; }
+  .wg-queue__toggle { min-height: 44px; }
+  .wg-queue__list { max-height: min(23dvh, 9rem); }
+  .wg-queue__entry { grid-template-columns: 19px minmax(0, 1fr); gap: 5px; padding-block: 7px; }
+  .wg-queue__position { width: 19px; height: 19px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wg-queue__chevron { transition: none; }
+}

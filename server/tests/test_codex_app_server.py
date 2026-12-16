@@ -1459,6 +1459,20 @@ class WorkspaceChangeMergeTests(unittest.TestCase):
 
 
 class WorkspaceDiffSnapshotTests(unittest.TestCase):
+    def test_large_file_rewrite_with_identical_bytes_is_not_a_delivery(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / "pnpm-lock.yaml"
+            data = b"a" * 1_100_000
+            lock.write_bytes(data)
+            before = snapshot_workspace(root)
+            lock.write_bytes(data)
+            self.assertEqual(workspace_snapshot_changes(before, snapshot_workspace(root)), {})
+            lock.write_bytes(b"b" * len(data))
+            after = snapshot_workspace(root)
+            entries = workspace_change_entries(workspace_snapshot_changes(before, after), root, before, after)
+            self.assertEqual(entries, [{"path": lock.name, "kind": "update", "contentVerified": True}])
+
     def test_snapshot_comparison_detects_net_edits_including_new_and_removed_directories(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             workspace = Path(temporary_directory)

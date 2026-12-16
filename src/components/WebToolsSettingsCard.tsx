@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, LoaderCircle, Save, Search, X } from './common/Icons'
-import { devwispClient, type WebToolsCapabilities, type WebToolsProvider, type WebToolsSettings, type WebToolsSettingsUpdate } from '../lib/devwispClient'
+import { devwispClient, webToolsSettingsChanged, type WebToolsCapabilities, type WebToolsProvider, type WebToolsSettings, type WebToolsSettingsUpdate } from '../lib/devwispClient'
 import { ui, uiFormat, uiMessage, useUiLanguage } from '../lib/uiLanguage'
 import { TranslationSelect } from './TranslationSelect'
 import './WebToolsSettingsCard.css'
 
 const providerOptions: Array<{ value: WebToolsProvider; label: string }> = [
   { value: 'none', label: '不启用搜索' },
+  { value: 'deepseek', label: 'DeepSeek' },
   { value: 'searxng', label: 'SearXNG' },
   { value: 'tavily', label: 'Tavily' },
 ]
@@ -126,6 +127,18 @@ export function WebToolsSettingsCard({ token }: { token: string }) {
   const keyWillClear = Boolean(settings?.hasApiKey && !keyInput && !clearKey && destinationChanged)
 
   const disabled = loading || saving || testing
+  const requiresKey = provider === 'deepseek' || provider === 'tavily'
+  const retainingKey = settings?.hasApiKey && !destinationChanged && !clearKey
+
+  function changeProvider(next: string) {
+    if (next === provider) return
+    setProvider(next as WebToolsProvider)
+    setEndpoint(next === 'deepseek' ? 'https://api.deepseek.com/v1/tools/search'
+      : next === settings?.provider ? settings.endpoint : '')
+    setKeyInput('')
+    setClearKey(false)
+    setMessage(null)
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -138,6 +151,7 @@ export function WebToolsSettingsCard({ token }: { token: string }) {
       if (keyInput) body.apiKey = keyInput
       else if (clearKey) body.apiKey = null
       const result = await devwispClient.saveWebToolsSettings(token, body)
+      window.dispatchEvent(new Event(webToolsSettingsChanged))
       if (gen !== genRef.current || !mountedRef.current) return
       setSettings(result)
       setProvider(result.provider)
@@ -208,15 +222,16 @@ export function WebToolsSettingsCard({ token }: { token: string }) {
           <div className="native-config__columns web-tools-fields">
             <div className="native-config__field">
               <TranslationSelect label={ui('搜索服务')} value={provider} options={providerOptions} disabled={disabled}
-                onChange={(next) => { setProvider(next as WebToolsProvider); setClearKey(false) }} />
-              <small>{ui('Tavily 需要提供 API 密钥；SearXNG 使用自托管地址。')}</small>
+                onChange={changeProvider} />
+              <small>{ui('DeepSeek 和 Tavily 需要 API 密钥，SearXNG 使用自托管地址。')}</small>
             </div>
             <label className="native-config__field">
               <span>{ui('服务地址')}</span>
               <input value={endpoint} onChange={(event) => { setEndpoint(event.target.value); setClearKey(false) }}
                 placeholder="https://" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                disabled={disabled || provider === 'none'} />
-              <small>{ui('仅供 SearXNG 或 Tavily 使用；地址不能包含凭据、查询参数或片段。')}</small>
+                disabled={disabled || provider === 'none' || provider === 'deepseek'} />
+              <small>{provider === 'deepseek' ? ui('使用 DeepSeek 官方搜索接口，测试配置会发起一次搜索。')
+                : ui('地址不能包含凭据、查询参数或片段。')}</small>
             </label>
             <div className="native-config__field">
               <span className="web-tools-row-label">{ui('允许私网地址')}</span>
@@ -232,12 +247,12 @@ export function WebToolsSettingsCard({ token }: { token: string }) {
               <span>{ui('API 密钥')}</span>
               <input type="password" autoComplete="new-password" maxLength={4096}
                 value={keyInput} disabled={disabled}
-                placeholder={settings.hasApiKey ? ui('已保存，留空保持不变') : ui('输入所属服务的 API 密钥（可选）')}
+                placeholder={retainingKey ? ui('已保存，留空保持不变') : requiresKey ? ui('输入搜索服务的 API 密钥') : ui('输入所属服务的 API 密钥（可选）')}
                 onChange={(event) => { setKeyInput(event.target.value); setClearKey(false) }} />
               <small>{settings.hasApiKey ? ui('密钥只保存在运行 Dev Wisp 的设备上，不会显示在浏览器或日志中。') : ui('输入后仅在保存时提交，不会保存在浏览器。')}</small>
             </label>
           </div>
-          {settings.hasApiKey && keyInput === '' ? (
+          {settings.hasApiKey && !destinationChanged && keyInput === '' ? (
             <div className="web-tools-key-actions">
               <button type="button" className="theme-notification-toggle" disabled={disabled || clearKey}
                 onClick={() => setClearKey(true)}>{ui('清除密钥')}</button>

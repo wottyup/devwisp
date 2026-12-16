@@ -69,7 +69,8 @@ export interface SshMcpSettings {
   deepseekSupported?: boolean
   claudeSupported: boolean
 }
-export type WebToolsProvider = 'none' | 'searxng' | 'tavily'
+export type WebToolsProvider = 'none' | 'searxng' | 'tavily' | 'deepseek'
+export const webToolsSettingsChanged = 'devwisp:web-tools-settings-changed'
 export interface WebToolsSettings {
   provider: WebToolsProvider
   endpoint: string
@@ -563,7 +564,9 @@ function wait(milliseconds: number) {
 }
 
 function responseApiError(statusCode: number, body: unknown, retryAfterHeader: string | null) {
-  const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
+  const detail = body && typeof body === 'object'
+    ? 'detail' in body ? body.detail : 'error' in body ? body.error : null
+    : null
   const validationDetail = Array.isArray(detail)
     ? detail.map((item) => {
       if (!item || typeof item !== 'object') return ''
@@ -582,7 +585,7 @@ function responseApiError(statusCode: number, body: unknown, retryAfterHeader: s
   )
 }
 
-async function request<T>(
+export async function request<T>(
   token: string,
   path: string,
   init?: RequestInit,
@@ -1559,6 +1562,14 @@ export const devwispClient = {
   },
   queuedMessages(token: string, threadId: string) {
     return request<{ queue: CodexQueuedMessage[] }>(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}`)
+  },
+  messageDeliveryStatus(token: string, threadId: string, messageId: string) {
+    return request<
+      { state: 'sent' | 'missing' }
+      | { state: 'queued'; message: Pick<CodexQueuedMessage, 'id' | 'deliveryState' | 'sendAttempt' | 'editing' | 'blockedReason' | 'webTools'> }
+    >(token, `/api/v1/codex/queue/${encodeURIComponent(threadId)}/delivery/${encodeURIComponent(messageId)}`, undefined, {
+      timeoutMs: 10_000, networkRetries: 1,
+    })
   },
   scheduledThreadIds(token: string) {
     return request<{ thread_ids: string[] }>(token, '/api/v1/codex/queue/scheduled-thread-ids')

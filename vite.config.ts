@@ -1,13 +1,58 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readFileSync, promises as fs } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, readdirSync, promises as fs } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { resolve } from 'node:path'
 import { localEngineOrigin, localTlsCertDirectory } from './scripts/local-endpoints.mjs'
 
 const androidPackageName = /^devwisp-android-(\d+)\.(\d+)\.(\d+)(?:-(dev|beta)\.(\d+))?-debug\.apk$/
+
+// This must match scripts/dev.mjs so an old build cannot masquerade as the
+// current source tree when a running preview server is reused.
+function sourceDigest(root: string): string {
+  const hash = createHash('sha256')
+  function add(relative: string) {
+    const content = readFileSync(resolve(root, relative))
+    hash.update(`${relative}\0${content.length}\0`)
+    hash.update(content)
+  }
+  function visit(relative: string) {
+    const path = resolve(root, relative)
+    if (!existsSync(path)) return
+    for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+      if (entry.isDirectory() && /^(?:\.controls-fixture-|devwisp-workgroup-|playwright-artifacts-|playwright_chromiumdev_profile-)/.test(entry.name)) continue
+      const child = `${relative}/${entry.name}`
+      if (entry.isDirectory()) visit(child)
+      else if (entry.isFile()) add(child)
+    }
+  }
+  for (const file of ['index.html', 'package.json', 'vite.config.ts']) add(file)
+  for (const directory of ['src', 'public']) visit(directory)
+  return hash.digest('hex')
+}
+
+function sourceDigestPlugin() {
+  let root = ''
+  let digest = ''
+  return {
+    name: 'devwisp-source-digest',
+    apply: 'build' as const,
+    configResolved(config: { root: string }) { root = config.root },
+    buildStart() {
+      if (existsSync(resolve(root, 'package.json')) && existsSync(resolve(root, 'vite.config.ts'))) digest = sourceDigest(root)
+    },
+    transformIndexHtml: {
+      order: 'post' as const,
+      handler(html: string, context: { filename: string }) {
+        if (!digest || context.filename !== resolve(root, 'index.html')) return html
+        if (sourceDigest(root) !== digest) throw new Error('构建期间源码发生变化，请重新构建。')
+        return html.replace('</head>', `  <meta name="devwisp-source-digest" content="${digest}" />\n  </head>`)
+      },
+    },
+  }
+}
 
 function androidVersionRank(name: string): number[] | null {
   const match = androidPackageName.exec(name)
@@ -159,7 +204,7 @@ const previewHttps = tlsEnabled
   : undefined
 
 export default defineConfig({
-  plugins: [react(), {
+  plugins: [react(), sourceDigestPlugin(), {
     name: 'local-android-updates',
     configureServer(server) {
       server.middlewares.use(androidUpdateMiddleware(resolve(server.config.root, 'artifacts')))

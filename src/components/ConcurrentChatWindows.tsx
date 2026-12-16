@@ -18,7 +18,10 @@ export function ConcurrentChatWindows({ panes, gridRef, activePaneKey, onActivat
       // Reserve the cell before async content is ready. Keep percentage-sized
       // panels in one definite row rather than sizing implicit grid tracks.
       const placement = { gridColumn: index + 1, gridRow: 1 }
-      return <div className="remote-pane-slot" data-pane-index={pane.index} key={workspacePaneKey(pane)} style={placement}>{content}</div>
+      return <div className={`remote-pane-slot${workspacePaneKey(pane) === activePaneKey ? ' remote-pane-slot--active' : ''}`}
+        data-pane-key={workspacePaneKey(pane)} data-pane-index={pane.kind === 'chat' ? pane.index : undefined}
+        key={workspacePaneKey(pane)} style={placement}
+        onPointerDown={() => onActivate(pane)} onFocusCapture={() => onActivate(pane)}>{content}</div>
     })}
   </div>
 }

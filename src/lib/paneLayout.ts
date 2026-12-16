@@ -2,20 +2,39 @@ const paneLayoutStorageKey = 'devwisp.pane-layout'
 const layoutStorageNames = ['sessionStorage', 'localStorage'] as const
 export const maxConcurrentPaneCount = 10
 
-export type WorkspacePane = { kind: 'chat'; index: number }
-export const workspacePaneKey = (pane: WorkspacePane) => `chat:${pane.index}`
+export type WorkspacePane = { kind: 'chat'; index: number } | { kind: 'group'; groupId: string }
+export const workspacePaneKey = (pane: WorkspacePane) => pane.kind === 'chat' ? `chat:${pane.index}` : `group:${pane.groupId}`
 export type WorkspacePaneDropPosition = 'before' | 'after'
 
+/** Ensure an activated pane is present, replacing the active pane when it was closed. */
+export function ensureWorkspacePaneInLayout(panes: WorkspacePane[], pane: WorkspacePane, activePaneKey?: string | null): WorkspacePane[] {
+  const key = workspacePaneKey(pane)
+  if (panes.some((entry) => workspacePaneKey(entry) === key)) return panes
+  const activePosition = activePaneKey ? panes.findIndex((entry) => workspacePaneKey(entry) === activePaneKey) : -1
+  if (activePosition < 0) return [...panes, pane]
+  return panes.map((entry, index) => index === activePosition ? pane : entry)
+}
+
 /** Move the slot itself; its controller, thread and draft retain their identity. */
-export function moveWorkspacePane(panes: WorkspacePane[], sourceIndex: number, targetIndex: number, position: WorkspacePaneDropPosition): WorkspacePane[] {
-  const from = panes.findIndex((pane) => pane.index === sourceIndex)
-  if (from < 0 || sourceIndex === targetIndex) return panes
-  const remaining = panes.filter((pane) => pane.index !== sourceIndex)
-  const target = remaining.findIndex((pane) => pane.index === targetIndex)
-  if (target < 0) return panes
-  const insertion = target + (position === 'after' ? 1 : 0)
+export function moveWorkspacePane(panes: WorkspacePane[], source: number | string, target: number | string, position: WorkspacePaneDropPosition): WorkspacePane[] {
+  const paneMatches = (pane: WorkspacePane, value: number | string) => typeof value === 'number'
+    ? pane.kind === 'chat' && pane.index === value
+    : workspacePaneKey(pane) === value
+  const from = panes.findIndex((pane) => paneMatches(pane, source))
+  if (from < 0 || (typeof source === 'string' && source === target) || source === target) return panes
+  const remaining = panes.filter((pane) => !paneMatches(pane, source))
+  const targetIndex = remaining.findIndex((pane) => paneMatches(pane, target))
+  if (targetIndex < 0) return panes
+  const insertion = targetIndex + (position === 'after' ? 1 : 0)
   if (insertion === from) return panes
   return [...remaining.slice(0, insertion), panes[from], ...remaining.slice(insertion)]
+}
+
+/** Closing the last native chat must leave an existing group pane alone. */
+export function removeWorkspacePaneFromLayout(panes: WorkspacePane[], pane: WorkspacePane, fallbackChatIndex = 0): WorkspacePane[] {
+  const key = workspacePaneKey(pane)
+  const remaining = panes.filter((entry) => workspacePaneKey(entry) !== key)
+  return remaining.length ? remaining : [{ kind: 'chat', index: fallbackChatIndex }]
 }
 
 export interface PersistedPaneLayout {
@@ -25,18 +44,25 @@ export interface PersistedPaneLayout {
   enginesByPane: Record<string, 'codex' | 'claude-code' | 'deepseek-harness' | 'antigravity'>
   panes?: WorkspacePane[]
   selectedWorkspacePane?: string
+  concurrentEnabled?: boolean
 }
 
 export function resolveDisplayedWorkspacePanes(panes: WorkspacePane[], activePane: WorkspacePane, singlePaneMode: boolean): WorkspacePane[] {
   if (!singlePaneMode) return panes
-  const matched = panes.find((pane) => pane.index === activePane.index)
+  const activeKey = workspacePaneKey(activePane)
+  const matched = panes.find((pane) => workspacePaneKey(pane) === activeKey)
   return [matched ?? activePane]
 }
 
-export function restoreWorkspacePanes(layout: PersistedPaneLayout | null): WorkspacePane[] {
-  const panes = layout?.panes?.filter((pane) => pane.kind === 'chat')
-  if (panes?.length) return panes
-  return (layout?.openPaneIndexes.length ? layout.openPaneIndexes : [0]).map((index) => ({ kind: 'chat', index }))
+export function restoreWorkspacePanes(layout: PersistedPaneLayout | null, fallbackGroupId?: string | null): WorkspacePane[] {
+  const hasSavedLayout = Boolean(layout && (layout.panes?.length || layout.openPaneIndexes.length))
+  const panes = layout?.panes?.length
+    ? [...layout.panes]
+    : (layout?.openPaneIndexes.length ? layout.openPaneIndexes : [0]).map((index) => ({ kind: 'chat' as const, index }))
+  if (fallbackGroupId && !hasSavedLayout && !panes.some((pane) => pane.kind === 'group' && pane.groupId === fallbackGroupId)) {
+    panes.push({ kind: 'group', groupId: fallbackGroupId })
+  }
+  return panes
 }
 
 const validIndex = (index: unknown): index is number => typeof index === 'number'
@@ -48,13 +74,32 @@ function parsePaneLayout(value: string | null): PersistedPaneLayout | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   if (!Array.isArray(parsed.openPaneIndexes) && !Array.isArray(parsed.panes)) return null
   const savedPanes = Array.isArray(parsed.panes) ? parsed.panes : []
-  const chatIndexes = savedPanes.flatMap((pane) => pane && pane.kind === 'chat' && validIndex(pane.index) ? [pane.index as number] : [])
+  const parsedPanes = savedPanes.flatMap<WorkspacePane>((pane) => {
+    if (!pane || typeof pane !== 'object' || Array.isArray(pane)) return []
+    const saved = pane as Record<string, unknown>
+    if (saved.kind === 'chat' && validIndex(saved.index)) return [{ kind: 'chat', index: saved.index }]
+    if (saved.kind === 'group' && typeof saved.groupId === 'string'
+      && saved.groupId.trim().length > 0 && saved.groupId.length <= 512) {
+      return [{ kind: 'group', groupId: saved.groupId.trim() }]
+    }
+    return []
+  })
+  const seenPaneKeys = new Set<string>()
+  const savedWorkspacePanes = parsedPanes.filter((pane) => {
+    const key = workspacePaneKey(pane)
+    if (seenPaneKeys.has(key)) return false
+    seenPaneKeys.add(key)
+    return true
+  })
+  const chatIndexes = savedWorkspacePanes.flatMap((pane) => pane.kind === 'chat' ? [pane.index] : [])
   // Retired workspace panes are discarded; their original native chat slots survive.
   const openPaneIndexes = [...new Set([...(Array.isArray(parsed.openPaneIndexes) ? parsed.openPaneIndexes.filter(validIndex) : []), ...chatIndexes])]
-  if (!openPaneIndexes.length) openPaneIndexes.push(0)
   const requestedSelection = parsed.selectedPaneIndex
+  // A workspace may intentionally contain only group panes. Older records
+  // without any valid pane still receive the original native chat fallback.
+  if (!openPaneIndexes.length && savedWorkspacePanes.length === 0) openPaneIndexes.push(0)
   const selectedPaneIndex = validIndex(requestedSelection) && openPaneIndexes.includes(requestedSelection)
-    ? requestedSelection : openPaneIndexes[0]
+    ? requestedSelection : openPaneIndexes[0] ?? (validIndex(requestedSelection) ? requestedSelection : 0)
   const savedThreads = parsed.threadIdsByPane && typeof parsed.threadIdsByPane === 'object' && !Array.isArray(parsed.threadIdsByPane)
     ? parsed.threadIdsByPane as Record<string, unknown> : {}
   const threadIdsByPane = Object.fromEntries(openPaneIndexes.flatMap((index) => {
@@ -69,12 +114,18 @@ function parsePaneLayout(value: string | null): PersistedPaneLayout | null {
     const engine = savedEngines[String(index)]
     if (engine === 'codex' || engine === 'claude-code' || engine === 'deepseek-harness' || engine === 'antigravity') enginesByPane[String(index)] = engine
   }
-  const orderedIndexes = [...new Set([...chatIndexes, ...openPaneIndexes])]
-  const panes: WorkspacePane[] = orderedIndexes.map((index) => ({ kind: 'chat', index }))
+  const paneKeys = new Set(savedWorkspacePanes.map(workspacePaneKey))
+  const panes = [...savedWorkspacePanes, ...openPaneIndexes
+    .filter((index) => !paneKeys.has(`chat:${index}`))
+    .map((index) => ({ kind: 'chat' as const, index }))]
+  const selectedWorkspacePane = typeof parsed.selectedWorkspacePane === 'string'
+    && panes.some((pane) => workspacePaneKey(pane) === parsed.selectedWorkspacePane)
+    ? parsed.selectedWorkspacePane
+    : panes.length ? workspacePaneKey(panes[0]) : `chat:${selectedPaneIndex}`
   return {
     openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, panes,
-    selectedWorkspacePane: panes.some((pane) => workspacePaneKey(pane) === parsed.selectedWorkspacePane)
-      ? parsed.selectedWorkspacePane as string : `chat:${selectedPaneIndex}`,
+    selectedWorkspacePane,
+    concurrentEnabled: typeof parsed.concurrentEnabled === 'boolean' ? parsed.concurrentEnabled : true,
   }
 }
 

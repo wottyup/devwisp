@@ -550,7 +550,7 @@ class HarnessWebToolsApiTests(_HarnessWebFixture):
         capabilities = (await self.client.get('/api/v1/web-tools/capabilities')).json()
         self.assertEqual(capabilities['engines']['deepseek-harness'], {'search': True, 'fetch': True})
         self.assertEqual(capabilities['engines']['claude-code'], {'search': True, 'fetch': True})
-        self.assertEqual(capabilities['engines']['codex'], {'search': False, 'fetch': False})
+        self.assertEqual(capabilities['engines']['codex'], {'search': True, 'fetch': True})
         self.assertEqual(capabilities['engines']['antigravity'], {'search': True, 'fetch': True})
         self.assertNotIn('group', capabilities)
         thread = (await self.app.state.deepseek.create_thread())['id']

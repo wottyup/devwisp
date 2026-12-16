@@ -8,12 +8,16 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from devwisp.browser_payload import browser_item
+from devwisp.codex_app_server import CodexAppServer, CodexRuntimeError, CodexThreadBusyError, CodexWebToolsUnavailable
+from devwisp.codex_web_tools import CodexWebTools
+from devwisp.shared_state import SharedStateStore
 from devwisp.web_tools import WebToolsService
 from devwisp.web_tools_mcp import WebToolsBroker, WebTurnGrant
-from devwisp.web_tools_mcp_stdio import MAX_REQUEST_BYTES
+from devwisp.web_tools_mcp_stdio import MAX_REQUEST_BYTES, codex_version
 from devwisp.web_tools_settings import WebToolsSettingsStore
 
 
@@ -225,6 +229,131 @@ class WebToolsMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure_event['webActivity']['sources'], [])
         self.assertIn('404', failure_event['webActivity']['error'])
         self.assertTrue(await self.broker.revoke_turn(token2))
+
+    async def test_codex_fast_stdio_call_requires_matching_native_item_and_turn_response(self):
+        store = SharedStateStore(Path(self.temp.name) / 'state.sqlite')
+        self.addCleanup(store.close)
+        server = CodexAppServer('codex', Path(self.temp.name))
+        web = server.web_tools = CodexWebTools(self.broker, store)
+        self.addAsyncCleanup(server.close)
+        policy = {'search': True, 'fetch': False}
+        start_sent, ack = asyncio.Event(), asyncio.Event()
+
+        async def request(method, params):
+            if method == 'thread/start':
+                self.assertNotIn('PROVIDER_SECRET_ONLY_IN_BROKER', json.dumps(params))
+                return {'thread': {'id': 'chat'}}
+            if method == 'mcpServerStatus/list':
+                self.assertEqual(params['threadId'], 'chat')
+                return {'data': [{'name': 'devwisp_web', 'runtimeStatus': 'connected', 'tools': {'web_search': {}},
+                                  'serverInfo': {'version': codex_version(web.clients['chat'])}}]}
+            self.assertEqual(method, 'turn/start')
+            self.assertEqual(params['input'], [{'type': 'text', 'text': 'prompt'}])
+            self.assertIn('web_search', params['additionalContext']['devwisp_web']['value'])
+            start_sent.set()
+            await ack.wait()
+            return {'turn': {'id': 'turn'}}
+
+        server.request = request
+        await server.start_thread()
+        token = web.clients['chat']
+        client = await Client.start(web.config(token))
+        self.clients.append(client)
+        starting = asyncio.create_task(server.start_turn('chat', 'prompt', web_tools=policy))
+        await asyncio.wait_for(start_sent.wait(), 2)
+        ids = {'threadId': 'chat', 'turnId': 'turn', 'callId': 'native'}
+        args = {'queries': ['alpha']}
+        params = {'name': 'web_search', 'arguments': args, '_meta': {
+            'threadId': 'chat', 'callId': 'native', 'x-codex-turn-metadata': {'turn_id': 'turn'}}}
+        await client.send(2, 'tools/call', params)
+        await server._handle_message({'method': 'turn/started', 'params': {'threadId': 'chat', 'turn': {'id': 'turn'}}})
+        item = {'id': 'native', 'type': 'mcpToolCall', 'server': 'devwisp_web', 'tool': 'web_search', 'arguments': args}
+        await server._handle_message({'method': 'item/started', 'params': {**ids, 'item': item}})
+        clone = asyncio.create_task(web.receive(token, ids, 'web_search', args))
+        await asyncio.sleep(0)
+        self.assertFalse(self.requests)
+        ack.set()
+        await starting
+        self.assertFalse((await web.receive(token, ids, 'web_search', {'queries': ['tampered']}))['ok'])
+        self.assertFalse((await web.receive(token, {**ids, 'threadId': 'other'}, 'web_search', args))['ok'])
+        self.assertFalse((await web.receive(token, ids, 'web_fetch', {'url': self.base + '/page'}))['ok'])
+        result = await client.read()
+        self.assertEqual(tool_data(result), (await clone)['data'])
+        self.assertEqual(len(self.requests), 1)
+        projected = browser_item({**item, 'result': result['result']})
+        self.assertEqual(projected['webActivity']['sources'][0]['url'], 'https://example.org/alpha')
+        self.assertNotIn('result', projected)
+        self.assertEqual(store.codex_web_policy('chat', 'turn'), policy)
+        with self.assertRaises(CodexThreadBusyError):
+            await server.steer_turn('chat', 'different policy', web_tools={'search': False, 'fetch': False})
+        await server._handle_message({'method': 'item/completed', 'params': {**ids, 'item': item}})
+        self.assertFalse((await web.receive(token, ids, 'web_search', args))['ok'])
+        await server._handle_message({'method': 'turn/completed', 'params': {'threadId': 'chat', 'turn': {'id': 'turn'}}})
+        self.assertFalse((await web.receive(token, ids, 'web_search', args))['ok'])
+        self.assertFalse(self.broker._active)
+        self.assertEqual(len(self.requests), 1)
+        server.request = AsyncMock(return_value={'data': []})
+        with self.assertRaisesRegex(CodexWebToolsUnavailable, '未能加载'):
+            await server.start_turn('chat', 'missing tools', web_tools=policy)
+        self.assertEqual(server.request.await_count, 1)
+        server.request = AsyncMock(side_effect=CodexRuntimeError('unsupported method'))
+        with self.assertRaises(CodexWebToolsUnavailable):
+            await server.start_turn('chat', 'unavailable inventory', web_tools=policy)
+        self.assertEqual(server.request.await_count, 1)
+        server.request = AsyncMock(return_value={'turn': {'id': 'next'}})
+        await server.start_turn('chat', 'no search')
+        self.assertEqual(server.request.await_args.args[0], 'turn/start')
+        self.assertIn('disabled', server.request.await_args.args[1]['additionalContext']['devwisp_web']['value'])
+        self.assertFalse(self.broker._active)
+
+    async def test_concurrent_codex_resumes_reuse_the_first_mcp_client(self):
+        store = SharedStateStore(Path(self.temp.name) / 'state.sqlite')
+        self.addCleanup(store.close)
+        server = CodexAppServer('codex', Path(self.temp.name))
+        web = server.web_tools = CodexWebTools(self.broker, store)
+        self.addAsyncCleanup(server.close)
+        server._prepare_runtime_thread = AsyncMock()
+        server._runtime_home = server._history_home
+        tokens = []
+
+        async def request(method, params):
+            self.assertEqual(method, 'thread/resume')
+            config = params['config']['mcp_servers']['devwisp_web']
+            tokens.append(config['env']['DEVWISP_WEB_CAPABILITY'])
+            await asyncio.sleep(0)
+            return {'thread': {'id': 'same-thread'}}
+
+        server.request = request
+        await asyncio.gather(server.resume_thread('same-thread'), server.resume_thread('same-thread'))
+        self.assertEqual(tokens, [web.clients['same-thread']] * 2)
+
+    async def test_codex_interruption_and_delayed_calls_are_isolated(self):
+        store = SharedStateStore(Path(self.temp.name) / 'state.sqlite')
+        self.addCleanup(store.close)
+        web = CodexWebTools(self.broker, store)
+        policy = {'search': False, 'fetch': True}
+        async def start(thread, turn, path):
+            web.clients[thread] = thread * 32
+            await web.begin(thread, policy)
+            await web.accept(thread, turn, None, policy, False)
+            args = {'url': self.base + path}
+            item = {'type': 'mcpToolCall', 'server': 'devwisp_web', 'tool': 'web_fetch', 'id': 'same', 'arguments': args}
+            web.observe('item/started', thread, turn, {'item': item})
+            return (web.clients[thread], {'threadId': thread, 'turnId': turn, 'callId': 'same'}, 'web_fetch', args)
+
+        a = await start('a', 'first', '/slow')
+        b = await start('b', 'second', '/page')
+        pending = asyncio.create_task(web.receive(*a))
+        await asyncio.wait_for(self.slow_opened.get(), 3)
+        await web.finish('a', 'first')
+        await asyncio.wait_for(self.slow_closed.get(), 3)
+        self.assertFalse((await pending)['ok'])
+        await start('a', 'next', '/page')
+        self.assertFalse((await web.receive(*a))['ok'])
+        self.assertFalse((await web.receive(a[0], *b[1:]))['ok'])
+        self.assertTrue((await web.receive(*b))['ok'])
+        self.assertEqual(self.requests, ['/slow', '/page'])
+        await web.reset()
 
     async def test_thread_capability_turn_rotation_and_group_isolation(self):
         a_thread = self.broker.thread_capability('a')

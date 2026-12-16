@@ -46,7 +46,7 @@ try {
   await writeFile(join(qa, 'package.json'), '{"type":"module"}')
   await writeFile(join(qa, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/app.tsx"></script></body></html>')
   server = await createServer({ configFile: false, root: qa, cacheDir: join(qa, '.vite'), plugins: [react()],
-    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
+    optimizeDeps: { include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [qa, dirname(repo)] } } })
   await server.listen()
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
@@ -124,7 +124,8 @@ try {
   })
 
   await page.goto(server.resolvedUrls.local[0], { timeout: 60000 })
-  await page.getByRole('button', { name: '切换到 Antigravity 聊天', exact: true }).click()
+  await page.locator('.composer-new-thread-trigger').click()
+  await page.locator('.composer-new-thread-fan__item[data-engine="antigravity"]').click()
   await page.locator('.remote-chat--antigravity').waitFor()
   await page.waitForTimeout(800)
   assert(sockets.size > 0, `native socket connected: ${errors.join('; ')}`)

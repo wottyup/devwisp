@@ -4,6 +4,7 @@ import { Tabs } from '@base-ui/react/tabs'
 import type { AppTheme } from '../lib/themePreferences'
 import type { ClaudeCodePermissionMode, CodexApprovalPolicy, DeepSeekAgentPreset, DeepSeekPermissionMode } from '../lib/devwispClient'
 import { ui, uiFormat, useUiLanguage } from '../lib/uiLanguage'
+import { sortGptModelOptions } from '../lib/modelOptionOrder'
 import type { ChatEngine, ComposerMenuOption } from './chatTypes'
 import { Check, ChevronDown, ChevronRight, Lock, UsersRound } from './common/Icons'
 import './ComposerPreferences.css'
@@ -32,6 +33,7 @@ export interface ComposerPreferencesProps {
   onClaudePermissionModeChange: (mode: ClaudeCodePermissionMode) => void
   onDeepseekPermissionModeChange: (mode: DeepSeekPermissionMode) => void
   open: boolean
+  keepMounted?: boolean
   onOpenChange: (open: boolean) => void
   portalTheme: AppTheme
   portalThemeStyle: CSSProperties
@@ -67,7 +69,7 @@ export function ComposerPreferences(props: ComposerPreferencesProps) {
   const popup = useRef<HTMLDivElement>(null)
   const focusNextSection = useRef(false)
   const isDeepSeek = props.composerEngine === 'deepseek-harness'
-  const models = props.showCodexPreferences ? props.modelOptions : props.claudeModelOptions
+  const models = props.showCodexPreferences ? sortGptModelOptions(props.modelOptions) : props.claudeModelOptions
   const modelLabel = optionLabel(models, props.composerSelectedModel, ui('读取模型…'))
   const effortLabel = optionLabel(props.composerReasoningOptions, props.composerSelectedEffort, 'default')
   const permissionValue = isDeepSeek ? props.selectedDeepseekPermissionMode : props.showCodexPreferences ? props.selectedApprovalPolicy : props.selectedClaudePermissionMode
@@ -95,7 +97,7 @@ export function ComposerPreferences(props: ComposerPreferencesProps) {
       onChange: (value: string) => props.onAgentChange(value as DeepSeekAgentPreset),
       disabled: !props.canConfigure || !props.deepseekAgentPresetsAvailable || props.deepseekAgentPresetLocked || editingQueue, hint: agentHint }] : []),
   ]
-  const visibleActive = sections.some(section => section.id === active) || (active === 'web' && props.composerEngine === 'antigravity') ? active : 'model'
+  const visibleActive = active === 'web' || sections.some(section => section.id === active) ? active : 'model'
   const selectSection = (section: Section) => {
     setActive(section)
     // A new category starts at its first option, even after scrolling a long model list.
@@ -135,7 +137,7 @@ export function ComposerPreferences(props: ComposerPreferencesProps) {
         {props.temporaryPreferences ? <span className="composer-settings__temporary-dot" aria-label={ui('仅本次')} /> : null}
         <ChevronDown size={12} aria-hidden="true" />
       </Popover.Trigger>
-      <Popover.Portal keepMounted>
+      <Popover.Portal keepMounted={props.keepMounted ?? true}>
         <div className={`composer-portal-theme remote-shell--theme-${props.portalTheme}`} style={{ ...props.portalThemeStyle, '--mobile-font-offset': 'calc(var(--user-font-offset, 0px) + var(--device-font-offset, 0px))', display: 'contents' } as CSSProperties}>
           <Popover.Positioner className="composer-settings__positioner" side="top" align="start" sideOffset={8} collisionPadding={8}>
             <Popover.Popup ref={popup} className="composer-menu__popover composer-settings__popup" aria-label={ui('对话设置')}>
@@ -152,10 +154,10 @@ export function ComposerPreferences(props: ComposerPreferencesProps) {
                     <span className="composer-settings__category-copy"><span>{section.label}</span><small>{optionLabel(section.options, section.value, ui('暂无可用选项'))}</small></span>
                     {section.id === 'agent' && props.deepseekAgentPresetLocked ? <Lock size={12} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
                   </Tabs.Tab>)}
-                  {props.composerEngine === 'antigravity' ? <Tabs.Tab value="web" className="composer-settings__category" type="button"
+                  <Tabs.Tab value="web" className="composer-settings__category" type="button"
                     onPointerEnter={event => { if (event.pointerType === 'mouse') selectSection('web') }}>
                     <span>{ui('网页工具')}</span><ChevronRight size={13} aria-hidden="true" />
-                  </Tabs.Tab> : null}
+                  </Tabs.Tab>
                   </Tabs.List>
                   {isDeepSeek ? <div className="composer-settings__team" data-tooltip={teamHint}>
                     <button type="button" role="switch" className="composer-settings__team-switch" aria-label={ui('启用智能体团队协作')}

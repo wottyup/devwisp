@@ -169,7 +169,9 @@ pnpm --filter devwisp start
 | --- | --- |
 | `pnpm --filter devwisp start` | 构建前端并启动本机服务，供日常使用。 |
 | `pnpm --filter devwisp dev` | 启动前端热更新的开发服务。 |
-| `pnpm --filter devwisp build` | 只构建前端到 `devwisp/dist`，不启动服务。 |
+| `pnpm --filter devwisp build` | 构建前端到 `devwisp/dist`，工作台入口为 `/`，产品介绍页入口为 `/site/`。 |
+| `pnpm --filter devwisp site:dev` | 单独预览产品介绍页，无需启动后端或配对设备。 |
+| `pnpm --filter devwisp site:build` | 只构建产品介绍页，可将 `devwisp/dist/site/` 中的内容独立部署到静态站点。 |
 
 启动器通常自动找到项目的 `.venv`。必要时可用 `DEVWISP_PYTHON` 指定 Python，`DEVWISP_WORKSPACE` 指定默认工作目录，`DEVWISP_COMMAND` 指定 Codex 程序，`DEVWISP_ANTIGRAVITY_COMMAND` 指定 Antigravity CLI。`CODEX_HOME` 控制 Codex 数据位置；`DEVWISP_APP_SERVER_HOME` 可单独指定 Codex app-server 运行目录。
 

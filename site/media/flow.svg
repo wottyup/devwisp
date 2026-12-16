@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 820" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="tint" x2="0" y2="1">
+      <stop stop-color="#76aaff" stop-opacity=".2"/>
+      <stop offset=".7" stop-color="#7292e0" stop-opacity=".02"/>
+    </linearGradient>
+    <linearGradient id="air" x2="0" y2="1">
+      <stop stop-color="#c1e5ff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#e0e5fc" stop-opacity="0"/>
+    </linearGradient>
+    <path id="thread" d="M-40 120C210 210 202 552 627 544S1442 399 1640 2"/>
+    <g id="lines" stroke="#7392e0" stroke-width="1.2">
+      <use href="#thread"/><use href="#thread" transform="translate(0 12)"/>
+      <use href="#thread" transform="translate(0 24)"/><use href="#thread" transform="translate(0 36)"/>
+    </g>
+  </defs>
+  <path fill="url(#air)" d="M0 123C308 273 286 528 670 540S1435 435 1600 71V820H0Z"/>
+  <path fill="url(#tint)" d="M0 253C270 466 460 350 800 380S1234 448 1600 215V820H0Z"/>
+  <path fill="url(#air)" d="M0 408C294 315 446 605 813 577S1380 347 1600 347V820H0Z"/>
+  <g opacity=".23">
+    <use href="#lines"/>
+    <use href="#lines" transform="translate(0 48)" opacity=".72"/>
+    <use href="#lines" transform="translate(0 96)" opacity=".45"/>
+    <use href="#lines" transform="translate(0 144)" opacity=".24"/>
+  </g>
+</svg>

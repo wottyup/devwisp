@@ -146,6 +146,7 @@ export function ComposerMenu({
         className="composer-menu__trigger"
         type="button"
         disabled={disabled}
+        title={selected?.label ?? emptyLabel}
         aria-label={uiFormat("{0}，当前值：{1}{2}", label, selected?.label ?? emptyLabel, temporary ? ui('，仅本次') : '')}
         aria-description={hint}
         data-tooltip={hint}

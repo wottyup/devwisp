@@ -14,7 +14,7 @@ from .web_tools_settings import WebToolsSettingsError, WebToolsSettingsStore
 class WebToolsSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    provider: Literal['none', 'searxng', 'tavily'] | None = None
+    provider: Literal['none', 'searxng', 'tavily', 'deepseek'] | None = None
     endpoint: StrictStr | None = None
     allowPrivateNetwork: StrictBool | None = None
     apiKey: SecretStr | None = None
@@ -25,7 +25,7 @@ def install_web_tools(app: FastAPI, store: WebToolsSettingsStore, service: WebTo
 
     @router.get('/capabilities')
     async def capabilities():
-        return {'engines': {'codex': {'search': False, 'fetch': False},
+        return {'engines': {'codex': {'search': True, 'fetch': True},
                             'claude-code': {'search': True, 'fetch': True},
                             'deepseek-harness': {'search': True, 'fetch': True},
                             'antigravity': {'search': True, 'fetch': True}}}

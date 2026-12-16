@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { moveWorkspacePane, workspacePaneKey, type WorkspacePane, type WorkspacePaneDropPosition } from '../lib/paneLayout'
 
-interface DropTarget { index: number; position: WorkspacePaneDropPosition }
+interface DropTarget { key: string; position: WorkspacePaneDropPosition }
 interface TabDrag {
-  sourceIndex: number
+  sourceKey: string
   target: DropTarget | null
   left: number
   top: number
@@ -11,7 +11,7 @@ interface TabDrag {
   height: number
 }
 
-export function useConcurrentTabReorder(panes: WorkspacePane[], onReorder: (source: number, target: number, position: WorkspacePaneDropPosition) => void) {
+export function useConcurrentTabReorder(panes: WorkspacePane[], onReorder: (source: string, target: string, position: WorkspacePaneDropPosition) => void) {
   const tabListRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<(() => void) | null>(null)
   const suppressClickRef = useRef(false)
@@ -23,7 +23,7 @@ export function useConcurrentTabReorder(panes: WorkspacePane[], onReorder: (sour
   // A closed/opened window or an external order change invalidates this gesture.
   useEffect(() => () => cancelRef.current?.(), [paneOrder])
 
-  function beginReorder(event: ReactPointerEvent<HTMLButtonElement>, sourceIndex: number) {
+  function beginReorder(event: ReactPointerEvent<HTMLButtonElement>, sourceKey: string) {
     if (event.pointerType !== 'mouse' || event.button !== 0 || !event.isPrimary || panes.length < 2
       || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     cancelRef.current?.()
@@ -42,20 +42,20 @@ export function useConcurrentTabReorder(panes: WorkspacePane[], onReorder: (sour
       const bounds = list!.getBoundingClientRect()
       if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null
       const others = [...list!.querySelectorAll<HTMLElement>('[data-pane-key]')]
-        .filter((element) => element.dataset.paneKey !== `chat:${sourceIndex}`)
+        .filter((element) => element.dataset.paneKey !== sourceKey)
       const before = others.find((element) => {
         const rect = element.getBoundingClientRect()
         return x < rect.left + rect.width / 2
       })
       const element = before ?? others.at(-1)
       if (!element) return null
-      const candidate: DropTarget = { index: Number(element.dataset.paneIndex), position: before ? 'before' : 'after' }
-      return moveWorkspacePane(panes, sourceIndex, candidate.index, candidate.position) === panes ? null : candidate
+      const candidate: DropTarget = { key: element.dataset.paneKey ?? '', position: before ? 'before' : 'after' }
+      return !candidate.key || moveWorkspacePane(panes, sourceKey, candidate.key, candidate.position) === panes ? null : candidate
     }
 
     function update() {
       target = dropTarget()
-      setDrag({ sourceIndex, target, left: origin.left + x - startX, top: origin.top + y - startY, width: origin.width, height: origin.height })
+      setDrag({ sourceKey, target, left: origin.left + x - startX, top: origin.top + y - startY, width: origin.width, height: origin.height })
     }
 
     function scrollAtEdge() {
@@ -89,7 +89,7 @@ export function useConcurrentTabReorder(panes: WorkspacePane[], onReorder: (sour
       suppressClickRef.current = suppressClick
       cancelRef.current = null
       setDrag(null)
-      if (commit && armed && target) onReorderRef.current(sourceIndex, target.index, target.position)
+      if (commit && armed && target) onReorderRef.current(sourceKey, target.key, target.position)
     }
 
     function move(next: PointerEvent) {

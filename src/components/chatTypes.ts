@@ -77,6 +77,7 @@ export type QueuedMessageEditPreferences = Pick<ComposerSendInput, 'model' | 'ef
 export type QueuedMessageEditInput = Pick<ComposerSendInput, 'prompt' | 'originalText' | 'translation' | 'translationStatus' | 'translationError' | 'images' | 'documents' | 'model' | 'effort' | 'claudeModel' | 'claudeEffort'>
 
 export interface ComposerHandle {
+  beginQueuedEdit(message: QueuedTurnMessage): Promise<void>
   focusInput(): void
   replaceDraft(value: string): void
   appendReplyDraft(value: string, images?: CodexImageAttachment[]): boolean
@@ -92,6 +93,19 @@ export interface MessageComposerProps {
   usageConversations?: UsageConversation[]
   activePane?: boolean
   showModelPreferences?: boolean
+  composerFooterControls?: ReactNode
+  composerQueueContent?: ReactNode
+  composerStatus?: ReactNode
+  composerVariant?: 'chat' | 'group'
+  translationEnabled?: boolean
+  allowScheduling?: boolean
+  allowNewThread?: boolean
+  showTokenUsage?: boolean
+  allowImageAnnotation?: boolean
+  submissionAllowed?: boolean
+  editorPlaceholder?: string
+  editorAriaLabel?: string
+  sendButtonLabel?: string
   token: string
   threadId?: string
   translation: TranslationPreferences

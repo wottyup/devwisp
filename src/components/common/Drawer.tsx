@@ -76,6 +76,29 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
   const [expanded, setExpanded] = useState(false)
   const popup = useRef<HTMLDivElement>(null)
   const freeform = useFreeformDrawer(open, freeformStorageKey, popup)
+  const shortcutUntil = useRef(0)
+  const windowBlurred = useRef(false)
+  useEffect(() => {
+    if (!open || !freeform.enabled) return
+    // Desktop capture tools can take focus and send Escape while handling Alt+A.
+    // The OS may consume KeyA before it reaches the browser.
+    const shortcut = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') return
+      shortcutUntil.current = event.key === 'Alt' || (event.altKey && event.code === 'KeyA')
+        ? performance.now() + 350 : 0
+    }
+    const blur = () => { windowBlurred.current = true }
+    const reset = () => { windowBlurred.current = false; shortcutUntil.current = 0 }
+    window.addEventListener('keydown', shortcut, true)
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', reset)
+    return () => {
+      window.removeEventListener('keydown', shortcut, true)
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', reset)
+      reset()
+    }
+  }, [open, freeform.enabled])
   const maximized = freeform.enabled ? freeform.maximized : expanded
   const anchored = placement === 'anchor'
   const anchorPosition = useAnchoredOverlayPosition(open && anchored && Boolean(containerRef || portalTarget), anchorRef, popup, defaultWidth, anchorComposerWidthRatio, anchorAlignToComposerEnd)
@@ -183,6 +206,12 @@ export function Drawer({ open, title, children, placement = 'right', anchorRef, 
       if (next) return
       if (placement !== 'right' && details.reason === 'swipe') { details.cancel(); return }
       if (!order.top || closeDisabled) { details.cancel(); return }
+      if (freeform.enabled && (details.reason === 'focus-out' || (details.reason === 'escape-key'
+        && (windowBlurred.current || document.hidden || details.event.altKey || performance.now() < shortcutUntil.current)))) {
+        shortcutUntil.current = 0
+        details.cancel()
+        return
+      }
       if (details.reason === 'escape-key' && details.event.target instanceof Element && details.event.target.closest('dialog[open]')) { details.cancel(); return }
       if (drag.current) { details.cancel(); finishResize(); return }
       if (freeform.gesture.current) { details.cancel(); freeform.finish(); return }

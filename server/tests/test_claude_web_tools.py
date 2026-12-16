@@ -275,18 +275,18 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
                 'id': 'invalid-policy-123', 'text': 'x', 'requestText': 'x',
                 'createdAt': datetime.now(timezone.utc).isoformat(), 'webTools': bad})
             self.assertEqual(response.status_code, 422, response.text)
-        for prefix in ('',):
+        for prefix in ('collaboration:',):
             thread_id = prefix + str(uuid.uuid4())
             response = await self.client.post(f'/api/v1/codex/threads/{thread_id}/turns', json={
                 'prompt': 'x', 'web_tools': {'search': True, 'fetch': False}})
-            self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(response.status_code, 410, response.text)
             response = await self.client.post(f'/api/v1/codex/threads/{thread_id}/steer', json={
                 'prompt': 'x', 'web_tools': {'search': False, 'fetch': True}})
-            self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(response.status_code, 410, response.text)
             queued = await self.client.post(f'/api/v1/codex/queue/{thread_id}/enqueue', json={
                 'id': 'unsupported-' + prefix.replace(':', '') + '-123', 'text': 'x', 'requestText': 'x',
                 'createdAt': datetime.now(timezone.utc).isoformat(), 'webTools': {'search': True, 'fetch': False}})
-            self.assertEqual(queued.status_code, 422, queued.text)
+            self.assertEqual(queued.status_code, 410, queued.text)
         self.assertFalse(self.http_calls)
 
     async def test_steer_policy_conflict_and_inheritance(self):
@@ -361,8 +361,7 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
         thread = 'manager-codex-fixture'
         endpoint = f'/api/v1/codex/threads/{thread}/continue'
         invalid = [None, {}, {'search': True}, {'search': False, 'fetch': False, 'extra': True},
-                   {'search': 1, 'fetch': False}, {'search': False, 'fetch': 'true'}, [],
-                   {'search': True, 'fetch': False}, {'search': False, 'fetch': True}]
+                   {'search': 1, 'fetch': False}, {'search': False, 'fetch': 'true'}, []]
         with patch.object(self.app.state.shared_queue, 'continue_paused', new_callable=AsyncMock,
                           return_value='next-turn') as deliver:
             anonymous = await self.client.post(endpoint, json={'webTools': {'search': True, 'fetch': False}},
@@ -375,6 +374,7 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status_code, 422, response.text)
                     deliver.assert_not_awaited()
             cases = [(None, None), ({}, None), ({'interrupted_turn_id': 'old-turn'}, 'old-turn'),
+                     ({'webTools': {'search': True, 'fetch': False}}, None),
                      ({'webTools': {'search': False, 'fetch': False}}, None),
                      ({'interrupted_turn_id': 'old-turn', 'webTools': {'search': False, 'fetch': False}}, 'old-turn')]
             for body, turn in cases:
@@ -383,7 +383,8 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.post(endpoint, **({} if body is None else {'json': body}))
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertEqual(response.json()['turn_id'], 'next-turn')
-                    deliver.assert_awaited_once_with(thread, None, interrupted_turn_id=turn)
+                    expected = {'webTools': body['webTools']} if body and 'webTools' in body else None
+                    deliver.assert_awaited_once_with(thread, expected, interrupted_turn_id=turn)
         self.assertFalse(self.http_calls)
 
     async def test_local_continue_rejects_invalid_or_unsupported_policy_before_delivery(self):
@@ -416,7 +417,7 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
                     deliver.reset_mock()
         self.assertFalse(self.http_calls)
 
-    async def test_all_queue_submission_routes_reject_unsupported_web_policy(self):
+    async def test_all_queue_submission_routes_reject_invalid_web_policy(self):
         thread = 'manager-codex-fixture'
         payload = {'id': 'queue-policy-test-01', 'text': 'x', 'requestText': 'x',
                    'createdAt': datetime.now(timezone.utc).isoformat(),
@@ -429,8 +430,7 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
               patch.object(store, 'enqueue_translating') as enqueue_translating,
               patch.object(store, 'update') as update):
             for operation in ('submit', 'enqueue', 'enqueue-translating', 'schedule', 'edit/update'):
-                for policy in ({'search': True, 'fetch': False}, {'search': False, 'fetch': True},
-                               None, {'search': 1, 'fetch': False}, {'search': False},
+                for policy in (None, {'search': 1, 'fetch': False}, {'search': False},
                                {'search': False, 'fetch': False, 'extra': True}):
                     with self.subTest(operation=operation, policy=policy):
                         response = await self.client.post(f'/api/v1/codex/queue/{thread}/{operation}',
@@ -517,16 +517,16 @@ class ClaudeWebToolsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(QueueConflictError):
             store.enqueue_translating(thread, {**payload, 'webTools': {'search': False, 'fetch': True}})
 
-    async def test_old_unsupported_queue_stays_pending_without_dispatch(self):
+    async def test_old_invalid_policy_stays_pending_without_dispatch(self):
         store = self.app.state.shared_state
         unsupported = 'legacy-codex-thread'
         payload = {'id': 'legacy-unsupported-1', 'text': 'x', 'requestText': 'x', 'images': [], 'documents': [],
-                   'createdAt': datetime.now(timezone.utc).isoformat(), 'webTools': {'search': True, 'fetch': False}}
+                   'createdAt': datetime.now(timezone.utc).isoformat(), 'webTools': {'search': True}}
         store.enqueue(unsupported, payload)
         await self.app.state.shared_queue.advance(unsupported)
         queued = store.queue(unsupported)
         self.assertEqual(queued[0]['deliveryState'], 'pending')
-        self.assertIn('暂不支持', queued[0]['blockedReason'])
+        self.assertIn('策略无效', queued[0]['blockedReason'])
         self.assertFalse(self.http_calls)
 
     async def test_legacy_translated_receipt_migration_defaults_to_disabled(self):

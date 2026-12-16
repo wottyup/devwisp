@@ -1,0 +1,312 @@
+.wg-attachments {
+  display: flex;
+  gap: 7px;
+  max-width: 100%;
+  margin: 0 0 8px;
+  overflow-x: auto;
+  padding: 1px 1px 4px;
+}
+.wg-composer > .wg-attachments,
+.wg-composer > .wg-attachments:focus-within {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.wg-attachment {
+  display: flex;
+  position: relative;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  width: min(220px, 72vw);
+  min-width: 0;
+  min-height: 54px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel-raised);
+}
+
+.wg-attachment > img {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.wg-attachment > svg { flex: 0 0 auto; opacity: .7; }
+.wg-attachment-name { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.wg-attachment-name strong, .wg-attachment-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wg-attachment-name strong { font-size: .84em; font-weight: 560; }
+.wg-attachment-name small { color: var(--muted); font-size: .76em; }
+.wg-attachment > button {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.wg-attachment > button:hover { background: var(--thread-row-hover-surface); }
+.wg-attachment-retry { color: color-mix(in srgb, currentColor 45%, #d79331) !important; }
+.wg-file-picker { display: none; }
+.wg-compose-box { container-type: inline-size; }
+.wg-attach {
+  display: inline-flex;
+  min-width: 32px;
+  min-height: 33px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .84em;
+  cursor: pointer;
+}
+.wg-attach:hover { background: var(--thread-row-hover-surface); }
+.wg-attach:disabled { opacity: .48; cursor: default; }
+.wg-composer-error { color: #c66354; font-size: .86em; overflow-wrap: anywhere; }
+
+.wg-shared-composer-controls {
+  display: flex;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+}
+.wg-shared-composer-controls .wg-modes { flex: 0 0 auto; padding: 2px; border-radius: 9px; background: color-mix(in srgb, currentColor 6%, transparent); gap: 2px; }
+.wg-shared-composer-controls .wg-modes button { min-height: 29px; padding: 3px 9px; border-radius: 7px; font-size: .89em; }
+.wg-shared-composer-controls .wg-modes button[aria-pressed="true"] { background: var(--thread-row-active-surface); box-shadow: 0 1px 4px #0001; font-weight: 620; }
+.wg-shared-composer-controls .wg-recipient-select.translation-select { display: block; width: auto; min-width: 32px; max-width: 145px; flex: 0 1 145px; gap: 0; font-size: .89em; }
+.wg-shared-composer-controls .wg-recipient-select .translation-select__trigger { min-height: 33px; min-width: 0; padding: 3px 8px; border-color: var(--line); border-radius: 7px; background: var(--panel); color: inherit; font: inherit; }
+.wg-shared-composer-controls .wg-recipient-select .translation-select__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-shared-composer-controls .wg-preferences-toggle { min-height: 33px; }
+
+.wg-member-preferences { display: flex; position: relative; flex: 0 0 auto; align-items: center; }
+.wg-preferences-toggle {
+  display: inline-flex;
+  min-height: 33px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: .82em;
+  cursor: pointer;
+}
+.wg-preferences-toggle > span { color: var(--muted); }
+.wg-preferences-toggle[aria-expanded="true"] { background: var(--thread-row-active-surface); }
+.wg-preferences-panel {
+  display: grid;
+  position: fixed;
+  margin: 0;
+  z-index: 30;
+  right: auto;
+  bottom: auto;
+  width: min(620px, calc(100vw - 28px));
+  max-height: min(54dvh, 430px);
+  gap: 4px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel-raised);
+  box-shadow: 0 15px 38px #0003;
+}
+.wg-preferences-row {
+  display: grid;
+  grid-template-columns: 20px minmax(55px, .8fr) minmax(85px, 1.2fr) minmax(68px, .7fr);
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+}
+.wg-preferences-row + .wg-preferences-row { border-top: 1px solid var(--line); }
+.wg-preferences-row > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .86em; }
+.wg-preferences-row .translation-select { min-width: 0; font-size: .85em; }
+.wg-preferences-row .translation-select__trigger, .wg-preferences-row select {
+  min-height: 34px;
+  min-width: 0;
+  padding: 4px 7px;
+  border-color: var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+.wg-preferences-row .translation-select,
+.wg-preferences-row select { width: 100%; }
+.wg-preferences-row .translation-select__value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-preferences-field { display: grid; min-width: 0; gap: 3px; }
+.wg-preferences-field > span { overflow: hidden; color: var(--muted); font-size: .76em; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
+.wg-preferences-status { min-height: 1.25em; margin: 3px 0 0; color: var(--muted); font-size: .8em; }
+.wg-preferences-status[data-status="failed"] { color: #c66354; }
+.wg-preferences-status[data-status="saved"] { color: #429878; }
+
+/* Match the shared composer's translucent menus and compact text controls. */
+:is(.wg-chat, .wg-shared-composer-controls) .wg-recipient-select.translation-select { width: auto; min-width: 32px; max-width: 145px; flex: 0 1 145px; }
+:is(.wg-chat, .wg-shared-composer-controls) .wg-recipient-select .translation-select__trigger,
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-toggle,
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-row .translation-select__trigger {
+  min-width: 0; min-height: 29px; border: 0; border-radius: 9px;
+  background: transparent; box-shadow: none; color: inherit;
+}
+:is(.wg-chat, .wg-shared-composer-controls) .wg-recipient-select .translation-select__trigger:hover,
+:is(.wg-chat, .wg-shared-composer-controls) .wg-recipient-select .translation-select__trigger[aria-expanded="true"],
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-row .translation-select__trigger:hover,
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-row .translation-select__trigger[aria-expanded="true"],
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-toggle:hover,
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-toggle[aria-expanded="true"] { background: color-mix(in srgb, currentColor 9%, transparent); box-shadow: none; }
+:is(.wg-chat, .wg-shared-composer-controls) .wg-recipient-select .translation-select__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.wg-chat, .wg-shared-composer-controls) .wg-preferences-panel,
+:is(.wg-chat, .wg-shared-composer-controls) .translation-select__menu {
+  box-sizing: border-box; border: 1px solid rgba(146, 157, 184, .3); border-radius: 11px;
+  background: rgba(25, 28, 36, .96); color: #d8dbe1;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, .46), inset 0 1px 0 rgba(255, 255, 255, .08);
+  backdrop-filter: blur(20px) saturate(145%); -webkit-backdrop-filter: blur(20px) saturate(145%);
+}
+:is(.wg-chat, .wg-shared-composer-controls) .translation-select__option:is(:hover, :focus-visible, [aria-selected="true"]) { background: rgba(117, 135, 177, .2); color: #f0f2f6; }
+.remote-shell--theme-light :is(.wg-chat, .wg-shared-composer-controls) :is(.wg-preferences-panel, .translation-select__menu) { border-color: #dedede; background: rgba(255, 255, 255, .99); color: #505050; box-shadow: 0 16px 35px rgba(40, 40, 40, .12), inset 0 1px 0 #fff; }
+.remote-shell--theme-light :is(.wg-chat, .wg-shared-composer-controls) .translation-select__option:is(:hover, :focus-visible, [aria-selected="true"]) { background: #eaeaea; color: #303030; }
+.remote-shell--theme-warm :is(.wg-chat, .wg-shared-composer-controls) :is(.wg-preferences-panel, .translation-select__menu) { border-color: #e0cfbb; background: rgba(255, 250, 243, .98); color: #624d3b; }
+.remote-shell--theme-custom :is(.wg-chat, .wg-shared-composer-controls) :is(.wg-preferences-panel, .translation-select__menu) { border-color: var(--custom-theme-border); background: var(--custom-theme-surface); color: var(--custom-theme-text-color); backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+.wg-shared-composer-controls .translation-select__menu {
+  position: fixed; inset: auto; min-width: 0; margin: 0; padding: 6px;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.wg-shared-composer-controls .translation-select__option { background: transparent; color: inherit; }
+.wg-shared-composer-controls .translation-select__option > span { color: inherit; }
+
+@media (max-width: 650px) {
+  .wg-attach span { display: none; }
+  .wg-preferences-toggle { gap: 4px; padding-inline: 6px; }
+  .wg-preferences-toggle > span { display: none; }
+  .wg-preferences-row { grid-template-columns: 17px minmax(38px, .8fr) minmax(55px, 1.2fr) minmax(50px, .7fr); align-items: center; gap: 4px; }
+  .wg-preferences-row .translation-select__trigger,
+  .wg-preferences-row select { gap: 3px; padding-inline: 5px; }
+  .wg-preferences-row .translation-select__trigger > svg { width: 13px; }
+}
+
+@media (max-width: 450px) {
+  .wg-preferences-toggle { width: 32px; min-width: 32px; padding: 0; }
+}
+
+@container (max-width: 650px) {
+  .wg-compose-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 32px 32px 33px;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .wg-chat .wg-modes {
+    width: 100%;
+    min-width: 0;
+    gap: 1px;
+    padding: 2px;
+  }
+  .wg-chat .wg-modes button {
+    min-width: 0;
+    flex: 1 1 0;
+    justify-content: center;
+    padding-inline: 3px;
+    font-size: .76em;
+    white-space: nowrap;
+  }
+  .wg-chat .wg-recipient-select.translation-select {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .wg-chat .wg-recipient-select .translation-select__trigger {
+    min-width: 0;
+    gap: 3px;
+    padding-inline: 5px;
+    font-size: .78em;
+  }
+  .wg-chat .wg-recipient-select .translation-select__trigger > svg { width: 13px; }
+  .wg-chat .wg-attach {
+    width: 32px;
+    min-width: 32px;
+    min-height: 33px;
+    padding: 0;
+  }
+  .wg-chat .wg-attach span { display: none; }
+  .wg-chat .wg-preferences-toggle {
+    width: 32px;
+    min-width: 32px;
+    min-height: 33px;
+    padding: 0;
+  }
+  .wg-chat .wg-preferences-toggle > span { display: none; }
+  .wg-chat .wg-send { margin-left: 0; }
+}
+
+@container message-composer (max-width: 650px) {
+  .wg-shared-composer-controls { flex-wrap: nowrap; align-items: center; }
+  .wg-shared-composer-controls .wg-modes { min-width: 0; }
+  .wg-shared-composer-controls .wg-modes button { padding-inline: 5px; }
+  .wg-shared-composer-controls .wg-recipient-select.translation-select { width: auto; max-width: 120px; min-width: 32px; flex: 0 1 120px; }
+  .wg-shared-composer-controls .wg-recipient-select .translation-select__trigger { gap: 3px; padding-inline: 5px; font-size: .78em; }
+  .wg-shared-composer-controls .wg-preferences-toggle { width: 32px; min-width: 32px; padding: 0; }
+  .wg-shared-composer-controls .wg-preferences-toggle > span { display: none; }
+}
+
+@container (max-width: 360px) {
+  .wg-compose-actions { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 30px 30px 32px; gap: 3px; }
+  .wg-chat .wg-modes button { font-size: .7em; padding-inline: 2px; }
+  .wg-chat .wg-attach,
+  .wg-chat .wg-preferences-toggle { width: 30px; min-width: 30px; }
+  .wg-chat .wg-recipient-select .translation-select__trigger { padding-inline: 3px; }
+  .wg-chat .wg-recipient-select .translation-select__trigger > svg { width: 12px; }
+  .wg-chat .wg-send { flex-basis: 32px; }
+}
+
+.wg-queued-inline-settings { position: relative; flex: 0 0 auto; }
+.wg-queued-inline-settings summary { cursor: pointer; white-space: nowrap; font-size: .8em; color: var(--muted); }
+.wg-queued-inline-settings__panel { position: absolute; z-index: 25; right: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 24px)); max-height: min(50vh, 360px); overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface, var(--bg)); box-shadow: 0 10px 30px #0003; }
+.wg-queued-inline-settings__panel fieldset { display: grid; gap: 6px; min-width: 0; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 8px; }
+.wg-queued-inline-settings__panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wg-queued-inline-settings__panel select { max-width: 65%; }
+
+/* Bind toolbar text directly to the global reading size instead of compounding em scales. */
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-modes button,
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-recipient-select.translation-select,
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-recipient-select .translation-select__trigger,
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-preferences-toggle {
+  font-size: var(--chat-font-size, calc(14.5px + var(--mobile-font-offset, 0px)));
+}
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-modes button { flex: 0 0 auto; min-width: max-content; white-space: nowrap; }
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-preferences-toggle {
+  width: auto;
+  min-width: max-content;
+  padding-inline: 6px;
+}
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-preferences-toggle .wg-preferences-label { display: inline; font-size: inherit; white-space: nowrap; }
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-preferences-toggle .wg-preferences-hint { display: none; }
+:is(.wg-compose-actions, .wg-shared-composer-controls) .wg-recipient-select.translation-select.wg-recipient-select--default { flex: 0 0 auto; width: auto; min-width: max-content; max-width: none; }
+.wg-chat .wg-compose-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.wg-chat .wg-compose-actions .wg-modes { width: auto; flex: 0 0 auto; }
+.wg-shared-composer-controls { flex-wrap: wrap; }

@@ -74,7 +74,6 @@ export function saveDraftWebToolsPolicies(value: Record<string, WebToolsPolicy>)
 
 export type WebToolsGateReason =
   | 'group'
-  | 'codex'
   | 'harness-preset'
   | 'no-capabilities'
   | 'capabilities-failed'
@@ -95,7 +94,6 @@ export function gateWebTools(opts: {
   capabilitiesError: boolean
 }): WebToolsGate {
   const { engine, harnessPreset, capabilities, capabilitiesError } = opts
-  if (engine === 'codex') return { searchEnabled: false, fetchEnabled: false, reason: 'codex' }
   if (engine === 'deepseek-harness' && harnessPreset && HARNESS_UNAVAILABLE_PRESETS.has(harnessPreset)) {
     return { searchEnabled: false, fetchEnabled: false, reason: 'harness-preset' }
   }
@@ -103,6 +101,8 @@ export function gateWebTools(opts: {
     return { searchEnabled: false, fetchEnabled: false, reason: capabilitiesError ? 'capabilities-failed' : 'no-capabilities' }
   }
   const engineCaps = capabilities.engines?.[engine]
-  if (!engineCaps) return { searchEnabled: false, fetchEnabled: false, reason: 'engine-unsupported' }
+  if (!engineCaps || (!engineCaps.search && !engineCaps.fetch)) {
+    return { searchEnabled: false, fetchEnabled: false, reason: 'engine-unsupported' }
+  }
   return { searchEnabled: engineCaps.search === true, fetchEnabled: engineCaps.fetch === true }
 }

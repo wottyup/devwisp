@@ -1,0 +1,68 @@
+{
+  "modes": [
+    [0, "多种 AI 模式，分头改进同一个搜索框。", "Multiple AI modes work on the same search box in parallel."],
+    [2.28, "顶部标签标明每个对话使用的模式。", "Each tab shows the AI mode used by that chat."],
+    [4.43, "Codex 用表格列出三种输入的处理结果。", "Codex compares three input cases."],
+    [6.70, "Claude Code 正在跑测试，还有两条消息在排队。", "Claude Code is running tests with two messages queued."],
+    [9.65, "DeepSeek Harness 正在验证 300 毫秒的输入防抖。", "DeepSeek Harness checks the 300 ms debounce."],
+    [12.38, "选中 Antigravity，文件统计随之更新。", "Select Antigravity to see its file totals."],
+    [14.20, "本轮改了 31 个文件，新增 662 行，删除 153 行。", "31 files changed, with 662 additions and 153 deletions."],
+    [16.46, "点开输入框右上角的统计，查看每个文件的改动明细。", "Click the change count above the composer for a file-by-file view."],
+    [19.42, "右键点击「搜索结果排序」，选择「并发打开」。", "Right-click Rank search results and choose Open in parallel."],
+    [22.12, "再开一个 Codex 窗口，处理搜索结果排序。", "Add a Codex window for search ranking."],
+    [24.42, "第五个窗口正在验证同分结果的先后顺序。", "The fifth window checks how ties are sorted."],
+    [26.54, "五个窗口同时回复，桌面端最多可开 10 个。", "Five chats are responding at once. Desktop supports up to ten."]
+  ],
+  "group": [
+    [0, "在群里问一次，四个 AI 一起出主意。", "Ask the group once and get ideas from all four agents."],
+    [2.5, "切到「派任务」，交给群负责人分工。", "Switch to Assign and let the group lead divide the work."],
+    [4.9, "输入停下 300 毫秒再搜索，清空时取消请求。", "Wait 300 ms after typing stops and cancel the search on clear."],
+    [7.77, "Codex 把输入防抖、边界测试和空状态分给三位成员。", "Codex assigns input handling, tests and the empty state to three members."],
+    [10.15, "点击对话里的「成员执行中」，直接进入工作流。", "Click “Members are working” in the chat to open the workflow."],
+    [12.1, "工作流里，三位成员并行开发，完成后交给 Codex 验收。", "Follow the three branches as they deliver their work to Codex for review."],
+    [15.27, "清空搜索框后，旧请求才返回，会怎样？", "What if an old response arrives after the search field is cleared?"],
+    [16.71, "只把漏测的这一项退给 DeepSeek，另外两项保留。", "Only DeepSeek gets a revision request. The other two changes stand."],
+    [18.55, "点开返工节点，查看原因、改动文件和测试结果。", "Open the retry to see the feedback, changed file and test results."],
+    [21.72, "补测通过，Codex 复核三项交付。", "The new test passes. Codex checks all three changes together."],
+    [24.35, "回到群聊，三项全部验收通过。", "Back in the chat, all three changes are approved."]
+  ],
+  "plan": [
+    [0, "Claude Code 拟了三步计划，第二步是输入防抖。", "Claude Code lays out three steps. Step two is input debouncing."],
+    [1.92, "点击输入框左下角带「+」的模式图标。", "Click the mode icon with a plus in the lower left of the composer."],
+    [3.65, "从扇形菜单中选择 Codex，新建对话。", "Choose Codex from the fan menu to start a chat."],
+    [6.70, "右键点击「搜索优化计划」，选择「引用」。", "Right-click Search plan and choose Reference."],
+    [9.28, "原对话作为 Markdown 附件加入新对话。", "The earlier chat is attached as a Markdown file."],
+    [12.26, "直接告诉 Codex「请先实现计划里的第二步。」", "Ask Codex to implement the second step first."],
+    [15.58, "把要求和引用的计划一起发给 Codex。", "Send the instruction with the attached plan."],
+    [17.68, "Codex 读到原计划里约定的 300 ms。", "Codex finds the 300 ms delay in the original plan."],
+    [20.14, "每次输入都重置计时器，停下 300 ms 后才发请求。", "Each keystroke restarts the timer. Search runs after 300 ms of inactivity."]
+  ],
+  "translation": [
+    [0, "开启聊天翻译后，直接用中文写下问题。", "With chat translation on, type your question in Chinese."],
+    [4.65, "核对输入框上方的英文预览，再发送给 AI。", "Check the English preview above the composer and send."],
+    [7.2, "发给 AI 的是英文，回复生成后优先显示中文。", "The AI receives English. Its reply appears in Chinese first."],
+    [11.4, "展开「查看英文原文」，对照技术细节。", "Expand the English original to check the technical details."]
+  ],
+  "terminal": [
+    [0, "从对话右上角打开本机终端。", "Open a local terminal from the top right of the chat."],
+    [1.8, "通过 SSH 连接预览机。", "Connect to the preview server over SSH."],
+    [3.7, "自己输入密码，按回车登录。", "Enter the password yourself and press Enter."],
+    [5.5, "点击「交给 AI」，授权 AI 操作当前终端。", "Choose Hand to AI to grant access to this terminal."],
+    [8.36, "回到聊天，请 Codex 在预览机上构建项目。", "Ask Codex to build the project on the preview server."],
+    [13.3, "重新打开终端，查看 AI 执行的命令和构建进度。", "Reopen the terminal to follow the commands and build progress."],
+    [16.73, "构建成功。点击「收回控制」，结束授权。", "Once the build succeeds, take back control."],
+    [19.9, "回到对话查看构建结果。", "Return to chat to review the build result."]
+  ],
+  "android": [
+    [0, "在手机里打开电脑上的原对话。", "Open the conversation from your computer on your phone."],
+    [1.2, "打开「搜索逻辑」，查看电脑上的提问和回复。", "Open Search logic to see the original question and reply."],
+    [5.75, "上滑查看回车和搜索按钮的验证结果。", "Swipe up to see how Codex tested Enter and the search button."],
+    [9, "在原对话里补充要求，清空搜索框时取消请求。", "Ask Codex to cancel pending searches when you clear the field."],
+    [14.2, "再请 Codex 补一条回归测试。", "Ask for a regression test, too."],
+    [18.3, "从手机发出消息，电脑上的 Codex 继续处理。", "Send from your phone. Codex keeps working on your computer."],
+    [20.6, "查看这次改动和测试结果。", "Review the changes and test results."],
+    [22.75, "用内置浏览器打开 Codex 发来的预览链接。", "Open the preview link from Codex in the built-in browser."],
+    [25.6, "输入 wisp，搜索 DevWisp。", "Type wisp to find DevWisp."],
+    [30.05, "清空搜索框，恢复完整项目列表。", "Clear the search to restore the full project list."]
+  ]
+}

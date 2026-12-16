@@ -169,7 +169,9 @@ Run these commands from the workspace root:
 | --- | --- |
 | `pnpm --filter devwisp start` | Build the frontend and run the local service for normal use. |
 | `pnpm --filter devwisp dev` | Start the development server with frontend hot reload. |
-| `pnpm --filter devwisp build` | Build the frontend into `devwisp/dist` without starting the service. |
+| `pnpm --filter devwisp build` | Build the workbench at `/` and the product site at `/site/` into `devwisp/dist`. |
+| `pnpm --filter devwisp site:dev` | Preview the product site on its own, without a running backend or device pairing. |
+| `pnpm --filter devwisp site:build` | Build only the product site. Publish the contents of `devwisp/dist/site/` to a static host. |
 
 The launcher normally finds the project's `.venv`. Set `DEVWISP_PYTHON` to an interpreter if needed. `DEVWISP_WORKSPACE` sets the default working directory, `DEVWISP_COMMAND` selects the Codex executable, and `DEVWISP_ANTIGRAVITY_COMMAND` selects the Antigravity CLI. `CODEX_HOME` controls the Codex data location; `DEVWISP_APP_SERVER_HOME` can select a separate Codex app-server runtime location.
 

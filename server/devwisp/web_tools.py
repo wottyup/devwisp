@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 import httpx
 
 from .web_activity import _url, normalize_activity
-from .web_tools_settings import WebToolsSettingsStore
+from .web_tools_settings import DEEPSEEK_SEARCH_ENDPOINT, WebToolsSettingsStore
 
 MAX_QUERIES = 4
 MAX_QUERY_LENGTH = 300
@@ -181,6 +181,14 @@ class WebToolsService:
                             current = target
                             continue
                         if not 200 <= status < 300:
+                            if url == DEEPSEEK_SEARCH_ENDPOINT and method == 'POST':
+                                errors = {
+                                    401: ('authentication_failed', 'DeepSeek 搜索密钥无效，请检查 API 密钥。'),
+                                    402: ('insufficient_balance', 'DeepSeek 账户余额不足。'),
+                                    429: ('rate_limited', 'DeepSeek 搜索请求过于频繁，请稍后重试。'),
+                                }
+                                if status in errors:
+                                    raise WebToolsError(*errors[status], status=502)
                             code = 'authentication_failed' if status in {401, 403} else 'http_error'
                             raise WebToolsError(code, f'目标服务返回 HTTP {status}。', status=502)
                         encoding = response.headers.get('content-encoding', '').strip().lower()
@@ -225,11 +233,19 @@ class WebToolsService:
             raise WebToolsError('not_configured', '尚未配置搜索服务。')
         if provider == 'tavily' and not secret:
             raise WebToolsError('not_configured', 'Tavily 尚未配置 API 密钥。')
+        if provider == 'deepseek':
+            if not secret:
+                raise WebToolsError('not_configured', 'DeepSeek 搜索尚未配置 API 密钥。')
+            if any(len(query) > 128 for query in queries):
+                raise WebToolsError('invalid_queries', 'DeepSeek 搜索词最多 128 个字符。')
 
         async def one(query: str) -> tuple[list[dict[str, Any]], bool]:
             if provider == 'searxng':
                 target = endpoint + '?' + urlencode({'q': query, 'format': 'json'})
                 method, body = 'GET', None
+            elif provider == 'deepseek':
+                target, method = endpoint, 'POST'
+                body = {'query': query, 'count': 5, 'need_content': False}
             else:
                 target, method = endpoint, 'POST'
                 body = {'query': query, 'max_results': MAX_RESULTS, 'include_raw_content': False}
@@ -262,6 +278,11 @@ class WebToolsService:
                         if token:
                             value = value.replace(token, '[redacted]')
                     return value
+                if provider == 'deepseek':
+                    results.append({'url': item['url'], 'title': safe(item.get('title')),
+                                    'snippet': safe(item.get('snippet')) or safe(item.get('summary')),
+                                    'siteName': safe(item.get('site_name')), 'publishedAt': safe(item.get('date'))})
+                    continue
                 results.append({'url': item['url'], 'title': safe(item.get('title')),
                                 'snippet': safe(item.get('content')),
                                 'siteName': safe(item.get('siteName')),

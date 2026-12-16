@@ -17,7 +17,7 @@ let browser, server
 let capsFail = false
 let provider = 'none'
 const defaultCaps = {
-  engines: { codex: { search: false, fetch: false }, 'claude-code': { search: true, fetch: true },
+  engines: { codex: { search: true, fetch: true }, 'claude-code': { search: true, fetch: true },
     'deepseek-harness': { search: true, fetch: true }, antigravity: { search: true, fetch: true } },
   group: { search: false, fetch: false },
 }
@@ -30,7 +30,7 @@ try {
   await writeFile(join(qa, 'package.json'), '{"type":"module"}')
   await writeFile(join(qa, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/app.tsx"></script></body></html>')
   server = await createServer({ configFile: false, root: qa, cacheDir: join(qa, '.vite'), plugins: [react()],
-    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
+    optimizeDeps: { include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'js-tiktoken/lite', 'js-tiktoken/ranks/o200k_base'] },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [qa, dirname(repo)] } } })
   await server.listen()
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
@@ -61,6 +61,15 @@ try {
   const fetchSwitch = (page) => switchBtns(page).nth(1)
   const note = (page) => page.locator('.composer-web-tools__note')
 
+  async function openWebTools(page) {
+    if (await searchSwitch(page).isVisible()) return
+    if (!await page.getByRole('tab', { name: '网页工具' }).isVisible()) {
+      await page.locator('.composer-settings__trigger').press('Enter')
+    }
+    await page.getByRole('tab', { name: '网页工具' }).click()
+    await searchSwitch(page).waitFor()
+  }
+
   async function sendMessage(page, text) {
     const input = page.locator('.message-composer input[type="text"], .message-composer textarea').first()
     await input.fill(text)
@@ -73,20 +82,20 @@ try {
   page.on('pageerror', error => errors.push(error.stack || error.message))
   await installMockApi(page)
   await page.goto(process.env.DEVWISP_BROWSER_URL || server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
-  await switchBtns(page).first().waitFor({ state: 'attached' })
+  await openWebTools(page)
   await page.waitForTimeout(300)
 
   // Default all-off, Antigravity supported. Search unconfigured hint is visible.
   assert.equal(await searchSwitch(page).getAttribute('aria-checked'), 'false')
   assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'false')
-  assert.equal(await searchSwitch(page).isEnabled(), true)
+  assert.equal(await searchSwitch(page).isEnabled(), false)
   assert.equal(await fetchSwitch(page).isEnabled(), true)
   assert.match(await note(page).innerText(), /共享搜索尚未配置/)
 
   // Search is independently configured; fetch remains available without it.
-  provider = 'searxng'
-  await page.reload({ waitUntil: 'domcontentloaded' })
-  await switchBtns(page).first().waitFor({ state: 'attached' })
+  provider = 'deepseek'
+  await page.evaluate(() => window.dispatchEvent(new Event('devwisp:web-tools-settings-changed')))
+  await openWebTools(page)
   await page.waitForTimeout(300)
 
   // Enable search only; snapshot must reach onSend exactly as selected.
@@ -97,12 +106,14 @@ try {
   assert.equal(sent.length, 1)
   assert.deepEqual(sent[0].webTools, { search: true, fetch: false })
 
+  await openWebTools(page)
   // Enable fetch too; both carried in the snapshot.
   await fetchSwitch(page).click()
   await sendMessage(page, '读取页面')
   sent = await page.evaluate(() => window.qaSentInputs())
   assert.deepEqual(sent[1].webTools, { search: true, fetch: true })
 
+  await openWebTools(page)
   // Turning both off preserves the explicit all-off intent.
   await searchSwitch(page).click()
   await fetchSwitch(page).click()
@@ -110,49 +121,35 @@ try {
   sent = await page.evaluate(() => window.qaSentInputs())
   assert.deepEqual(sent[2].webTools, { search: false, fetch: false })
 
-  // Codex has no shared-tool controls; another engine's selection stays scoped.
-  await fetchSwitch(page).click()
-  await page.evaluate(() => window.qaSetEngine('codex'))
-  await page.locator('.composer-web-tools').waitFor({ state: 'detached' })
-  await sendMessage(page, 'Codex ordinary message')
-  sent = await page.evaluate(() => window.qaSentInputs())
-  assert.equal('webTools' in sent.at(-1), false)
-  assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: false, fetch: true })
-  await page.evaluate(() => window.qaSetEngine('antigravity'))
-  await fetchSwitch(page).waitFor()
-  assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'true')
-  assert.equal(await fetchSwitch(page).isEnabled(), true)
-
-  // Native-tool composers hide shared controls and ignore legacy selections.
-  await searchSwitch(page).click()
-  assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: true, fetch: true })
-  for (const engine of ['claude-code', 'deepseek-harness']) {
+  // Shared tools are selected inside the combined model menu for each engine.
+  for (const engine of ['codex', 'claude-code', 'deepseek-harness']) {
     await page.evaluate(engine => window.qaSetEngine(engine), engine)
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 })
-      for (const preset of (engine === 'claude-code' ? ['standard'] : ['standard', 'minimal', 'cordis', 'ptc', 'legacy'])) {
-        await page.evaluate(preset => window.qaSetPreset(preset), preset)
-        await page.locator('.composer-web-tools').waitFor({ state: 'detached' })
-        const count = (await page.evaluate(() => window.qaSentInputs())).length
-        await sendMessage(page, `Native tools ${engine} ${width} ${preset}`)
-        sent = await page.evaluate(() => window.qaSentInputs())
-        assert.equal(sent.length, count + 1)
-        assert.deepEqual(sent.at(-1).webTools, { search: false, fetch: false })
-        assert.deepEqual(await page.evaluate(() => window.qaGetWebTools()), { search: true, fetch: true })
-      }
+      await openWebTools(page)
+      assert.equal(await searchSwitch(page).isEnabled(), true)
+      await searchSwitch(page).click()
+      await sendMessage(page, `Search with ${engine} at ${width}`)
+      sent = await page.evaluate(() => window.qaSentInputs())
+      assert.deepEqual(sent.at(-1).webTools, { search: true, fetch: false })
+      await openWebTools(page)
+      await searchSwitch(page).click()
     }
   }
+  for (const preset of ['ptc', 'legacy']) {
+    await page.evaluate(preset => window.qaSetPreset(preset), preset)
+    await openWebTools(page)
+    assert.equal(await searchSwitch(page).isEnabled(), false)
+    assert.equal(await fetchSwitch(page).isEnabled(), false)
+    assert.match(await note(page).innerText(), /预设不支持/)
+  }
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.evaluate(() => window.qaSetEngine('antigravity'))
-  await searchSwitch(page).waitFor()
-  assert.equal(await searchSwitch(page).getAttribute('aria-checked'), 'true')
-  assert.equal(await fetchSwitch(page).getAttribute('aria-checked'), 'true')
 
   // Capability failure shows a retry entry and never claims support.
   capsFail = true
   await page.reload({ waitUntil: 'domcontentloaded' })
   await installMockApi(page)
-  await switchBtns(page).first().waitFor({ state: 'attached' })
+  await openWebTools(page)
   await page.waitForTimeout(300)
   assert.equal(await searchSwitch(page).isEnabled(), false)
   assert.match(await note(page).innerText(), /读取共享工具能力失败/)

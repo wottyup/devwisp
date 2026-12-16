@@ -1,0 +1,26 @@
+[Unit]
+Description=DevWisp independent AI watchdog (observation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/code/devwisp
+EnvironmentFile=-/etc/environment
+EnvironmentFile=-/etc/devwisp.env
+Environment=HOME=/root
+Environment=PYTHONPATH=/code/devwisp/server
+ExecStart=/code/devwisp/.venv/bin/python -m devwisp.features.watchdog.daemon
+Restart=always
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

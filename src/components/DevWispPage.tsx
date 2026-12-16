@@ -3,7 +3,6 @@ import { useWorkbenchHost } from '../integration/useWorkbenchHost'
 import { useWorkbenchNavigation } from '../integration/useWorkbenchNavigation'
 import { AlertTriangle, ChevronLeft, ChevronRight, Download, FolderOpen, LoaderCircle, MessagesSquare, Pencil, Pin, PinOff, Quote, Trash2, X } from './common/Icons'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react'
-import { createPortal } from 'react-dom'
 import { useDevWisp, type CodexThreadCompletion, type SelectThreadOptions } from '../hooks/useDevWisp'
 import { copyTextAndImagesToClipboard, copyTextToClipboard } from '../lib/clipboard'
 
@@ -15,9 +14,9 @@ import { watchRemoteRead } from '../lib/watchRemoteRead'
 import { deepSeekAgentPresets, deepSeekPermissionModes, devwispClient, messagesFromThread, RemoteApiError, type ClaudeCodePermissionMode, type CodexApprovalPolicy, type CodexDocumentAttachment, type CodexMessage, type CodexModel, type CodexThread, type DeepSeekAgentPreset, type DeepSeekPermissionMode } from '../lib/devwispClient'
 import { recoverInterruptedContinuation, type InterruptedContinuation } from '../lib/interruptedContinuation'
 
-import { isMobileLayout, mobileLayoutChangedEvent, mobileLayoutMediaQuery } from '../lib/mobileLayout'
+import { isMobileLayout, isSinglePaneLayout, mobileLayoutChangedEvent, mobileLayoutMediaQuery } from '../lib/mobileLayout'
 import { beginMobileGlobalBackGesture, beginMobilePanelGesture, mobileSidebarBackdropOpacity, mobileSidebarDragOffset, mobileWorkspaceDragOffset, resolveMobilePanelGesture, shouldOpenMobileSidebarAfterDrag, shouldOpenMobileWorkspaceAfterDrag, type MobilePanelGestureStart } from '../lib/mobilePanelGestures'
-import { maxConcurrentPaneCount, moveWorkspacePane, readPersistedPaneLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout, workspacePaneKey, type WorkspacePane } from '../lib/paneLayout'
+import { ensureWorkspacePaneInLayout, maxConcurrentPaneCount, moveWorkspacePane, readPersistedPaneLayout, removeWorkspacePaneFromLayout, resolveDisplayedWorkspacePanes, restoreWorkspacePanes, savePersistedPaneLayout, workspacePaneKey, type WorkspacePane } from '../lib/paneLayout'
 import { saveActiveSettingsSection, type SettingsSectionId } from '../lib/settingsSectionState'
 import { matchesSidebarChatShortcut, readSidebarChatShortcuts, saveSidebarChatShortcuts } from '../lib/sidebarChatShortcuts'
 import { filterSidebarThreads } from '../lib/sidebarThreadFilter.mjs'
@@ -35,7 +34,15 @@ import { type ChatEngine, type ComposerHandle, type ComposerMenuOption, type Com
 import { summarizeFileChanges } from './ChatStatusBar'
 import { ConcurrentChatWindows } from './ConcurrentChatWindows'
 import { ConversationSidebar } from './ConversationSidebar'
+import { WatchdogPanel } from '../features/watchdog/WatchdogPanel'
+import type { Source as WatchdogSource } from '../features/watchdog/client'
+import { GroupEditor, GroupNavigation } from '../features/workgroups/GroupEditor'
+import { GroupChat } from '../features/workgroups/GroupChat'
+import { groupComposerScope } from '../features/workgroups/GroupComposerAdapter'
+import { GroupMemberDrawer } from '../features/workgroups/GroupMemberDrawer'
+import { useGroupListState, type Group, type Member, type MemberReasoningCatalog, type MemberReasoningCatalogs } from '../features/workgroups/client'
 import { ConcurrentChatTabs } from './ConcurrentChatTabs'
+import { SharedWorkspaceComposer } from './SharedWorkspaceComposer'
 import { ProjectAddressesPanel } from './ProjectAddressesPanel'
 import { GlobalRequests } from './GlobalRequests'
 import { HarnessBridge } from './HarnessBridge'
@@ -401,6 +408,34 @@ const approvalPolicyOptions: Array<{ value: CodexApprovalPolicy; label: string }
   { value: 'never', get label() { return ui('完全访问') } },
 ]
 
+function modelMenuOptions(models: CodexModel[]): ComposerMenuOption[] {
+  return models.flatMap(model => {
+    const id = modelIdOf(model)
+    return id ? [{ value: id, label: modelLabelOf(model) }] : []
+  })
+}
+
+function memberReasoningCatalog(models: CodexModel[], defaultModel?: string): MemberReasoningCatalog {
+  const catalog: MemberReasoningCatalog['models'] = {}
+  for (const model of models) {
+    const id = modelIdOf(model)
+    if (!id) continue
+    catalog[id] = {
+      options: (model.supportedReasoningEfforts ?? []).map(option => ({
+        value: option.reasoningEffort,
+        label: option.reasoningEffort,
+      })),
+      defaultEffort: model.defaultReasoningEffort,
+    }
+  }
+  const selectedDefault = models.find(model => model.isDefault)
+  return {
+    models: catalog,
+    defaultModel: defaultModel ?? (selectedDefault ? modelIdOf(selectedDefault) : undefined)
+      ?? (models[0] ? modelIdOf(models[0]) : undefined),
+  }
+}
+
 const defaultClaudeModelOptions = [
   { value: 'default', get label() { return ui('本机默认模型') } },
   { value: 'fable', label: 'Claude Fable' },
@@ -450,8 +485,6 @@ function shouldAutoFocusComposer() {
   return !isMobileLayout() && !window.DevWispAndroid?.changeEndpoint
 }
 
-const isSinglePaneLayout = () => isMobileLayout() || (typeof window !== 'undefined' && Boolean(window.DevWispAndroid?.changeEndpoint))
-
 export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, themePreferences, onThemePreferencesChange: setThemePreferences }: Props) {
   useUiLanguage()
 
@@ -462,9 +495,6 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     host.className = 'shared-chat-composer-host'
     return host
   })
-  const attachSharedComposer = useCallback((container: HTMLDivElement | null) => {
-    if (container) container.appendChild(sharedComposerHost)
-  }, [sharedComposerHost])
 
   const inlineQuestionHosts = useInlineQuestionHosts()
 
@@ -485,18 +515,27 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     }
   }, [])
   const [initialPaneLayout] = useState(readPersistedPaneLayout)
-  const [workspacePanes, setWorkspacePanes] = useState<WorkspacePane[]>(() => restoreWorkspacePanes(initialPaneLayout))
-  const openPaneIndexes = useMemo(() => workspacePanes.flatMap((pane) => ([pane.index])), [workspacePanes])
+  const [initialGroupId] = useState(() => {
+    try { return sessionStorage.getItem('devwisp.active-workgroup') } catch { return null }
+  })
+  const [concurrentEnabled, setConcurrentEnabled] = useState(() => initialPaneLayout?.concurrentEnabled ?? true)
+  const [groupId, setGroupId] = useState<string | null>(initialGroupId)
+  const [workspacePanes, setWorkspacePanes] = useState<WorkspacePane[]>(() => restoreWorkspacePanes(initialPaneLayout, initialGroupId))
+  const openPaneIndexes = useMemo(() => workspacePanes.flatMap((pane) => pane.kind === 'chat' ? [pane.index] : []), [workspacePanes])
 
   const [selectedPaneIndex, setSelectedPaneIndex] = useState(initialPaneLayout?.selectedPaneIndex ?? 0)
-  const activeWorkspacePane: WorkspacePane = ({ kind: 'chat', index: selectedPaneIndex })
-  const activeWorkspacePaneKey = workspacePaneKey(activeWorkspacePane)
-  const multiPaneActive = !mobileSinglePane && workspacePanes.length > 1
+  const [activeWorkspacePaneKey, setActiveWorkspacePaneKey] = useState(() => initialPaneLayout?.selectedWorkspacePane
+    ?? (initialGroupId ? workspacePaneKey({ kind: 'group', groupId: initialGroupId }) : `chat:${initialPaneLayout?.selectedPaneIndex ?? 0}`))
+  const activeWorkspacePane = workspacePanes.find((pane) => workspacePaneKey(pane) === activeWorkspacePaneKey)
+    ?? workspacePanes[0]
+    ?? ({ kind: 'chat', index: selectedPaneIndex } as const)
+  const singlePaneMode = mobileSinglePane || !concurrentEnabled
+  const multiPaneActive = !singlePaneMode && workspacePanes.length > 1
+  const showPaneToolbar = workspacePanes.length > 1 || !concurrentEnabled
   const displayedWorkspacePanes = useMemo(
-    () => resolveDisplayedWorkspacePanes(workspacePanes, activeWorkspacePane, mobileSinglePane),
-    [workspacePanes, activeWorkspacePane, mobileSinglePane],
+    () => resolveDisplayedWorkspacePanes(workspacePanes, activeWorkspacePane, singlePaneMode),
+    [workspacePanes, activeWorkspacePane, singlePaneMode],
   )
-  const previousWorkspacePaneKey = useRef<string | null>(null)
   const restoredWorkspaceSelection = useRef(false)
   useLayoutEffect(() => {
     if (restoredWorkspaceSelection.current) return
@@ -505,22 +544,14 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     const selected = panes.find((pane) => workspacePaneKey(pane) === initialPaneLayout?.selectedWorkspacePane)
     if (selected) activateWorkspacePane(selected)
   }, [initialPaneLayout])
-  useEffect(() => {
-    const previous = previousWorkspacePaneKey.current
-    previousWorkspacePaneKey.current = activeWorkspacePaneKey
-    if (previous === null || previous === activeWorkspacePaneKey) return
-    setWorkspacePanes((current) => {
-      if (current.some((pane) => workspacePaneKey(pane) === activeWorkspacePaneKey)) return current
-      const position = Math.max(0, current.findIndex((pane) => workspacePaneKey(pane) === previous))
-      return current.map((pane, index) => index === position ? activeWorkspacePane : pane)
-    })
-  }, [activeWorkspacePaneKey])
   const paneLayoutRef = useRef(initialPaneLayout)
   const [workspaceTerminalRequest, setWorkspaceTerminalRequest] = useState<WorkspaceTerminalRequest | null>(null)
   const workspaceTerminalRequestSequence = useRef(0)
   const [composerHeightStore] = useState(createComposerHeightStore)
   const viewedThreadId = useRef<string | null>(null)
-  const isThreadViewed = useCallback((threadId: string) => viewedThreadId.current === threadId, [])
+  const viewedGroup = useRef<Group | undefined>(undefined)
+  const isThreadViewed = useCallback((threadId: string) =>
+    viewedThreadId.current === threadId || !!viewedGroup.current?.members.some(member => member.threadId === threadId), [])
   const remote0 = useDevWisp(token, onUnauthorized, { isThreadViewed, persistActiveThread: true, initialThreadId: initialPaneLayout ? initialPaneLayout.threadIdsByPane['0'] ?? null : undefined, initialEngine: initialPaneLayout?.enginesByPane['0'], enabled: true })
   const remote1 = useDevWisp(token, onUnauthorized, { isThreadViewed, persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['1'], initialEngine: initialPaneLayout?.enginesByPane['1'], enabled: openPaneIndexes.includes(1), loadThreads: false, loadModels: false, prefetchHistory: false })
   const remote2 = useDevWisp(token, onUnauthorized, { isThreadViewed, persistActiveThread: false, initialThreadId: initialPaneLayout?.threadIdsByPane['2'], initialEngine: initialPaneLayout?.enginesByPane['2'], enabled: openPaneIndexes.includes(2), loadThreads: false, loadModels: false, prefetchHistory: false })
@@ -638,10 +669,10 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       return threadId ? [[String(paneIndex), threadId]] : []
     }))
     const enginesByPane = Object.fromEntries(openPaneIndexes.map((paneIndex) => [String(paneIndex), remotes[paneIndex].activeEngine]))
-    const layout = { openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, panes: workspacePanes, selectedWorkspacePane: activeWorkspacePaneKey }
+    const layout = { openPaneIndexes, selectedPaneIndex, threadIdsByPane, enginesByPane, panes: workspacePanes, selectedWorkspacePane: activeWorkspacePaneKey, concurrentEnabled }
     paneLayoutRef.current = layout
     savePersistedPaneLayout(layout)
-  }, [workspacePanes, activeWorkspacePaneKey, openPaneIndexes, selectedPaneIndex, remote0.activeThread?.id, remote1.activeThread?.id, remote2.activeThread?.id, remote3.activeThread?.id, remote4.activeThread?.id, remote5.activeThread?.id, remote6.activeThread?.id, remote7.activeThread?.id, remote8.activeThread?.id, remote9.activeThread?.id, remote0.activeEngine, remote1.activeEngine, remote2.activeEngine, remote3.activeEngine, remote4.activeEngine, remote5.activeEngine, remote6.activeEngine, remote7.activeEngine, remote8.activeEngine, remote9.activeEngine])
+  }, [workspacePanes, activeWorkspacePaneKey, concurrentEnabled, openPaneIndexes, selectedPaneIndex, remote0.activeThread?.id, remote1.activeThread?.id, remote2.activeThread?.id, remote3.activeThread?.id, remote4.activeThread?.id, remote5.activeThread?.id, remote6.activeThread?.id, remote7.activeThread?.id, remote8.activeThread?.id, remote9.activeThread?.id, remote0.activeEngine, remote1.activeEngine, remote2.activeEngine, remote3.activeEngine, remote4.activeEngine, remote5.activeEngine, remote6.activeEngine, remote7.activeEngine, remote8.activeEngine, remote9.activeEngine])
 
   useLayoutEffect(() => {
     const persistLayout = () => {
@@ -655,16 +686,64 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }, [])
 
   const hasFileChangesInOpenPanes = workspacePanes.some((pane) => {
-
+    if (pane.kind !== 'chat') return false
     const remote = remotes[pane.index]
     return remote?.isRunning && remote.runningTurnId
       && remote.fileChangesByTurn[remote.runningTurnId]?.some((change) => change.changes.length > 0)
   })
-  const runningFileChangeSummary = useMemo(() => {
-    if (!activeRemote.isRunning || !activeRemote.runningTurnId) return null
-    return summarizeFileChanges(activeRemote.fileChangesByTurn[activeRemote.runningTurnId] ?? [])
-  }, [activeRemote.fileChangesByTurn, activeRemote.isRunning, activeRemote.runningTurnId])
+  const composerFileChanges = useMemo(() => {
+    let turnId = activeRemote.runningTurnId
+    if (!turnId) {
+      for (let index = activeRemote.messages.length - 1; index >= 0; index--) {
+        if (activeRemote.messages[index].turnId) {
+          turnId = activeRemote.messages[index].turnId!
+          break
+        }
+      }
+    }
+    return {
+      key: turnId ? `${activeRemote.activeThread?.id}:${turnId}` : null,
+      summary: turnId ? summarizeFileChanges(activeRemote.fileChangesByTurn[turnId] ?? []) : null,
+    }
+  }, [activeRemote.activeThread?.id, activeRemote.fileChangesByTurn, activeRemote.messages, activeRemote.runningTurnId])
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const { groups, loading: groupsLoading, error: groupsError, reload: reloadGroups } = useGroupListState(token)
+  const [watchdogLocation, setWatchdogLocation] = useState<(Omit<WatchdogSource, 'requestId'> & { requestId: number }) | null>(null)
+  const [groupEditor, setGroupEditor] = useState<Group | 'new' | null>(null)
+  const [groupMemberPreview, setGroupMemberPreview] = useState<Member | null>(null)
+  useEffect(() => {
+    try {
+      if (groupId) sessionStorage.setItem('devwisp.active-workgroup', groupId)
+      else sessionStorage.removeItem('devwisp.active-workgroup')
+    } catch { /* The group selection also works without browser storage. */ }
+  }, [groupId])
+  function openGroup(id: string) {
+    setGroupEditor(null)
+    const groupPane = { kind: 'group' as const, groupId: id }
+    activateWorkspacePane(groupPane)
+    setCompletionToast(null)
+    setSidebarOpen(false)
+    setWorkspaceOpen(false)
+    setThreadContextMenu(null)
+  }
+  function openConcurrentGroup(id: string) {
+    setGroupEditor(null)
+    const groupPane = { kind: 'group' as const, groupId: id }
+    const alreadyOpen = workspacePanes.some(pane => workspacePaneKey(pane) === workspacePaneKey(groupPane))
+    if (!alreadyOpen && workspacePanes.length >= maxConcurrentPaneCount) {
+      showPaneNotice(`最多同时打开 ${maxConcurrentPaneCount} 个窗口`)
+      return
+    }
+    setConcurrentEnabled(true)
+    if (!alreadyOpen) setWorkspacePanes(current => current.some(pane => workspacePaneKey(pane) === workspacePaneKey(groupPane))
+      ? current
+      : [...current, groupPane])
+    activateWorkspacePane(groupPane)
+    setCompletionToast(null)
+    setSidebarOpen(false)
+    setWorkspaceOpen(false)
+    setThreadContextMenu(null)
+  }
   const [claudeCodeAvailable, setClaudeCodeAvailable] = useState<boolean | null>(null)
   const [claudeStatusError, setClaudeStatusError] = useState(false)
   const [claudeModelOptions, setClaudeModelOptions] = useState<ComposerMenuOption[]>(defaultClaudeModelOptions)
@@ -713,7 +792,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const [usageStatsOpen, setUsageStatsOpen] = useState(() => (getPanelRouteEntry() ?? getPanelHistoryEntry(window.history.state)) === 'usage-stats')
   const [projectAddressesOpen, setProjectAddressesOpen] = useState(() => (getPanelRouteEntry() ?? getPanelHistoryEntry(window.history.state)) === 'project-addresses')
   const globalPanelOpen = settingsOpen || usageStatsOpen
-  viewedThreadId.current = (visible) && !globalPanelOpen && !projectAddressesOpen ? activeRemote.activeThread?.id ?? null : null
+  viewedGroup.current = visible && !globalPanelOpen && !projectAddressesOpen ? groups.find(group => group.id === groupId) : undefined
+  viewedThreadId.current = visible && !globalPanelOpen && !projectAddressesOpen && !groupId ? activeRemote.activeThread?.id ?? null : null
   useLayoutEffect(() => {
     const acknowledgeVisible = () => {
       const threadId = viewedThreadId.current
@@ -728,7 +808,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       window.removeEventListener('focus', acknowledgeVisible)
       window.removeEventListener('devwisp:resume', acknowledgeVisible)
     }
-  }, [acknowledgeThreadCompletion, completedThreadIds, activeRemote.activeThread?.id, visible, settingsOpen, usageStatsOpen, projectAddressesOpen])
+  }, [acknowledgeThreadCompletion, completedThreadIds, activeRemote.activeThread?.id, visible, settingsOpen, usageStatsOpen, projectAddressesOpen, groupId])
   const [cpaUsageSettings, setCpaUsageSettings] = useState<CPAUsageSettings>(readCPAUsageSettings)
   const [translationPreferences, setTranslationPreferences] = useState<TranslationPreferences>(readTranslationPreferences)
   const [translationRevision, setTranslationRevision] = useState(0)
@@ -882,7 +962,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }, [])
   const openSidebarPanel = useCallback(() => {
     const focused = document.activeElement
-    if (isMobileLayout() && focused instanceof HTMLTextAreaElement && focused.closest('.message-composer')) focused.blur()
+    if (isMobileLayout() && focused instanceof HTMLTextAreaElement && focused.closest('.message-composer, .wg-composer')) focused.blur()
     setWorkspaceOpen(false)
     setSidebarOpen(true)
   }, [])
@@ -932,7 +1012,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const notifiedSystemEvents = useRef(new Set<string>())
   const systemThreadOpener = useRef<(threadId: string) => void>(() => undefined)
   const paneGrid = useRef<HTMLDivElement>(null)
-  const paneRects = useRef(new Map<number, DOMRect>())
+  const paneRects = useRef(new Map<string, DOMRect>())
   const remoteShell = useRef<HTMLDivElement>(null)
   const sidebarPanel = useRef<HTMLElement>(null)
   const sidebarSearchInput = useRef<HTMLInputElement>(null)
@@ -1061,7 +1141,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   function applyDeletedThread(thread: CodexThread, pinnedIds: string[]) {
     const deletedPaneIndex = paneIndexForThread(thread.id)
     if (deletedPaneIndex !== undefined && deletedPaneIndex !== selectedPaneIndex) {
-      closePane(deletedPaneIndex)
+      removeWorkspacePane({ kind: 'chat', index: deletedPaneIndex })
     }
     for (const remote of remotes) remote.removeDeletedThread(thread.id)
     setPinnedThreadIds(new Set(pinnedIds))
@@ -1370,18 +1450,20 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     })
   }
 
-  const activeWorkspaceDraft = workspaceDraftSnapshot?.scope === composerDraftScope
+  const workspaceDraftScope = groupId ? groupComposerScope(groupId) : composerDraftScope
+  const activeWorkspaceDraft = workspaceDraftSnapshot?.scope === workspaceDraftScope
     ? workspaceDraftSnapshot.draft
-    : readComposerDraft(composerDraftScope)
+    : readComposerDraft(workspaceDraftScope)
   const syncWorkspaceDraft = useCallback((draft: string) => {
-    setWorkspaceDraftSnapshot({ scope: composerDraftScope, draft })
-  }, [composerDraftScope])
+    setWorkspaceDraftSnapshot(current => current?.scope === workspaceDraftScope && current.draft === draft
+      ? current : { scope: workspaceDraftScope, draft })
+  }, [workspaceDraftScope])
   const savedComposerPreferences = useMemo(() => activeThreadId
     ? resolvedComposerPreferences(defaultComposerPreferences, threadComposerPreferences[activeThreadId])
     : defaultComposerPreferences, [activeThreadId, defaultComposerPreferences, threadComposerPreferences])
   const [temporaryPreferencesByScope, setTemporaryPreferencesByScope] = useState<Record<string, TemporaryModelPreferences>>({})
   const preferencesScope = `${selectedPaneIndex}:${activeRemote.activeEngine}:${activeThreadId ?? 'new'}`
-  const submissionTarget = `${preferencesScope}:${"chat"}`
+  const submissionTarget = `${preferencesScope}:${activeWorkspacePaneKey}:chat`
   const submissionTargetRef = useRef(submissionTarget)
   submissionTargetRef.current = submissionTarget
   const temporaryPreferences = temporaryPreferencesByScope[preferencesScope]
@@ -1668,7 +1750,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
 
   useEffect(() => {
     const interruptOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (!visible || false || false) return
+      if (!visible || activeWorkspacePane.kind === 'group' || groupEditor) return
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (document.querySelector('dialog[open]')) return
       if (threadRenameTarget || threadDeleteTargets || harnessBridgeThreadId) return
@@ -1703,7 +1785,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     }
     document.addEventListener('keydown', interruptOnEscape)
     return () => document.removeEventListener('keydown', interruptOnEscape)
-  }, [visible, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation, harnessBridgeThreadId])
+  }, [visible, activeWorkspacePane.kind, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation, harnessBridgeThreadId, groupEditor])
 
   useEffect(() => {
     if (isClaudeCodeThread || availableModels.length === 0) return
@@ -1825,12 +1907,13 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     const grid = paneGrid.current
     if (!grid) return
     const previous = paneRects.current
-    const next = new Map<number, DOMRect>()
-    grid.querySelectorAll<HTMLElement>('[data-pane-index]').forEach((node) => {
-      const index = Number(node.dataset.paneIndex)
+    const next = new Map<string, DOMRect>()
+    grid.querySelectorAll<HTMLElement>('[data-pane-key]').forEach((node) => {
+      const key = node.dataset.paneKey
+      if (!key) return
       const rect = node.getBoundingClientRect()
-      next.set(index, rect)
-      const before = previous.get(index)
+      next.set(key, rect)
+      const before = previous.get(key)
       if (!before) return
       const deltaX = before.left - rect.left
       const deltaY = before.top - rect.top
@@ -1843,7 +1926,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       }
     })
     paneRects.current = next
-  }, [mobileSinglePane, openPaneIndexes])
+  }, [mobileSinglePane, workspacePanes])
 
   useEffect(() => () => {
     if (copyResetTimer.current !== undefined) window.clearTimeout(copyResetTimer.current)
@@ -1934,6 +2017,10 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   const quoteDestination = useRef(activeWorkspacePaneKey); quoteDestination.current = activeWorkspacePaneKey
+  const groupQuoteEpoch = useRef({ key: activeWorkspacePaneKey, value: 0 })
+  if (groupQuoteEpoch.current.key !== activeWorkspacePaneKey) {
+    groupQuoteEpoch.current = { key: activeWorkspacePaneKey, value: groupQuoteEpoch.current.value + 1 }
+  }
   async function quoteThread(thread: CodexThread) {
     if (threadContextAction) return
     const destination = activeWorkspacePaneKey
@@ -2055,9 +2142,10 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   async function createThread(engine?: ChatEngine, sourcePaneIndex = selectedPaneIndex) {
+    setGroupId(null)
     setSidebarOpen(false)
     const source = remotes[sourcePaneIndex] ?? activeRemote
-    const addWindow = multiPaneActive && !isSinglePaneLayout()
+    const addWindow = concurrentEnabled && !isSinglePaneLayout()
     const paneLimit = concurrentPaneLimit()
     if (addWindow && workspacePanes.length >= paneLimit) {
       showPaneNotice(`最多同时打开 ${paneLimit} 个对话窗口`)
@@ -2080,7 +2168,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   async function selectThread(thread: CodexThread, options?: SelectThreadOptions, focusComposer = true) {
-
+    setGroupId(null)
     acknowledgeThreadCompletion(thread.id)
     if (focusComposer) requestComposerFocusForThread(thread.id)
     else focusComposerAfterThreadSwitch.current = null
@@ -2125,19 +2213,20 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     setThreadContextMenu(null)
     setSidebarOpen(false)
     setSettingsOpen(false); setUsageStatsOpen(false)
+    const existingPane = paneIndexForThread(thread.id)
     if (mobileSinglePane || isSinglePaneLayout()) {
       await selectThread(thread)
-      return
+      return existingPane ?? selectedPaneIndex
     }
-    const existingPane = paneIndexForThread(thread.id)
     if (existingPane !== undefined) {
-      if ((existingPane === selectedPaneIndex)) {
+      setConcurrentEnabled(true)
+      if (existingPane === selectedPaneIndex && activeWorkspacePane.kind === 'chat') {
         showPaneNotice('这条对话已在当前窗口；请从左侧选择另一条对话并发打开')
-        return
+        return existingPane
       }
       requestComposerFocusForThread(thread.id)
       activatePane(existingPane)
-      return
+      return existingPane
     }
     const paneLimit = concurrentPaneLimit()
     const freePane = availableChatSlot()
@@ -2145,37 +2234,45 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       showPaneNotice(`最多同时打开 ${paneLimit} 个对话窗口`)
       return
     }
+    setConcurrentEnabled(true)
     requestComposerFocusForThread(thread.id)
     const pane: WorkspacePane = { kind: 'chat', index: freePane }
     setWorkspacePanes((current) => [...current, pane])
     activateWorkspacePane(pane)
     await remotes[freePane].selectThread(thread)
-  }
-
-  function closePane(paneIndex: number) {
-    removeWorkspacePane({ kind: 'chat', index: paneIndex })
+    return freePane
   }
 
   function availableChatSlot() {
     return Array.from({ length: maxConcurrentPaneCount }, (_, index) => index).find((index) => !openPaneIndexes.includes(index)) ?? selectedPaneIndex
   }
   function activateWorkspacePane(pane: WorkspacePane) {
-    {
+    setWorkspacePanes((current) => ensureWorkspacePaneInLayout(current, pane, activeWorkspacePaneKey))
+    setActiveWorkspacePaneKey(workspacePaneKey(pane))
+    if (pane.kind === 'chat') {
       const threadId = remotesRef.current[pane.index]?.activeThread?.id
       if (threadId) acknowledgeThreadCompletion(threadId)
       setSelectedPaneIndex(pane.index)
+      setGroupId(null)
+    } else {
+      setGroupId(pane.groupId)
     }
   }
   function removeWorkspacePane(pane: WorkspacePane) {
-    if (workspacePanes.length <= 1) return
     const key = workspacePaneKey(pane)
     const position = workspacePanes.findIndex((entry) => workspacePaneKey(entry) === key)
     if (position < 0) return
-    forgetOpenTerminalThread(pane.index)
-    remotes[pane.index]?.releaseThreadHistory()
-    const remaining = workspacePanes.filter((entry) => workspacePaneKey(entry) !== key)
-    if (!remaining.length) remaining.push({ kind: 'chat', index: selectedPaneIndex })
+    if (pane.kind === 'chat') {
+      forgetOpenTerminalThread(pane.index)
+      remotes[pane.index]?.releaseThreadHistory()
+    }
+    const remaining = removeWorkspacePaneFromLayout(workspacePanes, pane, selectedPaneIndex)
     setWorkspacePanes(remaining)
+    if (pane.kind === 'group' && groupId === pane.groupId) setGroupId(null)
+    if (pane.kind === 'chat' && selectedPaneIndex === pane.index) {
+      const replacementChat = remaining.find((entry): entry is Extract<WorkspacePane, { kind: 'chat' }> => entry.kind === 'chat')
+      if (replacementChat) setSelectedPaneIndex(replacementChat.index)
+    }
     if (activeWorkspacePaneKey === key) activateWorkspacePane(remaining[Math.min(position, remaining.length - 1)])
   }
   function activatePane(paneIndex: number) {
@@ -2277,9 +2374,10 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
 
   // Keep pane event handlers stable while reading the latest committed
   // selection and controller when the user actually performs an action.
-  const currentPaneActions = useRef({ activatePane, closePane, createThreadForPane, switchEngineForPane, createThread })
+  const closeChatPane = (paneIndex: number) => removeWorkspacePane({ kind: 'chat', index: paneIndex })
+  const currentPaneActions = useRef({ activatePane, closePane: closeChatPane, createThreadForPane, switchEngineForPane, createThread })
   useLayoutEffect(() => {
-    currentPaneActions.current = { activatePane, closePane, createThreadForPane, switchEngineForPane, createThread }
+    currentPaneActions.current = { activatePane, closePane: closeChatPane, createThreadForPane, switchEngineForPane, createThread }
   })
   const paneActions = useMemo(() => Array.from({ length: maxConcurrentPaneCount }, (_, paneIndex) => ({
     onActivate: () => currentPaneActions.current.activatePane(paneIndex),
@@ -2311,7 +2409,13 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     })
   }, [activeContinuation, activeRemote.activeEngine, canContinue, sendComposerMessage, updateContinuation])
 
-  const activeWorkspaceCwd = (activeRemote.activeThread?.cwd) || activeRemote.runtime.workspace || undefined
+  const workspaceGroup = groups.find(group => group.id === groupId)
+  const workspaceMember = workspaceGroup?.members.find(member => member.threadId === workspaceGroup.leaderId)
+    ?? workspaceGroup?.members[0]
+  const activeWorkspaceCwd = groupId ? workspaceMember?.cwd
+    : activeRemote.activeThread?.cwd || activeRemote.runtime.workspace || undefined
+  const workspaceEngine = groupId ? workspaceMember?.engine ?? 'codex' : activeRemote.activeEngine
+  const workspaceThreadId = groupId ? workspaceMember?.threadId : activeRemote.activeThread?.id
 
   const insertWorkspacePath = useCallback((path: string, focus = true) => {
     composerHandle.current?.appendDraft(path, focus)
@@ -2322,25 +2426,39 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
 
   // Background chat updates must not invalidate the memoized file browser's
   // callbacks and rebuild every file row while its native scroll is in progress.
-  const workspaceActionsRef = useRef({ remote: activeRemote, paneIndex: selectedPaneIndex, showPaneNotice })
+  const workspaceActionsRef = useRef({ remote: activeRemote, paneIndex: selectedPaneIndex, groupId, member: workspaceMember, openThread: openConcurrentThread, showPaneNotice })
   useLayoutEffect(() => {
-    workspaceActionsRef.current = { remote: activeRemote, paneIndex: selectedPaneIndex, showPaneNotice }
+    workspaceActionsRef.current = { remote: activeRemote, paneIndex: selectedPaneIndex, groupId, member: workspaceMember, openThread: openConcurrentThread, showPaneNotice }
   })
   const bindWorkspaceDirectory = useCallback(async (cwd: string) => {
-    const remote = workspaceActionsRef.current.remote
+    const { remote, groupId } = workspaceActionsRef.current
+    if (groupId) return false
     const threadId = remote.activeThread?.id
     if (!threadId) return false
     await remote.bindThreadWorkspace(threadId, cwd)
     workspaceActionsRef.current.showPaneNotice('当前聊天已绑定；下一轮使用此目录')
     return true
   }, [])
-  const requestWorkspaceTerminal = useCallback((path: string, action: 'directory' | 'run') => {
-    workspaceTerminalRequestSequence.current += 1
-    setWorkspaceTerminalRequest({ id: workspaceTerminalRequestSequence.current, paneIndex: workspaceActionsRef.current.paneIndex, path, action })
-    if (isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)) setWorkspaceOpen(false)
+  const requestWorkspaceTerminal = useCallback(async (path: string, action: 'directory' | 'run') => {
+    const target = workspaceActionsRef.current
+    if (target.groupId && (!target.member?.threadId || target.member.engine === 'external-agent')) {
+      target.showPaneNotice('请先在群聊设置中指定负责人。')
+      return
+    }
+    try {
+      const paneIndex = target.groupId && target.member
+        ? await target.openThread({ id: target.member.threadId!, name: target.member.name, engine: target.member.engine === 'external-agent' ? undefined : target.member.engine, cwd: target.member.cwd })
+        : target.paneIndex
+      if (paneIndex === undefined) return
+      workspaceTerminalRequestSequence.current += 1
+      setWorkspaceTerminalRequest({ id: workspaceTerminalRequestSequence.current, paneIndex, path, action })
+      if (isMobileLayout() || Boolean(window.DevWispAndroid?.changeEndpoint)) setWorkspaceOpen(false)
+    } catch (reason) {
+      target.showPaneNotice(reason instanceof Error ? reason.message : '操作失败')
+    }
   }, [])
-  const addWorkspacePathToTerminal = useCallback((path: string) => requestWorkspaceTerminal(path, 'directory'), [requestWorkspaceTerminal])
-  const runWorkspacePathInTerminal = useCallback((path: string) => requestWorkspaceTerminal(path, 'run'), [requestWorkspaceTerminal])
+  const addWorkspacePathToTerminal = useCallback((path: string) => { void requestWorkspaceTerminal(path, 'directory') }, [requestWorkspaceTerminal])
+  const runWorkspacePathInTerminal = useCallback((path: string) => { void requestWorkspaceTerminal(path, 'run') }, [requestWorkspaceTerminal])
   const closeMobileWorkspace = useCallback(() => setWorkspaceOpen(false), [])
 
   function setWorkspaceExplorerWidthValue(value: number, persist = false) {
@@ -2520,10 +2638,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const attentionEngineStatus = sidebarEngineStatuses.find((status) => status.state === 'unavailable' || status.state === 'disconnected')
   const androidEndpointBridgeAvailable = typeof window !== 'undefined' && typeof window.DevWispAndroid?.changeEndpoint === 'function'
   const modelSupportsImages = isClaudeCodeThread || !chosenModel || !Array.isArray(chosenModel.inputModalities) || chosenModel.inputModalities.includes('image')
-  const modelOptions = useMemo<ComposerMenuOption[]>(() => availableModels.flatMap((model) => {
-    const id = modelIdOf(model)
-    return id ? [{ value: id, label: modelLabelOf(model) }] : []
-  }), [availableModels])
+  const modelOptions = useMemo(() => modelMenuOptions(availableModels), [availableModels])
   const reasoningOptions = useMemo<ComposerMenuOption[]>(() => effortOptions.map((option) => ({
     value: option.reasoningEffort,
     label: option.reasoningEffort,
@@ -2551,6 +2666,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       return Number(rightPinned) - Number(leftPinned)
     }), [pinnedThreadIds, remote0.threads])
   const normalizedSidebarSearch = sidebarSearch.trim().toLocaleLowerCase()
+  const visibleGroups = groups.filter(group => group.name.toLocaleLowerCase().includes(normalizedSidebarSearch)
+    && (!sidebarEngineFilter || group.members.some(member => member.engine === sidebarEngineFilter)))
   const visibleSidebarThreads = useMemo(() => filterSidebarThreads(sidebarThreads, sidebarEngineFilter, normalizedSidebarSearch), [normalizedSidebarSearch, sidebarEngineFilter, sidebarThreads])
   const sidebarHasActiveFilter = Boolean(normalizedSidebarSearch || sidebarEngineFilter)
   const groupedSidebarThreads = useMemo(() => groupSidebarThreads(visibleSidebarThreads, pinnedThreadIds, undefined,
@@ -2609,7 +2726,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       event.preventDefault()
       event.stopPropagation()
       activateWorkspacePane(nextPane)
-      focusComposerAfterPaneShortcut.current = true
+      focusComposerAfterPaneShortcut.current = nextPane.kind === 'chat'
     }
 
     document.addEventListener('keydown', switchConcurrentPane, true)
@@ -2709,19 +2826,19 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     draftScope: composerDraftScope,
     onDraftChange: syncWorkspaceDraft,
     composerHeightStore,
-    activePane: (visible) && !globalPanelOpen,
+    activePane: visible && !globalPanelOpen,
     connection: activeRemote.handedOff ? 'disconnected' : activeRemote.connection,
     isRunning: activeRemote.isRunning,
     isReplying: activeRemote.isRunning || activeRemote.runningTurnId !== null || activeRemote.messages[activeRemote.messages.length - 1]?.streaming === true,
     canInterrupt: activeRemote.activeEngine !== 'codex' || activeRemote.activeThread?.canInterrupt !== false,
-    fileChangeSummary: runningFileChangeSummary,
-    fileChangeSummaryKey: activeRemote.runningTurnId,
+    fileChangeSummary: composerFileChanges.summary,
+    fileChangeSummaryKey: composerFileChanges.key,
     onOpenChangedFile: (path, diff, cwd) => paneActions[selectedPaneIndex].onOpenWorkspaceFile(path, cwd ?? activeRemote.activeThread?.cwd ?? undefined, diff),
     reserveFileChangeSummarySpace: multiPaneActive && Boolean(hasFileChangesInOpenPanes),
     stableQueueHeight: multiPaneActive,
-    targetLabel: (multiPaneActive) ? activeTitle : undefined,
-    targetEngine: (multiPaneActive) ? activeRemote.activeEngine : undefined,
-    onFocusTarget: (multiPaneActive)
+    targetLabel: workspacePanes.length > 1 ? activeTitle : undefined,
+    targetEngine: workspacePanes.length > 1 ? activeRemote.activeEngine : undefined,
+    onFocusTarget: workspacePanes.length > 1
       ? () => paneGrid.current?.querySelector<HTMLElement>(`[data-pane-index="${selectedPaneIndex}"]`)?.scrollIntoView({ inline: 'nearest', behavior: 'smooth' })
       : undefined,
     composerEngine: activeRemote.activeEngine,
@@ -2782,37 +2899,103 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     createThreadTitle: ui('选择新对话模式'),
   }
 
-  const showHeaderWorkspaceToggle = !globalPanelOpen && (workspaceCollapsed || workspacePresentation === 'floating')
+  // A group has no RemoteChatPane mobile file button. Keep its own opener in
+  // the group header, independent of the remembered sidebar and pane layout.
+  const groupWorkspaceActive = activeWorkspacePane.kind === 'group'
+  const showHeaderWorkspaceToggle = !globalPanelOpen && (groupWorkspaceActive || workspaceCollapsed || workspacePresentation === 'floating')
+  const workspaceToggleLabel = mobileSinglePane || groupWorkspaceActive
+    ? ui((mobileSinglePane ? workspaceOpen : !workspaceCollapsed) ? '关闭文件树' : '打开文件树')
+    : workspacePresentation === 'floating'
+      ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗')
+      : ui(workspaceCollapsed ? '展开文件树侧栏' : '收起文件树侧栏')
   const fileWorkspaceToggle = showHeaderWorkspaceToggle ? (
     <button
       ref={workspaceToggle}
       className="icon-button workspace-panel-toggle"
       type="button"
-      aria-label={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
-      data-tooltip={workspacePresentation === 'floating' ? ui(workspaceCollapsed ? '打开文件浮窗' : '收起文件浮窗') : workspaceCollapsed ? ui('展开文件树侧栏') : ui('收起文件树侧栏')}
-      aria-expanded={!workspaceCollapsed}
+      aria-label={workspaceToggleLabel}
+      data-tooltip={workspaceToggleLabel}
+      aria-expanded={mobileSinglePane ? workspaceOpen : !workspaceCollapsed}
       aria-controls="workspace-explorer-panel"
       onClick={(event) => {
         event.stopPropagation()
-        if (workspaceCollapsed) openWorkspacePanel()
+        if (mobileSinglePane) {
+          if (workspaceOpen) setWorkspaceOpen(false)
+          else openWorkspacePanel()
+        } else if (workspaceCollapsed) openWorkspacePanel()
         else collapseWorkspacePanel()
       }}
     >
-      {workspacePresentation === 'floating' ? <FolderOpen size={16} /> : workspaceCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+      {groupId || workspacePresentation === 'floating' ? <FolderOpen size={16} /> : workspaceCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
     </button>
   ) : null
   const navigation = useWorkbenchNavigation({ token, host: workbench, threads: remote0.threads, remotes,
     selectedPane: selectedPaneIndex, selectThread: (thread, options) => selectThread(thread, options, false),
-    revealPanels: () => { closeSettingsPanel(); setSidebarOpen(false); setWorkspaceOpen(false) },
+    revealPanels: () => {
+      closeSettingsPanel()
+      if (activeWorkspacePane.kind === 'group') {
+        const chatPane = workspacePanes.find((pane): pane is Extract<WorkspacePane, { kind: 'chat' }> => pane.kind === 'chat')
+        if (chatPane) activateWorkspacePane(chatPane)
+      }
+      setSidebarOpen(false)
+      setWorkspaceOpen(false)
+    },
     openFile: (target) => {
       workspacePreviewSequence.current += 1
       setWorkspacePreviewRequest({ id: workspacePreviewSequence.current, cwd: target.cwd, path: target.path, line: target.line, column: target.column, revision: target.revision })
     },
   })
+  function groupMemberSettings(member: Member): ComposerPreferences {
+    if (!member.threadId || member.engine === 'external-agent') return defaultComposerPreferences
+    const saved = threadComposerPreferences[member.threadId]
+    const preferences = resolvedComposerPreferences(defaultComposerPreferences, saved)
+    if (member.engine !== 'codex') {
+      preferences.model = saved?.model
+      preferences.effort = saved?.effort
+    }
+    if (member.engine === 'deepseek-harness') {
+      const thread = requestThreads.find(thread => thread.id === member.threadId)
+      if (thread?.deepseekAgentPresetLocked) preferences.deepseekAgentPreset = thread.deepseekAgentPreset ?? 'legacy'
+      preferences.deepseekTeamEnabled ??= thread?.deepseekTeamEnabled
+    }
+    for (const key of ['model', 'effort', 'claudeModel', 'claudeEffort'] as const) {
+      if (preferences[key] === 'default') delete preferences[key]
+    }
+    return preferences
+  }
+  const groupModels: Record<ChatEngine, ComposerMenuOption[]> = {
+    codex: modelMenuOptions(remote0.models),
+    'claude-code': claudeModelOptions.filter(option => option.value !== 'default'),
+    'deepseek-harness': modelMenuOptions(deepseekModelCatalog),
+    antigravity: modelMenuOptions(antigravityStatus?.authenticated ? antigravityStatus.models : []),
+  }
+  const groupReasoning = useMemo<MemberReasoningCatalogs>(() => {
+    const antigravityModels = antigravityStatus?.authenticated ? antigravityStatus.models : []
+    const defaultAntigravityModel = antigravityModels.find(model => model.isDefault) ?? antigravityModels[0]
+    const antigravityCatalog = memberReasoningCatalog([
+      ...(defaultAntigravityModel ? [{
+        ...defaultAntigravityModel,
+        id: 'default', model: 'default', displayName: 'CLI default', isDefault: false,
+      }] : []),
+      ...antigravityModels,
+    ], defaultAntigravityModel ? 'default' : undefined)
+    const claudeOptions = claudeEffortOptions.filter(option => option.value !== 'default')
+    const claudeModels = Object.fromEntries(
+      [...defaultClaudeModelOptions, ...claudeModelOptions].map(option => [option.value, {
+        options: claudeOptions,
+      }]),
+    )
+    return {
+      codex: memberReasoningCatalog(remote0.models),
+      'claude-code': { models: claudeModels, defaultModel: 'default' },
+      'deepseek-harness': memberReasoningCatalog(deepseekModelCatalog, deepseekDefaultModel),
+      antigravity: antigravityCatalog,
+    }
+  }, [remote0.models, deepseekModelCatalog, deepseekDefaultModel, antigravityStatus, claudeModelOptions])
   const singleChatComposer = (
     <div className="shared-chat-composer-content" onPointerDown={() => activatePane(selectedPaneIndex)} onFocusCapture={() => activatePane(selectedPaneIndex)}>
 
-      <MessageComposer {...sharedComposerProps} key={composerDraftScope} ref={composerHandle} />
+      <MessageComposer {...sharedComposerProps} key={composerDraftScope} ref={composerHandle} showTokenUsage={false} />
     </div>
   )
 
@@ -2839,7 +3022,20 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         ) : null}
         {paneNotice ? <div className="pane-limit-notice" role="status">{uiMessage(paneNotice)}</div> : null}
       </div>
-      <ConversationSidebar navigation={navigation} {...{
+      <ConversationSidebar navigation={navigation} groupOpen={!!groupId} groupCount={visibleGroups.length}
+        watchdog={<WatchdogPanel token={token} threads={requestThreads} collapsed={sidebarCollapsed} onLocate={source => {
+          if (source.groupId) {
+            setWatchdogLocation({ ...source, requestId: Date.now() })
+            openGroup(source.groupId)
+          } else if (source.threadId) {
+            openSystemNotificationThread(source.threadId)
+          }
+        }} />}
+        groups={groups} allSidebarThreads={sidebarThreads} onPreviewGroupMember={setGroupMemberPreview}
+        groupNavigation={<GroupNavigation token={token} activeId={groupId} groups={visibleGroups}
+          onSelect={openGroup} onOpenConcurrent={openConcurrentGroup}
+          onEdit={group => { setGroupEditor(group); setSidebarOpen(false); setWorkspaceOpen(false) }}
+          onCreate={() => { setSidebarOpen(false); setGroupEditor('new') }} />} {...{
         activeRemote,
         androidEndpointBridgeAvailable,
         attentionEngineStatus,
@@ -2987,17 +3183,52 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
         </div>
       ) : null}
 
-      <section className={'remote-workspace' + "" + (multiPaneActive ? ' remote-workspace--multi-pane' : '')} hidden={globalPanelOpen}>
-        {multiPaneActive ? <ConcurrentChatTabs panes={displayedWorkspacePanes} activePaneKey={activeWorkspacePaneKey}
-          remotes={remotes}   completedThreadIds={completedThreadIds}
-          workspacePanelToggle={fileWorkspaceToggle}
+      {groupEditor && <GroupEditor token={token} group={groupEditor === 'new' ? undefined : groupEditor}
+        settings={groupMemberSettings} models={groupModels}
+        reasoning={groupReasoning}
+        threads={requestThreads} cwd={activeWorkspaceCwd} onClose={() => setGroupEditor(null)} onSaved={group => openGroup(group.id)} />}
+      {groupMemberPreview && <GroupMemberDrawer token={token} member={groupMemberPreview}
+        onClose={() => setGroupMemberPreview(null)}
+        onOpenInPane={member => { if (member.threadId && member.engine !== 'external-agent') void openConcurrentThread({ id: member.threadId, engine: member.engine, cwd: member.cwd }) }} />}
+      <section className={'remote-workspace' + (showPaneToolbar ? ' remote-workspace--multi-pane' : '')
+        + ' remote-workspace--shared-composer'
+        + (multiPaneActive && displayedWorkspacePanes.some(pane => pane.kind === 'group')
+          && displayedWorkspacePanes.some(pane => pane.kind === 'chat') ? ' remote-workspace--mixed' : '')}
+        style={{ '--pane-count': displayedWorkspacePanes.length,
+          '--active-chat-column': Math.max(1, displayedWorkspacePanes.findIndex(pane => workspacePaneKey(pane) === activeWorkspacePaneKey) + 1),
+        } as CSSProperties}
+        hidden={globalPanelOpen}>
+        {showPaneToolbar ? <ConcurrentChatTabs panes={workspacePanes} activePaneKey={activeWorkspacePaneKey}
+          remotes={remotes} groups={groups} completedThreadIds={completedThreadIds}
+          concurrentEnabled={concurrentEnabled} onToggleConcurrent={() => setConcurrentEnabled(value => !value)}
+          workspacePanelToggle={groupWorkspaceActive ? undefined : fileWorkspaceToggle}
           onReorder={(source, target, position) => setWorkspacePanes((current) => moveWorkspacePane(current, source, target, position))}
           gridRef={paneGrid} onActivate={activateWorkspacePane} onClose={removeWorkspacePane} /> : null}
         <ConcurrentChatWindows panes={displayedWorkspacePanes} gridRef={paneGrid}
           activePaneKey={activeWorkspacePaneKey} onActivate={activateWorkspacePane}
           renderPane={(pane, panePosition) => {
+            if (pane.kind === 'group') {
+              return <GroupChat key={pane.groupId} token={token} groupId={pane.groupId} settings={groupMemberSettings}
+                workspacePanelToggle={activeWorkspacePane.kind === 'group' && activeWorkspacePane.groupId === pane.groupId
+                  ? fileWorkspaceToggle : undefined}
+                onQuoteStart={() => {
+                  const epoch = groupQuoteEpoch.current.value
+                  return () => groupQuoteEpoch.current.value === epoch && groupQuoteEpoch.current.key === `group:${pane.groupId}`
+                }}
+                onQuote={(document, images) => groupQuoteEpoch.current.key === `group:${pane.groupId}`
+                  && (composerHandle.current?.addDocumentAttachment(document, true, images) ?? false)}
+                focusRequest={watchdogLocation?.groupId === pane.groupId ? watchdogLocation : null}
+                models={groupModels} reasoning={groupReasoning} workflowFloating={multiPaneActive}
+                active={activeWorkspacePane.kind === 'group' && activeWorkspacePane.groupId === pane.groupId}
+                showActiveFrame={multiPaneActive}
+                onEdit={setGroupEditor} onClose={() => removeWorkspacePane(pane)} onSidebar={openSidebarPanel}
+                onOpenMember={member => {
+                  if (!member.threadId || member.engine === 'external-agent') { setGroupMemberPreview(member); return }
+                  void selectThread(requestThreads.find(thread => thread.id === member.threadId)
+                    ?? { id: member.threadId, engine: member.engine, cwd: member.cwd }, { refreshHistory: true })
+                }} />
+            }
             const isLastDisplayedPane = panePosition === displayedWorkspacePanes.length - 1
-
             const paneIndex = pane.index
             return (
               <RemoteChatPane
@@ -3011,7 +3242,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
                   planDraft={workbench.plans(paneIndex)}
                   registerQuestionHost={inlineQuestionHosts.register}
 
-                  active={(paneIndex === selectedPaneIndex)}
+                  active={activeWorkspacePane.kind === 'chat' && paneIndex === selectedPaneIndex}
                   showActiveFrame={multiPaneActive}
                   showPaneClose={multiPaneActive}
                   workspacePanelToggle={!multiPaneActive && isLastDisplayedPane ? fileWorkspaceToggle : undefined}
@@ -3026,13 +3257,19 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
                 />
             )
           }} />
-        <div className="shared-chat-composer" ref={attachSharedComposer} />
-        {(openPaneIndexes.length > 0 || displayedWorkspacePanes.some((pane) => pane.kind === 'chat')) && createPortal(singleChatComposer, sharedComposerHost)}
+        <SharedWorkspaceComposer host={sharedComposerHost} panes={workspacePanes}
+          activePane={activeWorkspacePane} groups={groups} token={token} settings={groupMemberSettings}
+          groupsLoading={groupsLoading} groupsError={groupsError} onReloadGroups={reloadGroups}
+          models={groupModels} reasoning={groupReasoning} chatComposer={singleChatComposer}
+          composerProps={sharedComposerProps} composerRef={composerHandle}
+          onActivate={activateWorkspacePane}
+          showTargetLabel={workspacePanes.length > 1 || activeWorkspacePane.kind === 'group'} />
 
       </section>
 
       <GlobalRequests token={token}  threads={requestThreads} visible={visible} remote={remote0}
-        questionHosts={!globalPanelOpen ? inlineQuestionHosts.hosts : undefined}
+        questionHosts={!globalPanelOpen && displayedWorkspacePanes.some(pane => pane.kind === 'chat')
+          ? inlineQuestionHosts.hosts : undefined}
 
         triggerHost={topFloatingHost}
         onOpenThread={(thread) => {
@@ -3091,14 +3328,14 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
             onPresentationChange={setWorkspacePresentation}
             collapsed={workspaceCollapsed}
             onCloseDesktop={collapseWorkspacePanel}
-            eyebrow="当前窗口"
+            eyebrow={groupId ? '群聊' : '当前窗口'}
             theme={themePreferences.theme}
             themePreferences={themePreferences}
-            engine={(activeRemote.activeEngine)}
+            engine={workspaceEngine === 'external-agent' ? 'codex' : workspaceEngine}
             cwd={activeWorkspaceCwd}
-            threadId={(activeRemote.activeThread?.id)}
-            conversationKey={(activeRemote.activeThread?.id)}
-            canBindThreadWorkspace={(activeRemote.connection === 'connected' && !activeRemote.loadingHistory && !activeRemote.handedOff && Boolean(activeRemote.activeThread?.id))}
+            threadId={workspaceThreadId}
+            conversationKey={groupId ? `group:${groupId}` : workspaceThreadId}
+            canBindThreadWorkspace={!groupId && activeRemote.connection === 'connected' && !activeRemote.loadingHistory && !activeRemote.handedOff && Boolean(activeRemote.activeThread?.id)}
             bindDirectoryDisabledReason={(undefined)}
             onBindDirectory={bindWorkspaceDirectory}
             previewRequest={workspacePreviewRequest}

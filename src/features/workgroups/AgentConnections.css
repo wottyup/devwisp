@@ -1,0 +1,15 @@
+.wg-agents { display: grid; gap: 12px; padding-block: 16px 4px; border-top: 1px solid var(--border-color, color-mix(in srgb, currentColor 18%, transparent)); }
+.wg-agents__heading, .wg-agents__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wg-agents__heading { justify-content: space-between; }
+.wg-agents__connection { display: grid; gap: 8px; padding-block: 10px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.wg-agents__connection > div:first-child { display: grid; gap: 3px; min-width: 0; }
+.wg-agents small, .wg-agents p { font-size: .85em; line-height: 1.5; overflow-wrap: anywhere; margin: 0; }
+.wg-agents small { opacity: .8; }
+.wg-agents [role=alert] { color: var(--danger, #b93d36); }
+.wg-agents__form { display: grid; gap: 12px; }
+.wg-agents__form label { display: grid; gap: 5px; font-size: .9em; }
+.wg-member-row > .wg-agents__form { grid-column: 2 / -1; min-width: 0; width: 100%; padding-block: 6px; }
+.wg-member-row .wg-agents__form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; align-items: start; }
+.wg-agents__form input { min-width: 0; width: 100%; box-sizing: border-box; }
+.wg-agents__form input:focus-visible { outline: 2px solid var(--accent, #5f8c66); outline-offset: 2px; }
+.wg-external-log { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 26em; overflow: auto; font-size: .85em; line-height: 1.6; }

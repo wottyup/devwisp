@@ -1,0 +1,25 @@
+.message-composer > .composer-file-drop:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .65em;
+  padding: 12px;
+  pointer-events: none;
+  border-radius: inherit;
+  outline: 2px dashed color-mix(in srgb, currentColor 46%, transparent);
+  outline-offset: -6px;
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  color: var(--composer-control-ink, inherit);
+  font-size: var(--chat-font-size);
+  font-weight: 600;
+  text-align: center;
+}
+
+.message-composer > .composer-file-drop[data-state="over"] {
+  outline-style: solid;
+  outline-color: currentColor;
+  background: color-mix(in srgb, currentColor 8%, var(--panel));
+}
