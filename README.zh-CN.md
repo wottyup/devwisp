@@ -27,19 +27,19 @@ DevWisp 是一个聚合 Codex、Claude Code、DeepSeek Harness、Antigravity 等
 
 ## 功能演示
 
-点击下方封面或**打开视频**观看对应的中文演示。
+点击下方封面或**在线播放**，在官网播放器中观看对应的中文演示。
 
 | 多模式并发 | 群模式 |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/modes.mp4"><img src="site/media/modes.webp" alt="Codex、Claude Code、DeepSeek Harness 和 Antigravity 并发开发搜索功能" width="440"></a><br>[打开视频](https://d.wotty.org/demos/modes.mp4)<br>多种 AI 模式一起开发，最多同时打开十个聊天窗口。 | <a href="https://d.wotty.org/demos/group.mp4"><img src="site/media/group.webp" alt="群成员并行开发，并将成果交给负责人验收" width="440"></a><br>[打开视频](https://d.wotty.org/demos/group.mp4)<br>在群里派任务，跟进并行开发、返工和负责人验收。 |
+| <a href="https://d.wotty.org/?demo=modes&amp;lang=zh-CN#demo"><img src="site/media/modes.webp" alt="Codex、Claude Code、DeepSeek Harness 和 Antigravity 并发开发搜索功能" width="440"></a><br>[在线播放](https://d.wotty.org/?demo=modes&lang=zh-CN#demo)<br>多种 AI 模式一起开发，最多同时打开十个聊天窗口。 | <a href="https://d.wotty.org/?demo=group&amp;lang=zh-CN#demo"><img src="site/media/group.webp" alt="群成员并行开发，并将成果交给负责人验收" width="440"></a><br>[在线播放](https://d.wotty.org/?demo=group&lang=zh-CN#demo)<br>在群里派任务，跟进并行开发、返工和负责人验收。 |
 
 | 引用旧计划 | 聊天翻译 |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/plan.mp4?v=2"><img src="site/media/plan.webp?v=2" alt="在新建的 Codex 对话中引用之前的计划" width="440"></a><br>[打开视频](https://d.wotty.org/demos/plan.mp4?v=2)<br>引用之前的对话，在新聊天里接着实现原计划。 | <a href="https://d.wotty.org/demos/translation.mp4"><img src="site/media/translation.webp" alt="发送前预览英文译文，收到回复后查看中文与英文原文" width="440"></a><br>[打开视频](https://d.wotty.org/demos/translation.mp4)<br>发送前预览译文，阅读 AI 回复时随时对照原文。 |
+| <a href="https://d.wotty.org/?demo=plan&amp;lang=zh-CN#demo"><img src="site/media/plan.webp?v=2" alt="在新建的 Codex 对话中引用之前的计划" width="440"></a><br>[在线播放](https://d.wotty.org/?demo=plan&lang=zh-CN#demo)<br>引用之前的对话，在新聊天里接着实现原计划。 | <a href="https://d.wotty.org/?demo=translation&amp;lang=zh-CN#demo"><img src="site/media/translation.webp" alt="发送前预览英文译文，收到回复后查看中文与英文原文" width="440"></a><br>[在线播放](https://d.wotty.org/?demo=translation&lang=zh-CN#demo)<br>发送前预览译文，阅读 AI 回复时随时对照原文。 |
 
 | AI 接管终端 | 手机接着聊 |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/terminal.mp4"><img src="site/media/terminal.webp" alt="自行完成 SSH 登录，再将已连接的终端交给 AI" width="440"></a><br>[打开视频](https://d.wotty.org/demos/terminal.mp4)<br>你输密码，AI 干活，执行过程在终端里可见。 | <a href="https://d.wotty.org/demos/android.mp4"><img src="site/media/android.webp" alt="在 Android 应用中打开电脑上的搜索逻辑原对话" width="110"></a><br>[打开视频](https://d.wotty.org/demos/android.mp4)<br>打开电脑上的原对话，追加需求，再用手机内置浏览器预览验收。 |
+| <a href="https://d.wotty.org/?demo=terminal&amp;lang=zh-CN#demo"><img src="site/media/terminal.webp" alt="自行完成 SSH 登录，再将已连接的终端交给 AI" width="440"></a><br>[在线播放](https://d.wotty.org/?demo=terminal&lang=zh-CN#demo)<br>你输密码，AI 干活，执行过程在终端里可见。 | <a href="https://d.wotty.org/?demo=android&amp;lang=zh-CN#android-recording"><img src="site/media/android.webp" alt="在 Android 应用中打开电脑上的搜索逻辑原对话" width="110"></a><br>[在线播放](https://d.wotty.org/?demo=android&lang=zh-CN#android-recording)<br>打开电脑上的原对话，追加需求，再用手机内置浏览器预览验收。 |
 
 ## 主要功能
 

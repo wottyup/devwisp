@@ -20,6 +20,8 @@
           document.querySelector('meta[name="theme-color"]').content = '#10131d'
         }
       } catch {}
+      const linkedLanguage = new URLSearchParams(location.search).get('lang')
+      if (linkedLanguage === 'zh-CN' || linkedLanguage === 'en') document.documentElement.lang = linkedLanguage
     </script>
     <meta name="description" content="DevWisp 集成多种 AI 模式，包括 Codex、Claude Code、DeepSeek Harness 和 Antigravity。桌面端支持最多 10 个窗口并发、引用旧计划和聊天翻译，也能把已登录的终端交给 AI。在 Android 客户端可以继续对话，打开开发电脑上的网页预览。" />
     <link rel="icon" type="image/png" href="./media/devwisp.png" />

@@ -129,6 +129,9 @@ export function setupLanguage(refresh) {
     if (saved === 'zh-CN' || saved === 'en') preferredLanguage = saved
   } catch {}
 
+  const linkedLanguage = new URLSearchParams(location.search).get('lang')
+  if (linkedLanguage === 'zh-CN' || linkedLanguage === 'en') preferredLanguage = linkedLanguage
+
   function apply() {
     page.lang = preferredLanguage ?? browserLanguage()
     preference.value = page.lang

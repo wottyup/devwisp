@@ -529,9 +529,19 @@ setupLanguage(() => {
   message.textContent = ''
 })
 
+const linkedDemo = new URLSearchParams(location.search).get('demo')
+const linkedChapter = [...document.querySelectorAll('#demo [data-clip]')]
+  .find(chapter => chapter.dataset.clip === linkedDemo)
 if (isTranslationLink()) selectLinkedDemo()
-else selectDesktopClip('modes')
+else selectDesktopClip(linkedChapter?.dataset.clip ?? 'modes')
 selectAndroidClip('android')
+
+if (linkedChapter || linkedDemo === 'android') {
+  requestAnimationFrame(() => {
+    document.getElementById(linkedDemo === 'android' ? 'android-recording' : 'demo')
+      .scrollIntoView({ block: 'center' })
+  })
+}
 
 // Standalone checkouts without the shared workspace use the links inside the host.
 const [registerFooter] = Object.values(import.meta.glob('../../unified-footer/dist/index.js', {

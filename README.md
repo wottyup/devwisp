@@ -27,19 +27,19 @@ With a supported engine, you can authorize AI control of the built-in terminal t
 
 ## Demos
 
-Click a preview image or **Open video** to watch the English recording.
+Click a preview image or **Watch online** to open the English recording in the website player.
 
 | Multiple AI modes in parallel | Group mode |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/modes-en.mp4"><img src="site/media/modes-en.webp" alt="Codex, Claude Code, DeepSeek Harness and Antigravity developing a search feature in parallel" width="440"></a><br>[Open video](https://d.wotty.org/demos/modes-en.mp4)<br>Work across AI modes with up to ten concurrent chat windows. | <a href="https://d.wotty.org/demos/group-en.mp4"><img src="site/media/group-en.webp" alt="Group members developing in parallel and submitting their work for review" width="440"></a><br>[Open video](https://d.wotty.org/demos/group-en.mp4)<br>Assign work to group members and follow development, revisions and review. |
+| <a href="https://d.wotty.org/?demo=modes&amp;lang=en#demo"><img src="site/media/modes-en.webp" alt="Codex, Claude Code, DeepSeek Harness and Antigravity developing a search feature in parallel" width="440"></a><br>[Watch online](https://d.wotty.org/?demo=modes&lang=en#demo)<br>Work across AI modes with up to ten concurrent chat windows. | <a href="https://d.wotty.org/?demo=group&amp;lang=en#demo"><img src="site/media/group-en.webp" alt="Group members developing in parallel and submitting their work for review" width="440"></a><br>[Watch online](https://d.wotty.org/?demo=group&lang=en#demo)<br>Assign work to group members and follow development, revisions and review. |
 
 | Reuse an earlier plan | Chat translation |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/plan-en.mp4?v=2"><img src="site/media/plan-en.webp?v=2" alt="Referencing an earlier plan in a new Codex conversation" width="440"></a><br>[Open video](https://d.wotty.org/demos/plan-en.mp4?v=2)<br>Attach a previous conversation and continue its plan in a new chat. | <a href="https://d.wotty.org/demos/translation-en.mp4"><img src="site/media/translation-en.webp" alt="Previewing an English translation before sending and reading the translated reply" width="440"></a><br>[Open video](https://d.wotty.org/demos/translation-en.mp4)<br>Preview translated drafts and read AI replies with the original text available. |
+| <a href="https://d.wotty.org/?demo=plan&amp;lang=en#demo"><img src="site/media/plan-en.webp?v=2" alt="Referencing an earlier plan in a new Codex conversation" width="440"></a><br>[Watch online](https://d.wotty.org/?demo=plan&lang=en#demo)<br>Attach a previous conversation and continue its plan in a new chat. | <a href="https://d.wotty.org/?demo=translation&amp;lang=en#demo"><img src="site/media/translation-en.webp" alt="Previewing an English translation before sending and reading the translated reply" width="440"></a><br>[Watch online](https://d.wotty.org/?demo=translation&lang=en#demo)<br>Preview translated drafts and read AI replies with the original text available. |
 
 | Hand a terminal to AI | Continue on your phone |
 | --- | --- |
-| <a href="https://d.wotty.org/demos/terminal-en.mp4"><img src="site/media/terminal-en.webp" alt="Signing in over SSH and handing the connected terminal to AI" width="440"></a><br>[Open video](https://d.wotty.org/demos/terminal-en.mp4)<br>Sign in yourself, hand the terminal to AI and follow its commands. | <a href="https://d.wotty.org/demos/android-en.mp4"><img src="site/media/android-en.webp" alt="Opening the desktop Search logic conversation in the Android app" width="110"></a><br>[Open video](https://d.wotty.org/demos/android-en.mp4)<br>Open your desktop conversation, add a requirement and check the result in the Android preview browser. |
+| <a href="https://d.wotty.org/?demo=terminal&amp;lang=en#demo"><img src="site/media/terminal-en.webp" alt="Signing in over SSH and handing the connected terminal to AI" width="440"></a><br>[Watch online](https://d.wotty.org/?demo=terminal&lang=en#demo)<br>Sign in yourself, hand the terminal to AI and follow its commands. | <a href="https://d.wotty.org/?demo=android&amp;lang=en#android-recording"><img src="site/media/android-en.webp" alt="Opening the desktop Search logic conversation in the Android app" width="110"></a><br>[Watch online](https://d.wotty.org/?demo=android&lang=en#android-recording)<br>Open your desktop conversation, add a requirement and check the result in the Android preview browser. |
 
 ## What you can do
 
