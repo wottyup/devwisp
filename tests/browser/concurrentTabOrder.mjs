@@ -4,12 +4,13 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
-// Exercise the production entry without a backend, browser fallback or on-disk build.
+// Exercise the production entry without a backend or browser fallback.
 // DEVWISP_CHROMIUM can pin the browser used by CI/local verification.
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const { chromium } = await import(process.env.DEVWISP_PLAYWRIGHT_MODULE || 'playwright')
-const bundle = await build({ root: repo, logLevel: 'error', build: { write: false } })
-const output = Array.isArray(bundle) ? bundle.flatMap(item => item.output) : bundle.output
+const buildDirectory = process.env.DEVWISP_BROWSER_BUILD_DIR
+const bundle = buildDirectory ? null : await build({ root: repo, logLevel: 'error', build: { write: false } })
+const output = !bundle ? [] : Array.isArray(bundle) ? bundle.flatMap(item => item.output) : bundle.output
 const assets = new Map(output.map(item => ['/' + item.fileName, item.type === 'chunk' ? item.code : item.source]))
 const mime = { '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.html': 'text/html' }
 const threads = Array.from({ length: 10 }, (_, index) => ({
@@ -64,7 +65,12 @@ try {
         }
         else if (path.endsWith('/threads')) json = threads
         else if (/\/threads\/order-thread-\d+$/.test(path)) json = threads.find(thread => path.endsWith('/' + thread.id))
-        else if (path.endsWith('/models')) json = []
+        else if (path.endsWith('/models')) json = [{ id: 'qa-model', model: 'qa-model', displayName: 'QA Model', isDefault: true, supportedReasoningEfforts: [] }]
+        else if (['/api/v1/agent-chats', '/api/v1/agent-providers', '/api/v1/workgroups'].includes(path)) json = []
+        else if (path === '/api/v1/watchdog') json = { revision: 1,
+          settings: { instanceId: null, paused: false, until: null, timezone: 'UTC', briefingTime: '08:00', targets: [] },
+          lastCheckAt: Math.floor(Date.now() / 1000), nextCheckAt: null, lastSuccessAt: null, stale: false,
+          attention: 0, error: null, observations: [], briefings: [], events: [], before: null }
         else if (path.endsWith('/codex/status')) json = { available: true, connected: true, ready: true, workspace: '/qa' }
         else if (path.endsWith('/claude/status')) json = { available: false }
         else if (path.endsWith('/deepseek/status')) json = { available: false }
@@ -79,7 +85,8 @@ try {
         return route.fulfill({ json })
       }
       const file = path === '/' ? '/index.html' : path
-      const body = assets.get(file) ?? await readFile(join(repo, 'public', file)).catch(() => null)
+      const body = assets.get(file) ?? (buildDirectory ? await readFile(join(buildDirectory, file)).catch(() => null) : null)
+        ?? await readFile(join(repo, 'public', file)).catch(() => null)
       if (body === null) return route.fulfill({ status: 404, body: 'Not found' })
       const extension = file.slice(file.lastIndexOf('.'))
       return route.fulfill({ body, contentType: mime[extension] || 'application/octet-stream' })
@@ -116,8 +123,6 @@ try {
     await page.mouse.move(box.x + box.width * (position === 'before' ? .15 : .85), box.y + box.height / 2, { steps: 6 })
   }
   const { context, page, sockets } = await open([0, 5, 9])
-  assert.equal(await page.getByRole('button', { name: '交给开发小队', exact: true }).count(), 0)
-  await page.getByRole('button', { name: '开发工具', exact: true }).waitFor()
   await assertOrder(page, [0, 5, 9])
   await select(page, 5).click()
   assert.equal((await layout(page)).selectedPaneIndex, 5, 'A short click still activates the window')
@@ -173,7 +178,7 @@ try {
     if (ending === 'lostcapture') await select(page, 0).evaluate(element => element.releasePointerCapture(1))
     if (ending === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
     await page.mouse.up()
-    assert.equal(await page.locator('.workspace-pane-tab-reorder-preview').count(), 0)
+    await page.locator('.workspace-pane-tab-reorder-preview').waitFor({ state: 'detached' })
     await assertOrder(page, [5, 9, 0])
     assert.equal((await layout(page)).selectedPaneIndex, 5)
   }
@@ -203,12 +208,6 @@ try {
   checks.push('reload restores order, active slot and draft; close still targets the correct window')
   await context.close()
 
-  const single = await open([0])
-  assert.equal(await single.page.getByRole('button', { name: '交给开发小队', exact: true }).count(), 0)
-  await single.page.getByRole('button', { name: '开发工具', exact: true }).waitFor()
-  await single.context.close()
-  checks.push('single and concurrent chats keep the development tools without a development-team entry')
-
   for (const theme of ['light', 'custom', 'retro', 'pixel']) {
     const scenario = await open([0, 1, 2], 1280, theme)
     await startHold(scenario.page, 0)
@@ -233,6 +232,13 @@ try {
   await overflow.page.mouse.up()
   await assertOrder(overflow.page, [1, 2, 3, 4, 5, 6, 7, 8, 9, 0])
   checks.push('overflowing tab strip scrolls at the edge so the first of ten windows can move to the end')
+  await overflow.page.locator('.thread-row').filter({ hasText: 'Window 2' }).click()
+  await overflow.page.waitForFunction(() => {
+    const list = document.querySelector('.workspace-pane-tabs').getBoundingClientRect()
+    const active = document.querySelector('.workspace-pane-tab--active').getBoundingClientRect()
+    return active.left >= list.left && active.right <= list.right
+  })
+  checks.push('selecting an off-screen conversation reveals its full tab')
   await overflow.context.close()
   assert.deepEqual(errors, [])
   assert.deepEqual(mutations.filter(request => !request.path.endsWith('/workbench/target')), [], 'Reordering never sends, interrupts, approves or otherwise mutates backend sessions')

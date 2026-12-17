@@ -8,7 +8,6 @@ import type { ChatEngine } from './chatTypes'
 import './ComposerNewThread.css'
 
 const engines: ChatEngine[] = ['codex', 'claude-code', 'deepseek-harness', 'antigravity']
-const shortLabels = ['Codex', 'Claude', 'DeepSeek', 'Antigravity']
 
 export function ComposerNewThread({ engine, disabled, title, unavailable, onCreate, theme, themeStyle, contextKey }: {
   engine: ChatEngine
@@ -29,7 +28,7 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
   const [mounted, setMounted] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [position, setPosition] = useState<{ style: CSSProperties; points: { x: number; y: number }[] } | null>(null)
+  const [position, setPosition] = useState<CSSProperties | null>(null)
 
   function close(restoreFocus = false) {
     keyboardFocus.current = null
@@ -49,39 +48,34 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
     const update = () => {
       const button = trigger.current
       if (!button) return
-      const rect = button.getBoundingClientRect(), viewport = window.visualViewport
-      const left = (viewport?.offsetLeft ?? 0) + 8, top = (viewport?.offsetTop ?? 0) + 8
-      const right = left + (viewport?.width ?? window.innerWidth) - 16
-      const bottom = top + (viewport?.height ?? window.innerHeight) - 16
-      let x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
-      const radius = Math.min(100, Math.max(90, y - top - 44))
-      const centered = x - left > 126 && right - x > 126
-      const direction = right - x >= x - left ? 1 : -1
-      const angles = centered ? [-155, -112, -68, -25] : [-115, -75, -35, 5]
-      const points = angles.map(angle => ({
-        x: Math.cos(angle * Math.PI / 180) * radius * (centered ? 1 : direction),
-        y: Math.sin(angle * Math.PI / 180) * radius - (centered ? 0 : 30),
-      }))
-      const minX = x + Math.min(...points.map(point => point.x)) - 34
-      const maxX = x + Math.max(...points.map(point => point.x)) + 34
-      const minY = y + Math.min(...points.map(point => point.y)) - 19
-      const maxY = y + Math.max(...points.map(point => point.y)) + 37
-      x += minX < left ? left - minX : maxX > right ? right - maxX : 0
-      y += minY < top ? top - minY : maxY > bottom ? bottom - maxY : 0
+      const composer = button.closest<HTMLElement>('.message-composer')
+      if (!composer) return
+      const rect = composer.getBoundingClientRect(), viewport = window.visualViewport
+      const viewportLeft = viewport?.offsetLeft ?? 0
+      const compact = rect.left - viewportLeft < 56
+      const railWidth = compact ? 32 : 48
+      const left = viewportLeft + (compact ? 2 : 8)
+      const right = viewportLeft + (viewport?.width ?? window.innerWidth) - 2
+      const x = Math.max(left, Math.min(rect.left - railWidth - 8, right - railWidth))
       const shell = button.closest('.remote-shell') ?? button
       const colors = getComputedStyle(shell)
-      setPosition({ points, style: { ...themeStyle, left: x, top: y, color: colors.color, fontFamily: colors.fontFamily,
-        '--fan-surface': colors.getPropertyValue('--panel-raised').trim() || '#1a1d24',
-        '--fan-line': colors.getPropertyValue('--line').trim() || '#465063',
-        '--fan-accent': colors.getPropertyValue('--accent').trim() || '#aabaff',
-      } as CSSProperties })
+      setPosition({ ...themeStyle, left: x, top: rect.top, width: railWidth, height: rect.height, color: colors.color, fontFamily: colors.fontFamily,
+        '--rail-surface': colors.getPropertyValue('--panel-raised').trim() || '#1a1d24',
+        '--rail-line': colors.getPropertyValue('--line').trim() || '#465063',
+        '--rail-accent': colors.getPropertyValue('--accent').trim() || '#aabaff',
+      } as CSSProperties)
     }
     update()
+    const resize = new ResizeObserver(update)
+    const composer = trigger.current?.closest('.message-composer')
+    if (composer) resize.observe(composer)
+    if (composer?.parentElement?.parentElement) resize.observe(composer.parentElement.parentElement)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
     window.visualViewport?.addEventListener('resize', update)
     window.visualViewport?.addEventListener('scroll', update)
     return () => {
+      resize.disconnect()
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
       window.visualViewport?.removeEventListener('resize', update)
@@ -92,6 +86,8 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
+      // Keep the menu visible while its owning composer is being resized.
+      if (event.target instanceof Element && event.target.closest('.composer-resize')?.closest('.message-composer') === trigger.current?.closest('.message-composer')) return
       if (event.target instanceof Node && !trigger.current?.contains(event.target) && !menu.current?.contains(event.target)) setOpen(false)
     }
     const escape = (event: globalThis.KeyboardEvent) => {
@@ -115,8 +111,13 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
   function focusItem(last = false) {
     const items = menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
     const item = last ? items?.[items.length - 1] : items?.[0]
-    if (item) item.focus({ preventScroll: true })
+    if (item) focusMenuItem(item)
     else menu.current?.focus({ preventScroll: true })
+  }
+
+  function focusMenuItem(item: HTMLButtonElement) {
+    item.focus({ preventScroll: true })
+    item.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
   function handleMenuKey(event: KeyboardEvent) {
@@ -133,7 +134,7 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
     if (!delta && event.key !== 'Home' && event.key !== 'End') return
     event.preventDefault()
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + delta + items.length) % items.length
-    items[next].focus({ preventScroll: true })
+    focusMenuItem(items[next])
   }
 
   async function select(next: ChatEngine) {
@@ -166,15 +167,15 @@ export function ComposerNewThread({ engine, disabled, title, unavailable, onCrea
     </button>
     {error ? <span className="composer-new-thread-error" role="alert">{uiMessage(error)}</span> : null}
     {mounted && position ? createPortal(
-      <div ref={menu} id={id} className={`composer-new-thread-fan remote-shell--theme-${theme}`} role="menu" tabIndex={-1}
-        aria-label={ui('选择新对话模式')} aria-hidden={!open} inert={!open} data-open={open} style={position.style} onKeyDown={handleMenuKey}>
-        {engines.map((choice, index) => <button key={choice} type="button" role="menuitem" className="composer-new-thread-fan__item"
+      <div ref={menu} id={id} className={`composer-new-thread-rail remote-shell--theme-${theme}`} role="menu" tabIndex={-1}
+        aria-label={ui('选择新对话模式')} aria-orientation="vertical" aria-hidden={!open} inert={!open} data-open={open} style={position} onKeyDown={handleMenuKey}>
+        {engines.map((choice, index) => <button key={choice} type="button" role="menuitem" className="composer-new-thread-rail__item"
           data-engine={choice} data-current={choice === engine} disabled={disabled || pending || Boolean(unavailable?.[choice])}
           aria-label={uiFormat('新建{0}对话', ` ${engineLabel(choice)}`)} aria-description={unavailable?.[choice] || undefined}
-          data-tooltip={unavailable?.[choice] || undefined} onClick={() => { void select(choice) }}
-          style={{ '--fan-x': `${position.points[index].x}px`, '--fan-y': `${position.points[index].y}px`, '--fan-delay': `${index * 30}ms` } as CSSProperties}>
-          <span className="composer-new-thread-fan__icon"><EngineBrandIcon engine={choice} size={21} /></span>
-          <span className="composer-new-thread-fan__label">{shortLabels[index]}</span>
+          data-tooltip={engineLabel(choice)} data-tooltip-description={unavailable?.[choice] || undefined} data-tooltip-placement="right"
+          onClick={() => { void select(choice) }}
+          style={{ '--rail-delay': `${index * 20}ms` } as CSSProperties}>
+          <EngineBrandIcon engine={choice} size={21} />
         </button>)}
       </div>, document.body,
     ) : null}

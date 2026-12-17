@@ -125,7 +125,7 @@ try {
 
   await page.goto(server.resolvedUrls.local[0], { timeout: 60000 })
   await page.locator('.composer-new-thread-trigger').click()
-  await page.locator('.composer-new-thread-fan__item[data-engine="antigravity"]').click()
+  await page.locator('.composer-new-thread-rail__item[data-engine="antigravity"]').click()
   await page.locator('.remote-chat--antigravity').waitFor()
   await page.waitForTimeout(800)
   assert(sockets.size > 0, `native socket connected: ${errors.join('; ')}`)

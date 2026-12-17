@@ -124,7 +124,7 @@ try {
   }
   const createFromComposer = async (page, engine = 'codex') => {
     await page.locator('.composer-new-thread-trigger').click()
-    await page.locator(`.composer-new-thread-fan[data-open="true"] [data-engine="${engine}"]`).click()
+    await page.locator(`.composer-new-thread-rail[data-open="true"] [data-engine="${engine}"]`).click()
   }
   const waitCreated = async (page, slot, id) => waitFor(async () => (await layout(page)).threadIdsByPane[slot] === id, 'new conversation bound to new window')
   {

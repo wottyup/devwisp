@@ -21,6 +21,7 @@ import { ConversationNavigation } from '../features/navigation/ConversationNavig
 import type { NavigationHost } from '../features/navigation/CommandPalette'
 import type { Group, Member } from '../features/workgroups/client'
 import '../features/workgroups/GroupMembers.css'
+import './ConversationSidebar.css'
 
 export interface ConversationSidebarProps {
   navigation?: NavigationHost
@@ -262,7 +263,7 @@ export function ConversationSidebar({
   }
 
   return (
-    <aside ref={sidebarPanel} className={'remote-sidebar' + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onKeyDown={handleSidebarSelectionKeyDown} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
+    <aside ref={sidebarPanel} className={'remote-sidebar' + (themePreferences.theme !== 'retro' && themePreferences.theme !== 'pixel' ? ' remote-sidebar--floating' : '') + (sidebarOpen ? ' remote-sidebar--open' : '') + (sidebarDragging ? ' remote-sidebar--dragging' : '')} aria-label={ui("聊天记录")} onKeyDown={handleSidebarSelectionKeyDown} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && !sidebarDragging) event.currentTarget.style.removeProperty('--sidebar-drag-offset') }}>
       <div className="remote-sidebar__heading">
         <div className="remote-brand"><img className="remote-brand__logo" src="/devwisp-mark.png" alt="" /><span className="remote-brand__copy"><strong>Dev Wisp</strong><small>{ui("远程开发工作台")}</small></span></div>
         <button className="icon-button remote-sidebar__collapse" type="button" aria-label={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} aria-expanded={!sidebarCollapsed} data-tooltip={sidebarCollapsed ? ui('展开对话栏') : ui('收窄对话栏')} onClick={() => { if (!sidebarCollapsed) { setSidebarSearch(''); setSidebarSelectionMode(false); setSelectedSidebarThreadIds(new Set()) } setSidebarCollapsed((collapsed) => !collapsed) }}>
@@ -271,6 +272,7 @@ export function ConversationSidebar({
         <button className="icon-button remote-sidebar__close" type="button" aria-label={ui("关闭对话列表")} onClick={() => setSidebarOpen(false)}><X size={18} /></button>
       </div>
 
+      <div className="remote-sidebar__surface">
       <div className="sidebar-toolbar">
         <div className="sidebar-search">
           <Search size={15} aria-hidden="true" />
@@ -477,12 +479,11 @@ export function ConversationSidebar({
         {remote0.loadingHistory && visibleSidebarThreads.length === 0 ? <p className="thread-list__empty"><LoaderCircle className="spin" size={14} />{ui("读取对话中")}</p> : null}
       </nav>
       <div className="remote-sidebar__actions">
+        <div className="remote-sidebar__action-links">
         <ConversationNavigation host={navigation} threads={visibleSidebarThreads} root={sidebarPanel}
           blocked={sidebarSelectionBusy || sidebarSelectionMode || Boolean(threadContextMenu) || !navigation && (settingsOpen || usageStatsOpen || projectAddressesOpen)} connected={activeRemote.connection === 'connected'} handedOff={activeRemote.handedOff} loading={activeRemote.loadingHistory}
           claudeAvailable={claudeCodeAvailable} selectThread={selectThread} createThread={createThread}
           openSettings={openSettingsPanel} openUsage={openUsageStatsPanel} openAddresses={openProjectAddressesPanel} />
-        {androidEndpointBridgeAvailable ? <button className="sidebar-settings sidebar-endpoint" type="button" aria-label={ui("切换电脑地址")} data-tooltip={ui("切换电脑地址")} onClick={() => window.DevWispAndroid?.changeEndpoint?.()}><Link2 size={16} /><span>{ui("切换电脑地址")}</span></button> : null}
-        <div className="remote-sidebar__action-links">
         <a aria-haspopup="dialog" aria-expanded={projectAddressesOpen} className={'sidebar-settings sidebar-project-addresses' + (projectAddressesOpen ? ' sidebar-settings--active' : '')} href={panelRouteHref('project-addresses')} aria-label={ui('项目地址')} data-tooltip={ui('项目地址')}
           onClick={event => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -495,6 +496,7 @@ export function ConversationSidebar({
           openSettingsPanel()
         }}><Settings2 size={16} /><span>{ui("设置")}</span></a>
         </div>
+        {androidEndpointBridgeAvailable ? <button className="sidebar-settings sidebar-endpoint" type="button" aria-label={ui("切换电脑地址")} data-tooltip={ui("切换电脑地址")} onClick={() => window.DevWispAndroid?.changeEndpoint?.()}><Link2 size={16} /><span>{ui("切换电脑地址")}</span></button> : null}
       </div>
       <footer className="remote-sidebar__footer">
         {watchdog}
@@ -534,6 +536,7 @@ export function ConversationSidebar({
           <ChevronDown size={13} className="sidebar-status-summary__chevron" aria-hidden="true" />
         </button>
       </footer>
+      </div>
       {!sidebarCollapsed && themePreferences.theme !== 'retro' ? (
         <div
           className="sidebar-resize-handle"

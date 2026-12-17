@@ -599,7 +599,7 @@ try {
     threadPreferences: { [sharedThread.id]: { webTools: { search: false, fetch: true } } } })
   try {
     await freshThread.page.locator('.composer-new-thread-trigger').click()
-    await freshThread.page.locator('.composer-new-thread-fan__item[data-engine="antigravity"]').click()
+    await freshThread.page.locator('.composer-new-thread-rail__item[data-engine="antigravity"]').click()
     await freshThread.page.waitForFunction(() => document.querySelector('.composer-web-tools__switch:nth-child(2)')?.getAttribute('aria-checked') === 'false')
     assert.equal(await fetchSwitch(freshThread.page).getAttribute('aria-checked'), 'false')
     await sendMessage(freshThread.page, 'New thread defaults off')

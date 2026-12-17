@@ -1,0 +1,196 @@
+/* A separate surface keeps the navigation above the page, like settings. */
+.remote-sidebar__surface { display: contents; }
+
+.remote-shell > .remote-sidebar.remote-sidebar--floating {
+  --sidebar-card-background: #191b20;
+  --sidebar-card-shadow: 0 6px 24px rgb(0 0 0 / .14);
+  --sidebar-nav-accent: #8aa3f7;
+  --thread-row-panel-inset: 0px;
+  --sidebar-thread-height: 38px;
+  --thread-row-active-surface: color-mix(in srgb, var(--sidebar-nav-accent) 18%, transparent);
+  --thread-row-hover-surface: color-mix(in srgb, var(--sidebar-nav-accent) 9%, transparent);
+  --thread-row-reply-active-base: var(--thread-row-active-surface);
+  gap: 0;
+  padding: 12px 8px 12px 12px;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.remote-shell.remote-shell--theme-light > .remote-sidebar.remote-sidebar--floating {
+  --sidebar-card-background: #f6f6f6;
+  --sidebar-card-shadow: 0 6px 24px rgb(25 31 43 / .035);
+  --sidebar-nav-accent: #4c64a8;
+}
+.remote-shell.remote-shell--theme-warm > .remote-sidebar.remote-sidebar--floating {
+  --sidebar-card-background: #f4eee5;
+  --sidebar-card-shadow: 0 6px 24px rgb(75 53 32 / .045);
+  --sidebar-nav-accent: #8c6844;
+}
+.remote-shell.remote-shell--theme-chinese-retro > .remote-sidebar.remote-sidebar--floating {
+  --sidebar-card-background: #edf4f4;
+  --sidebar-card-shadow: 0 6px 24px rgb(21 70 78 / .065);
+  --sidebar-nav-accent: #2c6d79;
+}
+.remote-shell.remote-shell--theme-custom > .remote-sidebar.remote-sidebar--floating {
+  --sidebar-card-background: var(--custom-theme-control);
+  --sidebar-card-shadow: 0 6px 24px rgb(0 0 0 / .08);
+  --sidebar-nav-accent: var(--custom-theme-text-color);
+}
+
+.remote-shell .remote-sidebar.remote-sidebar--floating > .remote-sidebar__heading {
+  min-height: 38px;
+  margin: 0 4px 12px;
+}
+
+.remote-shell .remote-sidebar.remote-sidebar--floating > .remote-sidebar__surface {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+  padding: 14px 10px 12px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--sidebar-card-background);
+  box-shadow: var(--sidebar-card-shadow);
+}
+
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search {
+  gap: 7px;
+  padding-inline: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search input { color: inherit; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search input::placeholder { color: inherit; opacity: .55; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search > svg { opacity: .65; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search:hover { background: color-mix(in srgb, currentColor 8.5%, transparent); }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-search:focus-within {
+  border-color: color-mix(in srgb, var(--sidebar-nav-accent, var(--accent)) 52%, transparent);
+  background: color-mix(in srgb, currentColor 8.5%, transparent);
+}
+
+.remote-shell .remote-sidebar.remote-sidebar--floating :is(.thread-row, .sidebar-workgroup-member, .agent-direct-sidebar__item, .wg-nav__group-select) {
+  border-radius: 10px;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-list .thread-row-item > .thread-row {
+  border-radius: 10px;
+  min-height: var(--sidebar-thread-height);
+  padding: 7px 9px;
+  gap: 9px;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-row::before,
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-row::after { display: none; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-row--active {
+  --thread-row-surface: var(--thread-row-active-surface);
+  background: var(--thread-row-surface);
+  color: inherit;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-row--active > .thread-row__icon {
+  background: transparent;
+  box-shadow: none;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-row--active .thread-row__copy > strong {
+  color: inherit;
+  font-weight: 620;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-list__section { margin-block: 12px 5px; padding-inline: 9px; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-list-heading { margin: 8px 7px 5px; color: inherit; font-weight: 600; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .thread-list-heading > span { opacity: .58; }
+
+.remote-shell .remote-sidebar.remote-sidebar--floating .remote-sidebar__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 12px;
+}
+.remote-shell .remote-sidebar .remote-sidebar__action-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
+}
+.remote-shell .remote-sidebar .s2-navigation-trigger kbd { display: none; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-settings {
+  min-height: 36px;
+  padding-inline: 10px;
+  border-radius: 10px;
+  color: inherit;
+  font-size: calc(12.5px + var(--mobile-font-offset));
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-settings > svg { color: inherit; opacity: .7; }
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-settings:is(:hover, .sidebar-settings--active) {
+  background: var(--thread-row-hover-surface);
+  color: inherit;
+}
+.remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-settings--active { background: var(--thread-row-active-surface); }
+.remote-shell .remote-sidebar.remote-sidebar--floating > .sidebar-resize-handle { top: 62px; bottom: 24px; right: 0; }
+
+@media (min-width: 701px) and (pointer: fine) {
+  .remote-shell.remote-shell--sidebar-collapsed > .remote-sidebar.remote-sidebar--floating { --sidebar-thread-height: 36px; padding-inline: 6px; }
+  .remote-shell.remote-shell--sidebar-collapsed .remote-sidebar.remote-sidebar--floating > .remote-sidebar__heading { margin-inline: 0; }
+  .remote-shell.remote-shell--sidebar-collapsed .remote-sidebar__surface { padding: 10px 4px; border-radius: 15px; }
+  .remote-shell:not(.remote-shell--theme-retro).remote-shell--sidebar-collapsed .remote-sidebar .remote-sidebar__action-links { grid-template-columns: minmax(0, 1fr); }
+  .remote-shell.remote-shell--sidebar-collapsed .remote-sidebar.remote-sidebar--floating .thread-row { min-height: 36px; padding: 6px 4px; gap: 0; }
+  .remote-shell.remote-shell--sidebar-collapsed .remote-sidebar.remote-sidebar--floating .sidebar-settings { justify-content: center; padding-inline: 0; }
+}
+
+@media (max-width: 700px) {
+  .remote-shell > .remote-sidebar.remote-sidebar--floating {
+    inset: max(12px, env(safe-area-inset-top), calc(var(--native-status-bar-inset, 0px) + 8px)) auto max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    --sidebar-thread-height: 44px;
+    width: min(82vw, 320px);
+    padding: 0;
+    visibility: visible;
+    transition: transform .2s ease, visibility 0s linear;
+  }
+  .remote-shell .remote-sidebar.remote-sidebar--floating > .remote-sidebar__heading {
+    margin: 0 4px 10px;
+    padding: 6px 8px;
+    border-radius: 14px;
+    background: var(--sidebar-card-background);
+    box-shadow: var(--sidebar-card-shadow);
+  }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .thread-row { min-height: 44px; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating:not(.remote-sidebar--open):not(.remote-sidebar--dragging) { visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating.remote-sidebar--dragging { transition: none; }
+}
+
+@media (pointer: coarse) and (max-width: 960px) {
+  :root[data-touch-landscape="true"] .remote-shell > .remote-sidebar.remote-sidebar--floating {
+    inset: max(8px, env(safe-area-inset-top)) auto max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    width: min(62vw, 300px);
+    padding: 0;
+    visibility: visible;
+    transition: transform .2s ease, visibility 0s linear;
+  }
+  :root[data-touch-landscape="true"] .remote-shell .remote-sidebar.remote-sidebar--floating > .remote-sidebar__heading {
+    margin: 0 0 8px;
+    padding: 4px 8px;
+    border-radius: 12px;
+    background: var(--sidebar-card-background);
+    box-shadow: var(--sidebar-card-shadow);
+  }
+  :root[data-touch-landscape="true"] .remote-shell .remote-sidebar.remote-sidebar--floating:not(.remote-sidebar--open):not(.remote-sidebar--dragging) { visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; }
+  :root[data-touch-landscape="true"] .remote-shell .remote-sidebar.remote-sidebar--floating.remote-sidebar--dragging { transition: none; }
+}
+
+@media (max-height: 560px) {
+  .remote-shell .remote-sidebar.remote-sidebar--floating > .remote-sidebar__surface { padding-block: 8px; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .agent-direct-sidebar { margin-block: 0 4px; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .thread-list-heading { min-height: 22px; margin-block: 3px; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .remote-sidebar__actions { padding-top: 4px; }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .sidebar-settings { min-height: 30px; padding-inline: 6px; gap: 6px; font-size: calc(11px + var(--mobile-font-offset)); }
+  .remote-shell .remote-sidebar.remote-sidebar--floating .remote-sidebar__footer { margin-top: 4px; padding-top: 0; }
+  .remote-shell:not(.remote-shell--sidebar-collapsed) .remote-sidebar.remote-sidebar--floating .remote-sidebar__footer { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .remote-shell:not(.remote-shell--sidebar-collapsed) .remote-sidebar.remote-sidebar--floating .sidebar-status-summary { grid-column: 2; grid-row: 1; }
+  .remote-shell:not(.remote-shell--sidebar-collapsed) .remote-sidebar.remote-sidebar--floating .sidebar-status-summary__text { display: none; }
+  .remote-shell:not(.remote-shell--sidebar-collapsed) .remote-sidebar.remote-sidebar--floating .remote-sidebar__engine-statuses { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-shell .remote-sidebar.remote-sidebar--floating { transition: none; }
+}

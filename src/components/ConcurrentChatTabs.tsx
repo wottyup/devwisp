@@ -1,5 +1,5 @@
 import { UsersRound, X } from './common/Icons'
-import { useRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { DevWispController } from '../hooks/useDevWisp'
 import type { Group } from '../features/workgroups/client'
 import { useConcurrentTabReorder } from '../hooks/useConcurrentTabReorder'
@@ -29,6 +29,17 @@ export function ConcurrentChatTabs({ panes, activePaneKey, remotes, groups, comp
   const { tabListRef, drag, beginReorder, clearClickSuppression, suppressDragClick } = useConcurrentTabReorder(panes, onReorder)
   const tabButtons = useRef(new Map<string, HTMLButtonElement>())
   const modeToggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const list = tabListRef.current
+    const tab = tabButtons.current.get(activePaneKey)?.closest('.workspace-pane-tab')
+    if (!list || !tab) return
+    const bounds = list.getBoundingClientRect(), item = tab.getBoundingClientRect()
+    const left = item.left - bounds.left - 4, right = item.right - bounds.right + 4
+    if (left < 0 || right > 0) list.scrollBy({
+      left: left < 0 ? left : right,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+  }, [activePaneKey, panes.length, tabListRef])
   const draggedPane = drag ? panes.find(pane => workspacePaneKey(pane) === drag.sourceKey) : null
   const draggedRemote = draggedPane?.kind === 'chat' ? remotes[draggedPane.index] : null
   const draggedGroup = draggedPane?.kind === 'group' ? groups.find(group => group.id === draggedPane.groupId) : null
@@ -80,19 +91,19 @@ export function ConcurrentChatTabs({ panes, activePaneKey, remotes, groups, comp
                 .find(element => element.dataset.paneKey === key)
               slot?.scrollIntoView({ inline: 'nearest', behavior: 'smooth' })
             }}>
-            {pane.kind === 'group' ? <UsersRound size={14} aria-hidden="true" /> : <EngineBrandIcon engine={remote?.activeEngine ?? 'codex'} size={13} />}
-            <span>{label}</span>
+            {pane.kind === 'group' ? <UsersRound size={16} aria-hidden="true" /> : <EngineBrandIcon engine={remote?.activeEngine ?? 'codex'} size={16} />}
+            <span className="workspace-pane-tab__label">{label}</span>
             <ChatQueueCount count={queuedCount} />
             <ChatCompletionIndicator unread={unread} running={running} />
           </button>
           <button type="button" className="workspace-pane-tab__close" aria-label={uiFormat('关闭窗口 {0}', label)} data-tooltip={ui('关闭并发窗口')}
-            onClick={event => { event.stopPropagation(); closePane(pane) }}><X size={12} /></button>
+            onClick={event => { event.stopPropagation(); closePane(pane) }}><X size={14} /></button>
         </div>
       })}
     </div>
     {drag ? <div className="workspace-pane-tab workspace-pane-tab-reorder-preview" aria-hidden="true"
       style={{ left: drag.left, top: drag.top, width: drag.width, height: drag.height }}>
-      {draggedPane?.kind === 'group' ? <UsersRound size={14} /> : <EngineBrandIcon engine={draggedRemote?.activeEngine ?? 'codex'} size={13} />}
+      {draggedPane?.kind === 'group' ? <UsersRound size={16} /> : <EngineBrandIcon engine={draggedRemote?.activeEngine ?? 'codex'} size={16} />}
       <span>{draggedLabel}</span>
     </div> : null}
     <div className="workspace-pane-toolbar__actions">
