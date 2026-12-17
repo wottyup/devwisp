@@ -159,4 +159,6 @@ def router(service: AgentProviders):
         return Response(content, media_type=media, headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
                         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
+    from .chats import router as chats_router
+    api.include_router(chats_router(service))
     return api

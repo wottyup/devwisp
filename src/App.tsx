@@ -1,4 +1,5 @@
 import { WorkbenchBootstrap } from './integration/workbenchContext'
+import { AgentChatHost } from './features/agent-chat/context'
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { DevWispPage } from './components/DevWispPage'
 import { PairingPage } from './components/PairingPage'
@@ -62,13 +63,13 @@ export default function App() {
   return (
     <div className={`app-root app-root--theme-${themePreferences.theme}`} style={themeRootStyle(themePreferences)}>
       {pairingTicket !== null ? <PairingLinkPage ticket={pairingTicket} onPaired={paired} alreadyPaired={Boolean(token)} onCancel={() => setPairingTicket(null)} /> : !token ? <PairingPage onPaired={paired} /> : (
-        <WorkbenchBootstrap key={token} token={token} onUnauthorized={unpair}><DevWispPage
+        <WorkbenchBootstrap key={token} token={token} onUnauthorized={unpair}><AgentChatHost token={token}><DevWispPage
           token={token}
           onUnauthorized={unpair}
           onUnpair={unpair}
           themePreferences={themePreferences}
           onThemePreferencesChange={setThemePreferences}
-        /></WorkbenchBootstrap>
+        /></AgentChatHost></WorkbenchBootstrap>
       )}
     </div>
   )

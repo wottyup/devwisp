@@ -13,6 +13,9 @@ import { groupSidebarWorkgroupMembers, sidebarThreadSection, sidebarWorkgroupMem
 import { EngineBrandIcon, engineLabel, scheduleReplyBreatheSync, syncReplyBreatheOnMount, titleOf } from './chatShared'
 import { type ChatEngine } from './chatTypes'
 import { NewChatMenu } from './NewChatMenu'
+import { AgentChatSidebar } from '../features/agent-chat/SingleAgentChat'
+import { useAgentChats } from '../features/agent-chat/context'
+import { agentChatUi } from '../features/agent-chat/strings'
 import { ChatCompletionIndicator } from './ChatCompletionIndicator'
 import { ConversationNavigation } from '../features/navigation/ConversationNavigation'
 import type { NavigationHost } from '../features/navigation/CommandPalette'
@@ -124,13 +127,13 @@ export function ConversationSidebar({
   allSidebarThreads,
   onPreviewGroupMember,
   pinnedThreadIds,
-  groupOpen,
+  groupOpen: nativeGroupOpen,
   groupCount = 0,
   activeRemote,
   androidEndpointBridgeAvailable,
   attentionEngineStatus,
   clearThreadLongPress,
-  createThread,
+  createThread: createNativeThread,
   createThreadDisabled,
   createThreadUnavailable,
   claudeCodeAvailable,
@@ -155,7 +158,7 @@ export function ConversationSidebar({
   completedThreadIds,
   remotes,
   scheduledThreadIds,
-  selectThread,
+  selectThread: selectNativeThread,
   selectableSidebarThreads,
   selectedPaneIndex,
   selectedSidebarThreadIds,
@@ -204,6 +207,10 @@ export function ConversationSidebar({
   usageStatsOpen,
   visibleSidebarThreads,
 }: ConversationSidebarProps) {
+  const agentChats = useAgentChats()
+  const groupOpen = nativeGroupOpen || Boolean(agentChats?.active)
+  async function createThread(engine?: ChatEngine) { agentChats?.close();await createNativeThread(engine) }
+  async function selectThread(thread: CodexThread, options?: SelectThreadOptions, focusComposer?: boolean) { agentChats?.close();await selectNativeThread(thread, options, focusComposer) }
   const [newChatModePickerOpen, setNewChatModePickerOpen] = useState(false)
   const [newChatModePickerCreating, setNewChatModePickerCreating] = useState(false)
   const [workgroupMembersExpanded, setWorkgroupMembersExpanded] = useState(false)
@@ -322,10 +329,14 @@ export function ConversationSidebar({
                 <EngineBrandIcon engine={engine} size={16} />
               </button>
             })}
+            {newChatModePickerOpen && agentChats && <button type="button" className="sidebar-engine-filter sidebar-engine-filter--new-chat"
+              aria-label={agentChatUi('新建 Agent 单聊')} data-tooltip={agentChatUi('新建 Agent 单聊')}
+              onClick={() => { setNewChatModePickerOpen(false);agentChats.open('new');setSidebarOpen(false) }}><EngineBrandIcon engine="external-agent" size={16} /></button>}
           </div>
           {newChatModePickerOpen ? <small className="sidebar-engine-picker-hint" role="status" aria-live="polite">{ui('选择创建新会话的模式')}</small> : null}
         </div>
       ) : null}
+      <AgentChatSidebar onSelect={() => setSidebarOpen(false)} />
       {sidebarSelectionMode ? <div className="sidebar-selection-bar">
         <div className="sidebar-selection-bar__summary"><span>{ui("已选")} {selectedSidebarThreads.length} {ui("个聊天")}</span><button type="button" onClick={() => setSelectedSidebarThreadIds((current) => new Set([...current, ...selectableSidebarThreads.map((thread) => thread.id)]))} disabled={sidebarSelectionBusy || selectableSidebarThreads.length === 0}>{ui("全选")}</button><button type="button" onClick={() => setSelectedSidebarThreadIds(new Set())} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}>{ui("清空")}</button><button type="button" className="sidebar-selection-bar__cancel" onClick={toggleSidebarSelectionMode} disabled={sidebarSelectionBusy}>{ui("取消")}</button></div>
         <div className="sidebar-selection-bar__actions"><button type="button" onClick={() => void pinSelectedSidebarThreads()} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}>{sidebarSelectionBusy ? <LoaderCircle className="spin" size={14} /> : <Pin size={14} />}{ui("置顶")}</button><button className="sidebar-selection-bar__delete" type="button" onClick={startBulkThreadDelete} disabled={sidebarSelectionBusy || selectedSidebarThreads.length === 0}><Trash2 size={14} />{ui("删除")}</button></div>

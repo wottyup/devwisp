@@ -9,7 +9,7 @@
 - 文档关系：[原 DeepSeek 功能规划](DEEPSEEK_CHAT_DEMO_FEATURE_PLAN.md)保留历史记录。本文作为本轮跨项目功能清单；旧群聊和语音记录不构成恢复这些入口的要求。
 - 并发实施入口：[开发包拆分与整合规则](FEATURE_PARALLEL_DEVELOPMENT.md)，含 A—H 需求包，以及按共享文件合并的 S1—S4 实施阶段；同阶段由同一开发会话接续，公共文件统一整合。本文继续作为需求与验收依据。
 - 后续派工入口：[剩余功能开发交接](FEATURE_REMAINING_DEVELOPMENT.md)，区分已交付复用、增强／新增、依赖和平台待验收，逐组列明文件、顺序及验收。已交付证据见[并发总览第 11—13 节](FEATURE_PARALLEL_DEVELOPMENT.md#11-s1s4-接续交付验收2026-12-04)；下一批 S1 为 E23，A1／A2／F1 等不重做。
-- 新增独立需求：[自动群开发模式](AI_GROUP_DEVELOPMENT_MODE.md)已有单用户、多 AI、两级验收与返工代码及 PC 技术测试；当前限 PC、指定干净 linked worktree、Codex／Claude 成员。正式站点、用户验收和故障矩阵见[PC 验收记录](GROUP_DEVELOPMENT_PC_ACCEPTANCE.md)，不等于通用工作区管理或多模型对照已完成。不改变 E21 多人／Bot 与 E22 语音的暂缓范围，不恢复旧群。
+- 群模式使用入口更新（2026-12-17）：当前 PC 操作见[群模式指南](../guides/group-mode.zh-CN.md)，包括共享输入框、并窗、重命名、群负责人统一审核和构建发布。外部执行成员见[Agent 接入指南](EXTERNAL_AGENT_INTEGRATION.md)。早期两级审核、仅限 Codex／Claude 和独立群输入框的描述不作为当前操作依据；代码交付、运行服务更新和用户验收仍分别确认。不改变 E21 多人／Bot 与 E22 语音的暂缓范围，不恢复旧群。
 
 ## 1. 产品目标
 

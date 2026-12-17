@@ -1,0 +1,20 @@
+[Unit]
+Description=DevWisp promotional website
+Wants=network-online.target easytier.service
+Requires=docker.service
+After=network-online.target easytier.service docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/mnt/data/apps/devwisp-site
+ExecStart=/usr/bin/docker compose -f compose.yaml up -d --no-build --pull never --wait --wait-timeout 60
+ExecStop=/usr/bin/docker compose -f compose.yaml stop
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=90
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

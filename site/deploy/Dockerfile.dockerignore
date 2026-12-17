@@ -1,0 +1,7 @@
+**
+!dist/
+!dist/site/
+!dist/site/**
+!site/
+!site/deploy/
+!site/deploy/nginx.conf

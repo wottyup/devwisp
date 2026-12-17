@@ -56,6 +56,11 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        // README video links keep the same URL across site builds.
+        assetFileNames(asset) {
+          if (asset.names.some(name => name.endsWith('.mp4'))) return 'demos/[name][extname]'
+          return 'assets/[name]-[hash][extname]'
+        },
         manualChunks: {
           react: ['react-dom/client'],
           motion: ['motion/react'],

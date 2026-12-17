@@ -23,11 +23,29 @@ DevWisp is a remote development workbench that brings together AI coding tools i
 
 With a supported engine, you can authorize AI control of the built-in terminal to help run commands, diagnose problems and work on remote servers. SSH connections are managed on the host, so you do not need to put a login password in the conversation. Multiple sessions and windows let you work across modes in parallel, bringing code, files and server operations into a focused workspace.
 
-[Changes and versions](CHANGELOG.md) · [Issues](https://github.com/wottyup/devwisp/issues)
+[Website](https://d.wotty.org) · [Changes and versions](CHANGELOG.md) · [Issues](https://github.com/wottyup/devwisp/issues)
+
+## Demos
+
+Play each English recording below, or select **Open video** to view it separately.
+
+| Multiple AI modes in parallel | Group mode |
+| --- | --- |
+| <video controls src="site/media/modes-en.mp4" width="440"><a href="https://d.wotty.org/demos/modes-en.mp4"><img src="site/media/modes-en.webp" alt="Codex, Claude Code, DeepSeek Harness and Antigravity developing a search feature in parallel" width="440"></a></video><br>[Open video](https://d.wotty.org/demos/modes-en.mp4)<br>Work across AI modes with up to ten concurrent chat windows. | <video controls src="site/media/group-en.mp4" width="440"><a href="https://d.wotty.org/demos/group-en.mp4"><img src="site/media/group-en.webp" alt="Group members developing in parallel and submitting their work for review" width="440"></a></video><br>[Open video](https://d.wotty.org/demos/group-en.mp4)<br>Assign work to group members and follow development, revisions and review. |
+
+| Reuse an earlier plan | Chat translation |
+| --- | --- |
+| <video controls src="site/media/plan-en.mp4" width="440"><a href="https://d.wotty.org/demos/plan-en.mp4"><img src="site/media/plan-en.webp" alt="Referencing an earlier plan in a new Codex conversation" width="440"></a></video><br>[Open video](https://d.wotty.org/demos/plan-en.mp4)<br>Attach a previous conversation and continue its plan in a new chat. | <video controls src="site/media/translation-en.mp4" width="440"><a href="https://d.wotty.org/demos/translation-en.mp4"><img src="site/media/translation-en.webp" alt="Previewing an English translation before sending and reading the translated reply" width="440"></a></video><br>[Open video](https://d.wotty.org/demos/translation-en.mp4)<br>Preview translated drafts and read AI replies with the original text available. |
+
+| Hand a terminal to AI | Continue on your phone |
+| --- | --- |
+| <video controls src="site/media/terminal-en.mp4" width="440"><a href="https://d.wotty.org/demos/terminal-en.mp4"><img src="site/media/terminal-en.webp" alt="Signing in over SSH and handing the connected terminal to AI" width="440"></a></video><br>[Open video](https://d.wotty.org/demos/terminal-en.mp4)<br>Sign in yourself, hand the terminal to AI and follow its commands. | <video controls src="site/media/android-en.mp4" width="220"><a href="https://d.wotty.org/demos/android-en.mp4"><img src="site/media/android-en.webp" alt="Opening the desktop Search logic conversation in the Android app" width="110"></a></video><br>[Open video](https://d.wotty.org/demos/android-en.mp4)<br>Open your desktop conversation, add a requirement and check the result in the Android preview browser. |
 
 ## What you can do
 
 - Open and resume conversations, follow replies and tool activity, and work with multiple chats at once.
+- Assign work in a group, with parallel execution, lead review and revisions; open native chats and groups side by side.
+- Chat directly with a connected external Agent or add it as a group worker. Its declared capabilities and granted scope determine the available operations.
 - Choose available models, thinking levels and permissions; respond to supported approvals and questions. Capabilities and attachments vary by engine and model.
 - Preview English translations of Chinese drafts as you type and read translated AI replies in the web chat.
 - Browse workspace files, preview and edit supported files inside the workspace, and preview supported external files read-only. Use the terminal and review file changes from the conversation.
@@ -52,7 +70,7 @@ Antigravity's guide describes the official Linux CLI, login, quota display and p
 
 ### Conversations and messages
 
-The sidebar lets you create or reopen a conversation and shows its engine and history. Multiple chat windows can be open at once; each has its own target and composer. Follow streaming replies, supported tool activity and file changes as they arrive. Model, thinking and permission controls appear when provided by the selected engine.
+The sidebar lets you create or reopen a conversation and shows its engine and history. The desktop web app supports up to ten native chat or group windows with one shared composer at the bottom. Selecting a window changes the sending target while keeping drafts and attachments separate for each conversation. Check the target above the input before sending. Follow streaming replies, supported tool activity and file changes as they arrive. Model, thinking and permission controls appear when provided by the selected engine.
 
 Use the composer to send a message, queue one while a reply is running, or schedule it for later. Queued text can be edited. Plan reviews, permissions and interactive questions are shown when the engine produces them; choices do not grant unrelated permissions. Whether a running turn accepts an immediate follow-up depends on the engine.
 
@@ -66,6 +84,20 @@ The web composer supports images, PDF and other document/source attachments. On 
 | Antigravity | Image support is checked against the CLI's reported capability; original files are staged for the session. The CLI and model determine what can be read. |
 
 Temporary attachment paths are not the original file locations and are not intended as output folders. An engine may need suitable tools and permissions to read an original file.
+
+### Group mode
+
+Select `+` beside **Group chats** in the sidebar, name the group, add existing chats or create member sessions, choose their models and designate a lead. Use **Chat** for discussion or **Assign → Lead assigns** for development work. The group lead assigns and reviews the work, returning specific tasks for revision when needed.
+
+Click a group name to open or select it. Its context menu contains **Open concurrently**, **Rename** and **Group settings**. Concurrent opening retains existing windows; use the `×` on a window tab to close it. The top-right exit-concurrency button has been removed. Closing a window does not stop its group tasks.
+
+Open a message's progress card for its workflow and activity log, or select **View all tasks** for the overview. The top-right folder button opens, closes and reopens the group lead's working directory. See the [group mode guide](guides/group-mode.md) for details and help when completed work does not appear on the page.
+
+### External Agents
+
+Select `+` beside **Agent chat** in the sidebar, choose a connection and select **Start chat**. Send text and links, continue saved conversations, inspect execution records and download delivered files without creating a group. Connections can also be managed under **Group settings → Add members → External Agent** and added as group workers; the lead remains a native session.
+
+A successful connection confirms reachability. Code, website and container operations depend on the Agent's implementation and authorization. See the [direct chat instructions](src/features/agent-chat/README.md), [integration guide](docs/EXTERNAL_AGENT_INTEGRATION.md) and [protocol specification](docs/外部Agent接入接口规范.md), currently in Chinese. These web entries do not imply corresponding native Android support.
 
 ### Chat translation
 
@@ -185,6 +217,8 @@ In PowerShell, set `$env:DEVWISP_WORKSPACE = 'C:\path\to\project'` before the sa
 
 Linux users can adapt the provided [systemd service](deploy/devwisp.service) and [tmux service](deploy/devwisp-tmux.service) to their own user, paths and environment before installing them. Service logs are available with `journalctl -u devwisp.service -f`. A running service must be restarted to load backend changes, and restarting interrupts its managed processes: wait for active work to finish first.
 
+After changing source or merging group work, rebuild the production frontend and ensure the service at your actual URL serves the new output. `pnpm --filter devwisp build` generates the output; `pnpm --filter devwisp start` builds and then starts the service, so stop the existing instance of that service first. Refreshing a page does not build code, and rebuilding the frontend does not restart the backend. Group acceptance and merge status do not confirm deployment; check the serving address and actual page behavior as part of delivery.
+
 ## Troubleshooting and limits
 
 - **The phone cannot connect:** confirm the service is running, use the computer's LAN address rather than `127.0.0.1` on the phone, and check the trusted network and firewall port 26546.
@@ -196,6 +230,9 @@ Linux users can adapt the provided [systemd service](deploy/devwisp.service) and
 
 ## Guides and changes
 
+- [Group mode guide](guides/group-mode.md) and [Chinese guide](guides/group-mode.zh-CN.md): setup, concurrent windows, renaming, review, files and deployment troubleshooting.
+- [External Agent chats](src/features/agent-chat/README.md), [integration guide](docs/EXTERNAL_AGENT_INTEGRATION.md) and [protocol specification](docs/外部Agent接入接口规范.md), in Chinese: connections, authorization, tasks and delivery.
+- [Workbench guide](docs/WORKBENCH_USER_GUIDE.md), in Chinese: drafts, image annotations, development tools, previews and search.
 - [DeepSeek Harness guide](guides/deepseek.md) and [Chinese guide](guides/deepseek.zh-CN.md): providers, agents, permissions and troubleshooting.
 - [Antigravity guide](guides/antigravity.md): official CLI setup, quota and preview limitations.
 - [Android instructions](android/README.md): connection, native features and builds.

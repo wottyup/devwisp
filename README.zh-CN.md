@@ -23,11 +23,29 @@ DevWisp 是一个聚合 Codex、Claude Code、DeepSeek Harness、Antigravity 等
 
 使用支持的引擎时，可以授权 AI 接管内置终端，协助执行命令、排查故障和处理远程服务器任务。SSH 连接由本机管理，无需在对话中提供登录密码。跨模式的多会话、多窗口可以并行使用，将代码开发、文件操作和服务器运维集中在一个专注的工作台中。
 
-[更新与版本](CHANGELOG.md) · [问题反馈](https://github.com/wottyup/devwisp/issues)
+[官方网站](https://d.wotty.org) · [更新与版本](CHANGELOG.md) · [问题反馈](https://github.com/wottyup/devwisp/issues)
+
+## 功能演示
+
+点击下方播放器观看中文演示，也可通过**打开视频**单独播放。
+
+| 多模式并发 | 群模式 |
+| --- | --- |
+| <video controls src="site/media/modes.mp4" width="440"><a href="https://d.wotty.org/demos/modes.mp4"><img src="site/media/modes.webp" alt="Codex、Claude Code、DeepSeek Harness 和 Antigravity 并发开发搜索功能" width="440"></a></video><br>[打开视频](https://d.wotty.org/demos/modes.mp4)<br>多种 AI 模式一起开发，最多同时打开十个聊天窗口。 | <video controls src="site/media/group.mp4" width="440"><a href="https://d.wotty.org/demos/group.mp4"><img src="site/media/group.webp" alt="群成员并行开发，并将成果交给负责人验收" width="440"></a></video><br>[打开视频](https://d.wotty.org/demos/group.mp4)<br>在群里派任务，跟进并行开发、返工和负责人验收。 |
+
+| 引用旧计划 | 聊天翻译 |
+| --- | --- |
+| <video controls src="site/media/plan.mp4" width="440"><a href="https://d.wotty.org/demos/plan.mp4"><img src="site/media/plan.webp" alt="在新建的 Codex 对话中引用之前的计划" width="440"></a></video><br>[打开视频](https://d.wotty.org/demos/plan.mp4)<br>引用之前的对话，在新聊天里接着实现原计划。 | <video controls src="site/media/translation.mp4" width="440"><a href="https://d.wotty.org/demos/translation.mp4"><img src="site/media/translation.webp" alt="发送前预览英文译文，收到回复后查看中文与英文原文" width="440"></a></video><br>[打开视频](https://d.wotty.org/demos/translation.mp4)<br>发送前预览译文，阅读 AI 回复时随时对照原文。 |
+
+| AI 接管终端 | 手机接着聊 |
+| --- | --- |
+| <video controls src="site/media/terminal.mp4" width="440"><a href="https://d.wotty.org/demos/terminal.mp4"><img src="site/media/terminal.webp" alt="自行完成 SSH 登录，再将已连接的终端交给 AI" width="440"></a></video><br>[打开视频](https://d.wotty.org/demos/terminal.mp4)<br>你输密码，AI 干活，执行过程在终端里可见。 | <video controls src="site/media/android.mp4" width="220"><a href="https://d.wotty.org/demos/android.mp4"><img src="site/media/android.webp" alt="在 Android 应用中打开电脑上的搜索逻辑原对话" width="110"></a></video><br>[打开视频](https://d.wotty.org/demos/android.mp4)<br>打开电脑上的原对话，追加需求，再用手机内置浏览器预览验收。 |
 
 ## 主要功能
 
 - 新建和恢复对话、查看回复与工具活动，并同时使用多个聊天窗口。
+- 在协作群中派任务，由成员并行执行、群负责人审核和安排返工；单聊与群聊可并窗使用。
+- 与已连接的外部 Agent 直接对话，或将其添加为群执行成员；可用操作由连接声明的能力与授权范围决定。
 - 选择可用的模型、思考等级和权限，处理受支持的审批与提问；具体能力和附件支持因引擎及模型而异。
 - 在网页对话中实时预览中文输入的英文译文，并阅读 AI 回复的中文译文。
 - 浏览工作区文件，预览和编辑工作区内支持的文件，也可只读预览工作区外支持的文件；在对话中使用终端并查看文件更改。
@@ -52,7 +70,7 @@ Antigravity 指南介绍官方 Linux CLI、登录、额度和预览版限制；�
 
 ### 会话和消息
 
-在侧栏新建或打开对话，查看其引擎和历史。可以同时打开多个聊天窗口，各窗口有独立的目标和输入框。回复、受支持的工具活动和文件更改会随进行过程显示。模型、思考等级和权限选项由当前引擎提供。
+在侧栏新建或打开对话，查看其引擎和历史。PC 网页最多同时打开十个单聊或群聊窗口，底部共用一个输入区；切换窗口时同步切换发送目标，草稿和附件按对话分别保留。发送前可在输入框上方核对目标。回复、受支持的工具活动和文件更改会随进行过程显示。模型、思考等级和权限选项由当前引擎提供。
 
 输入框支持普通发送、回复进行中排队，以及定时发送；排队中的文本可以编辑。引擎产生计划审核、权限请求或交互式提问时，聊天会显示相应操作，回答选择题不会授予无关权限。进行中的轮次能否立即追加取决于引擎。
 
@@ -66,6 +84,20 @@ Antigravity 指南介绍官方 Linux CLI、登录、额度和预览版限制；�
 | Antigravity | 图片支持根据 CLI 报告的能力检查，原文件为会话暂存；能否读取取决于 CLI 和模型。 |
 
 临时附件路径不是原始文件所在目录，也不作为输出目录。引擎读取原文件可能需要相应工具和权限。
+
+### 群模式
+
+在左侧**协作群聊**旁点击 `+`，填写群名，加入已有单聊或新建成员会话，确认模型并指定一名群负责人。选择**群聊**进行讨论，选择**派任务 → 负责人分工**提交开发需求。群负责人分工和审核，执行成员交付后可按负责人意见返工。
+
+点击群名打开或切换群聊；右键菜单提供**并发打开、重命名、群聊设置**。并发打开保留已有窗口，关闭使用窗口标签上的 `×`；右上角的“退出并发”按钮已移除。关闭窗口不会停止群任务。
+
+点击消息中的任务进度卡查看工作流与操作记录，或通过**查看全部任务**进入总览。右上角文件夹入口可打开、关闭及重新打开群负责人的工作目录。详细操作与“已完成但页面未变化”的排查见[群模式指南](guides/group-mode.zh-CN.md)。
+
+### 外部 Agent
+
+在侧栏**Agent 单聊**旁点击 `+`，选择连接并点击**开始对话**，即可发送文字和链接、继续历史对话、查看执行记录及下载交付文件；无需创建群。连接也可在**群聊设置 → 添加成员 → 外部 Agent**中管理，并加入群作为执行成员，群负责人仍使用原生会话。
+
+连接成功表示服务可达，实际可执行的代码、网站或容器操作取决于 Agent 实现和授权。详见[单聊说明](src/features/agent-chat/README.md)、[接入指南](docs/EXTERNAL_AGENT_INTEGRATION.md)和[接口规范](docs/外部Agent接入接口规范.md)。这些网页入口不代表原生 Android 已提供对应功能。
 
 ### 对话翻译
 
@@ -185,6 +217,8 @@ PowerShell 中可先设置 `$env:DEVWISP_WORKSPACE = 'C:\path\to\project'`，再
 
 Linux 用户可参考提供的 [systemd 服务](deploy/devwisp.service)和 [tmux 服务](deploy/devwisp-tmux.service)，安装前按自己的用户、路径和环境调整。可通过 `journalctl -u devwisp.service -f` 查看日志。后端更改需要重启正在运行的服务才能加载；重启会中断其管理的进程，请先等待活动任务完成。
 
+更新源码或合并群任务成果后，生产页面还需要重新构建，并让实际访问的服务提供新产物。`pnpm --filter devwisp build` 生成产物；`pnpm --filter devwisp start` 会先构建再启动，使用前应停止已有的同一服务实例。单纯刷新页面不会构建代码，构建前端也不会自动重启后端。群任务的“验收通过”与“已合并”不代表已经发布，交付时还需核对访问地址及页面效果。
+
 ## 常见问题和限制
 
 - **手机无法连接：**确认电脑服务正在运行，手机应访问电脑的局域网地址，而不是手机自己的 `127.0.0.1`；检查可信网络和防火墙 26546 端口。
@@ -196,6 +230,9 @@ Linux 用户可参考提供的 [systemd 服务](deploy/devwisp.service)和 [tmux
 
 ## 指南和更新
 
+- [群模式使用指南](guides/group-mode.zh-CN.md)和 [English guide](guides/group-mode.md)：创建群聊、并窗、重命名、任务审核、文件区与发布排查。
+- [外部 Agent 单聊](src/features/agent-chat/README.md)、[接入指南](docs/EXTERNAL_AGENT_INTEGRATION.md)及[接口规范](docs/外部Agent接入接口规范.md)：连接、能力授权、任务与交付。
+- [工作台使用指南](docs/WORKBENCH_USER_GUIDE.md)：草稿、图片标注、开发工具、预览和搜索。
 - [DeepSeek 使用指南](guides/deepseek.zh-CN.md)和 [English guide](guides/deepseek.md)：服务商、Agent、权限和故障排查。
 - [Antigravity 使用指南（英文）](guides/antigravity.md)：官方 CLI 配置、额度和预览版限制。
 - [Android 说明](android/README.md)：连接、原生功能和构建。

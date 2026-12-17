@@ -1,0 +1,21 @@
+name: devwisp-site
+
+services:
+  site:
+    image: ${DEVWISP_SITE_IMAGE:?Set DEVWISP_SITE_IMAGE to the release image}
+    container_name: devwisp-site
+    restart: unless-stopped
+    ports:
+      - "10.126.126.3:28797:80"
+      - "192.168.15.22:28797:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

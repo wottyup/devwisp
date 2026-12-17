@@ -17,7 +17,9 @@ interface Provider {
   manifest?: { capabilities: string[]; name: string }
 }
 
-export function AgentConnections({ token, disabled, onAdd }: { token: string; disabled: boolean; onAdd: (member: Member) => void }) {
+export function AgentConnections({ token, disabled, onAdd, addLabel, description, credentialHint }: {
+  token: string; disabled: boolean; onAdd: (member: Member) => void; addLabel?: string; description?: string; credentialHint?: string
+}) {
   const [providers, setProviders] = useState<Provider[]>([])
   const [editing, setEditing] = useState<Provider | null>(null)
   const [showForm, setShowForm] = useState(false)
@@ -92,7 +94,7 @@ export function AgentConnections({ token, disabled, onAdd }: { token: string; di
     <div className="wg-agents__heading"><strong>{ui('外部 Agent')}</strong>
       <button type="button" className="wg-button" disabled={disabled || busy} onClick={() => edit(null)}>{ui('添加连接')}</button>
     </div>
-    {!providers.length && !showForm && <p>{ui('连接自己的 Agent，作为执行成员接收任务并交付结果。')}</p>}
+    {!providers.length && !showForm && <p>{description || ui('连接自己的 Agent，作为执行成员接收任务并交付结果。')}</p>}
     {providers.map(provider => <div className="wg-agents__connection" key={provider.providerId}>
       <div><strong>{provider.name}</strong><small>{provider.endpoint}</small>
         <small role="status">{!provider.enabled ? ui('已禁用') : provider.probe?.status === 'ready' ? ui('探测通过') : provider.probe?.message ?? ui('尚未探测')}</small>
@@ -103,7 +105,7 @@ export function AgentConnections({ token, disabled, onAdd }: { token: string; di
           || !provider.allowedCapabilities.some(cap => provider.manifest?.capabilities.includes(cap) && !cap.startsWith('project.'))}
           onClick={() => onAdd({ memberId: createId(), kind: 'external_agent', providerId: provider.providerId,
             name: provider.name, engine: 'external-agent', cwd: '', resourceIds: [],
-            capabilities: provider.allowedCapabilities.filter(cap => provider.manifest?.capabilities.includes(cap) && !cap.startsWith('project.')) })}>{ui('添加成员')}</button>
+            capabilities: provider.allowedCapabilities.filter(cap => provider.manifest?.capabilities.includes(cap) && !cap.startsWith('project.')) })}>{addLabel || ui('添加成员')}</button>
         <button type="button" className="wg-button" disabled={disabled || busy}
           onClick={() => void perform(() => request(token, `${base}/${provider.providerId}/probe`, { method: 'POST' }))}>{ui('探测')}</button>
         <button type="button" className="wg-button" disabled={disabled || busy} onClick={() => edit(provider)}>{ui('编辑')}</button>
@@ -123,7 +125,7 @@ export function AgentConnections({ token, disabled, onAdd }: { token: string; di
         <label>{ui('允许的机器 ID（* 表示全部）')}<input value={machines} disabled={busy} onChange={event => setMachines(event.target.value)} /></label>
         <label>{ui('允许的容器资源 ID（* 表示全部）')}<input value={containers} disabled={busy} onChange={event => setContainers(event.target.value)} /></label>
       </div></details>
-      <p>{ui('令牌仅存于电脑端。保存后探测连接，再添加为群成员。')}</p>
+      <p>{credentialHint || ui('令牌仅存于电脑端。保存后探测连接，再添加为群成员。')}</p>
       <div className="wg-agents__actions"><button type="button" className="wg-button" disabled={busy} onClick={() => { setShowForm(false); setSecret('') }}>{ui('取消')}</button>
         <button type="button" className="wg-button wg-primary" disabled={disabled || busy || !name.trim() || !endpoint.trim() || (!editing && !secret) || !split(capabilities).length}
           onClick={() => void save()}>{ui(busy ? '正在保存…' : '保存连接')}</button></div>

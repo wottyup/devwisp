@@ -1,4 +1,5 @@
 import { memberKey } from './client'
+import { useAgentChats } from '../agent-chat/context'
 import { useEffect, useRef, useState, type KeyboardEvent, type TouchEvent } from 'react'
 import { EngineBrandIcon, engineLabel, titleOf } from '../../components/chatShared'
 import type { ChatEngine, ComposerMenuOption } from '../../components/chatTypes'
@@ -15,7 +16,7 @@ import { GroupRenameDialog } from './GroupRenameDialog'
 import './workgroups.css'
 import { AgentConnections } from './AgentConnections'
 
-export function GroupNavigation({ token, groups, activeId, onSelect, onOpenConcurrent, onEdit, onCreate }: {
+export function GroupNavigation({ token, groups, activeId: currentActiveId, onSelect, onOpenConcurrent, onEdit, onCreate }: {
   token: string
   groups: Group[]
   activeId: string | null
@@ -24,6 +25,8 @@ export function GroupNavigation({ token, groups, activeId, onSelect, onOpenConcu
   onEdit: (group: Group) => void
   onCreate: () => void
 }) {
+  const agentChats = useAgentChats()
+  const activeId = agentChats?.active ? null : currentActiveId
   useUiLanguage()
   const [menu, setMenu] = useState<{ groupId: string; x: number; y: number } | null>(null)
   const [renameGroupId, setRenameGroupId] = useState<string | null>(null)
@@ -79,7 +82,7 @@ export function GroupNavigation({ token, groups, activeId, onSelect, onOpenConcu
   const menuGroup = menu ? groups.find(group => group.id === menu.groupId) : undefined
   const renameGroup = groups.find(group => group.id === renameGroupId)
   return <div className="wg-nav">
-    <button className="wg-nav__create" type="button" aria-label={ui('新建群聊')} data-tooltip={ui('新建群聊')} onClick={onCreate}>
+    <button className="wg-nav__create" type="button" aria-label={ui('新建群聊')} data-tooltip={ui('新建群聊')} onClick={() => { agentChats?.close();onCreate() }}>
       <UsersRound size={16} /><span>{ui('协作群聊')}</span><Plus size={14} />
     </button>
     {groups.map(group => <div className="wg-nav__group-row" key={group.id}>
@@ -92,6 +95,7 @@ export function GroupNavigation({ token, groups, activeId, onSelect, onOpenConcu
             event.preventDefault()
             return
           }
+          agentChats?.close()
           onSelect(group.id)
         }} onContextMenu={event => { event.preventDefault(); showMenu(group, event.clientX, event.clientY) }}
         onKeyDown={event => openMenuByKeyboard(event, group)}
@@ -107,7 +111,7 @@ export function GroupNavigation({ token, groups, activeId, onSelect, onOpenConcu
       </button>
     </div>)}
     {menu && menuGroup ? <GroupContextMenu group={menuGroup} x={menu.x} y={menu.y}
-      onOpenConcurrent={() => onOpenConcurrent(menu.groupId)}
+      onOpenConcurrent={() => { agentChats?.close();onOpenConcurrent(menu.groupId) }}
       onRename={() => {
         renameTrigger.current = groupButtons.current.get(menuGroup.id) ?? null
         setRenameGroupId(menuGroup.id)

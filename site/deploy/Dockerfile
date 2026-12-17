@@ -1,0 +1,4 @@
+FROM nginx@sha256:f0727776f9401cbf050049551a438f4a5343b007220b14c9432af54a0bb9a849
+
+COPY dist/site/ /usr/share/nginx/html/
+COPY site/deploy/nginx.conf /etc/nginx/conf.d/default.conf

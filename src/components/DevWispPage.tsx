@@ -1,4 +1,6 @@
 import { WorkbenchProviders } from '../integration/WorkbenchProviders'
+import { AgentChatOutlet } from '../features/agent-chat/SingleAgentChat'
+import { useAgentChats } from '../features/agent-chat/context'
 import { useWorkbenchHost } from '../integration/useWorkbenchHost'
 import { useWorkbenchNavigation } from '../integration/useWorkbenchNavigation'
 import { AlertTriangle, ChevronLeft, ChevronRight, Download, FolderOpen, LoaderCircle, MessagesSquare, Pencil, Pin, PinOff, Quote, Trash2, X } from './common/Icons'
@@ -487,6 +489,8 @@ function shouldAutoFocusComposer() {
 
 export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, themePreferences, onThemePreferencesChange: setThemePreferences }: Props) {
   useUiLanguage()
+  const agentChats = useAgentChats()
+  const nativeChatVisible = visible && !agentChats?.active
 
   // Keep each conversation's composer mounted in one shared bottom dock so
   // switching between individual chats preserves drafts, attachments and edits.
@@ -792,8 +796,8 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   const [usageStatsOpen, setUsageStatsOpen] = useState(() => (getPanelRouteEntry() ?? getPanelHistoryEntry(window.history.state)) === 'usage-stats')
   const [projectAddressesOpen, setProjectAddressesOpen] = useState(() => (getPanelRouteEntry() ?? getPanelHistoryEntry(window.history.state)) === 'project-addresses')
   const globalPanelOpen = settingsOpen || usageStatsOpen
-  viewedGroup.current = visible && !globalPanelOpen && !projectAddressesOpen ? groups.find(group => group.id === groupId) : undefined
-  viewedThreadId.current = visible && !globalPanelOpen && !projectAddressesOpen && !groupId ? activeRemote.activeThread?.id ?? null : null
+  viewedGroup.current = nativeChatVisible && !globalPanelOpen && !projectAddressesOpen ? groups.find(group => group.id === groupId) : undefined
+  viewedThreadId.current = nativeChatVisible && !globalPanelOpen && !projectAddressesOpen && !groupId ? activeRemote.activeThread?.id ?? null : null
   useLayoutEffect(() => {
     const acknowledgeVisible = () => {
       const threadId = viewedThreadId.current
@@ -808,7 +812,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       window.removeEventListener('focus', acknowledgeVisible)
       window.removeEventListener('devwisp:resume', acknowledgeVisible)
     }
-  }, [acknowledgeThreadCompletion, completedThreadIds, activeRemote.activeThread?.id, visible, settingsOpen, usageStatsOpen, projectAddressesOpen, groupId])
+  }, [acknowledgeThreadCompletion, completedThreadIds, activeRemote.activeThread?.id, nativeChatVisible, settingsOpen, usageStatsOpen, projectAddressesOpen, groupId])
   const [cpaUsageSettings, setCpaUsageSettings] = useState<CPAUsageSettings>(readCPAUsageSettings)
   const [translationPreferences, setTranslationPreferences] = useState<TranslationPreferences>(readTranslationPreferences)
   const [translationRevision, setTranslationRevision] = useState(0)
@@ -1750,7 +1754,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
 
   useEffect(() => {
     const interruptOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (!visible || activeWorkspacePane.kind === 'group' || groupEditor) return
+      if (!nativeChatVisible || activeWorkspacePane.kind === 'group' || groupEditor) return
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (document.querySelector('dialog[open]')) return
       if (threadRenameTarget || threadDeleteTargets || harnessBridgeThreadId) return
@@ -1785,7 +1789,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     }
     document.addEventListener('keydown', interruptOnEscape)
     return () => document.removeEventListener('keydown', interruptOnEscape)
-  }, [visible, activeWorkspacePane.kind, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation, harnessBridgeThreadId, groupEditor])
+  }, [nativeChatVisible, activeWorkspacePane.kind, activeRemote.activeThread?.id, activeRemote.isRunning, activeRemote.stopInterruptedThread, pauseCurrentReply, selectedPaneIndex, threadDeleteTargets, threadRenameTarget, updateContinuation, harnessBridgeThreadId, groupEditor])
 
   useEffect(() => {
     if (isClaudeCodeThread || availableModels.length === 0) return
@@ -2168,6 +2172,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
   }
 
   async function selectThread(thread: CodexThread, options?: SelectThreadOptions, focusComposer = true) {
+    agentChats?.close()
     setGroupId(null)
     acknowledgeThreadCompletion(thread.id)
     if (focusComposer) requestComposerFocusForThread(thread.id)
@@ -2826,7 +2831,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
     draftScope: composerDraftScope,
     onDraftChange: syncWorkspaceDraft,
     composerHeightStore,
-    activePane: visible && !globalPanelOpen,
+    activePane: nativeChatVisible && !globalPanelOpen,
     connection: activeRemote.handedOff ? 'disconnected' : activeRemote.connection,
     isRunning: activeRemote.isRunning,
     isReplying: activeRemote.isRunning || activeRemote.runningTurnId !== null || activeRemote.messages[activeRemote.messages.length - 1]?.streaming === true,
@@ -3198,6 +3203,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
           '--active-chat-column': Math.max(1, displayedWorkspacePanes.findIndex(pane => workspacePaneKey(pane) === activeWorkspacePaneKey) + 1),
         } as CSSProperties}
         hidden={globalPanelOpen}>
+        <AgentChatOutlet onSidebar={openSidebarPanel} onOpen={closeSettingsPanel} />
         {showPaneToolbar ? <ConcurrentChatTabs panes={workspacePanes} activePaneKey={activeWorkspacePaneKey}
           remotes={remotes} groups={groups} completedThreadIds={completedThreadIds}
           concurrentEnabled={concurrentEnabled} onToggleConcurrent={() => setConcurrentEnabled(value => !value)}
@@ -3219,7 +3225,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
                   && (composerHandle.current?.addDocumentAttachment(document, true, images) ?? false)}
                 focusRequest={watchdogLocation?.groupId === pane.groupId ? watchdogLocation : null}
                 models={groupModels} reasoning={groupReasoning} workflowFloating={multiPaneActive}
-                active={activeWorkspacePane.kind === 'group' && activeWorkspacePane.groupId === pane.groupId}
+                active={nativeChatVisible && activeWorkspacePane.kind === 'group' && activeWorkspacePane.groupId === pane.groupId}
                 showActiveFrame={multiPaneActive}
                 onEdit={setGroupEditor} onClose={() => removeWorkspacePane(pane)} onSidebar={openSidebarPanel}
                 onOpenMember={member => {
@@ -3242,7 +3248,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
                   planDraft={workbench.plans(paneIndex)}
                   registerQuestionHost={inlineQuestionHosts.register}
 
-                  active={activeWorkspacePane.kind === 'chat' && paneIndex === selectedPaneIndex}
+                  active={nativeChatVisible && activeWorkspacePane.kind === 'chat' && paneIndex === selectedPaneIndex}
                   showActiveFrame={multiPaneActive}
                   showPaneClose={multiPaneActive}
                   workspacePanelToggle={!multiPaneActive && isLastDisplayedPane ? fileWorkspaceToggle : undefined}
@@ -3268,7 +3274,7 @@ export function DevWispPage({ token, visible = true, onUnauthorized, onUnpair, t
       </section>
 
       <GlobalRequests token={token}  threads={requestThreads} visible={visible} remote={remote0}
-        questionHosts={!globalPanelOpen && displayedWorkspacePanes.some(pane => pane.kind === 'chat')
+        questionHosts={nativeChatVisible && !globalPanelOpen && displayedWorkspacePanes.some(pane => pane.kind === 'chat')
           ? inlineQuestionHosts.hosts : undefined}
 
         triggerHost={topFloatingHost}
