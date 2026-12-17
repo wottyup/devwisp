@@ -290,13 +290,15 @@ function createPlayer(section) {
     if (translationSetup) translationSetup.hidden = name !== 'translation'
     error.hidden = true
     const asset = './media/' + name + (recordingLanguage === 'en' ? '-en' : '')
+    // The README and the player share stable MP4 paths, so invalidate the cached recording together.
+    const revision = name === 'plan' ? '?v=2' : ''
     const download = error.querySelector('a')
-    download.href = media[asset + '.mp4']
+    download.href = media[asset + '.mp4'] + revision
     download.download = 'DevWisp-' + name + '-' + recordingLanguage + '.mp4'
     video.poster = media[asset + '.webp']
     viewport.style.setProperty('--demo-poster', `url("${video.poster}")`)
     player.classList.remove('has-frame')
-    video.src = media[asset + (compactVideo.matches ? '-mobile' : '') + '.mp4']
+    video.src = media[asset + (compactVideo.matches ? '-mobile' : '') + '.mp4'] + revision
     video.playbackRate = video.defaultPlaybackRate
     syncPlayback()
     updateButton()

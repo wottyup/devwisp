@@ -29,7 +29,7 @@
   "plan": [
     [0, "Claude Code 拟了三步计划，第二步是输入防抖。", "Claude Code lays out three steps. Step two is input debouncing."],
     [1.92, "点击输入框左下角带「+」的模式图标。", "Click the mode icon with a plus in the lower left of the composer."],
-    [3.65, "从扇形菜单中选择 Codex，新建对话。", "Choose Codex from the fan menu to start a chat."],
+    [3.65, "点击左侧竖排菜单顶部的 Codex，新建对话。", "Select Codex at the top of the menu on the left to start a new chat."],
     [6.70, "右键点击「搜索优化计划」，选择「引用」。", "Right-click Search plan and choose Reference."],
     [9.28, "原对话作为 Markdown 附件加入新对话。", "The earlier chat is attached as a Markdown file."],
     [12.26, "直接告诉 Codex「请先实现计划里的第二步。」", "Ask Codex to implement the second step first."],
